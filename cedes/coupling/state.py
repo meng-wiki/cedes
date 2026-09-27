@@ -1,0 +1,84 @@
+"""Discharge state and the npz checkpoint."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from cedes import __version__
+from cedes.control.vs_pid import PidState
+
+
+@dataclass
+class State:
+    t_ms: float
+    psi_pl: np.ndarray
+    psi_pl_prev: np.ndarray
+    I_e: np.ndarray
+    Iy: np.ndarray
+    Iy_prev: np.ndarray
+    lam: float
+    u: np.ndarray
+    Phi_b: float
+    s_ff: np.ndarray
+    ffprime: np.ndarray
+    s_ck: np.ndarray
+    pprime_ck: np.ndarray
+    pid: PidState
+    alpha_te: float
+    beta_te: float
+    te0: float
+    ne0: float
+    r0: float
+    t0_ms: float
+    R_A: float
+    Z_A: float
+    psi_A: float
+    psi_B: float
+    sign_ip: float
+    F_edge: float
+    ip: float = 0.0
+    yaml_text: str = ""
+    table_hash: str = ""
+
+    def save(self, directory: Path) -> Path:
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "state.npz"
+        pid = self.pid.as_array()
+        np.savez(
+            path,
+            t_ms=self.t_ms, psi_pl=self.psi_pl, psi_pl_prev=self.psi_pl_prev,
+            I_e=self.I_e, Iy=self.Iy, Iy_prev=self.Iy_prev, lam=self.lam,
+            u=self.u, Phi_b=self.Phi_b, s_ff=self.s_ff, ffprime=self.ffprime,
+            s_ck=self.s_ck, pprime_ck=self.pprime_ck, pid=pid,
+            alpha_te=self.alpha_te, beta_te=self.beta_te, te0=self.te0, ne0=self.ne0,
+            r0=self.r0, t0_ms=self.t0_ms, R_A=self.R_A, Z_A=self.Z_A,
+            psi_A=self.psi_A, psi_B=self.psi_B, sign_ip=self.sign_ip, F_edge=self.F_edge,
+            ip=self.ip,
+            yaml_text=np.array(self.yaml_text), table_hash=np.array(self.table_hash),
+            version=np.array(__version__),
+        )
+        return path
+
+    @classmethod
+    def load(cls, directory: Path) -> "State":
+        path = Path(directory)
+        if path.is_dir():
+            path = path / "state.npz"
+        z = np.load(path, allow_pickle=False)
+        return cls(
+            t_ms=float(z["t_ms"]), psi_pl=z["psi_pl"], psi_pl_prev=z["psi_pl_prev"],
+            I_e=z["I_e"], Iy=z["Iy"], Iy_prev=z["Iy_prev"], lam=float(z["lam"]),
+            u=z["u"], Phi_b=float(z["Phi_b"]), s_ff=z["s_ff"], ffprime=z["ffprime"],
+            s_ck=z["s_ck"], pprime_ck=z["pprime_ck"], pid=PidState.from_array(z["pid"]),
+            alpha_te=float(z["alpha_te"]), beta_te=float(z["beta_te"]),
+            te0=float(z["te0"]), ne0=float(z["ne0"]), r0=float(z["r0"]),
+            t0_ms=float(z["t0_ms"]), R_A=float(z["R_A"]), Z_A=float(z["Z_A"]),
+            psi_A=float(z["psi_A"]), psi_B=float(z["psi_B"]),
+            sign_ip=float(z["sign_ip"]), F_edge=float(z["F_edge"]),
+            ip=float(z["ip"]) if "ip" in z.files else 0.0,
+            yaml_text=str(z["yaml_text"]), table_hash=str(z["table_hash"]),
+        )

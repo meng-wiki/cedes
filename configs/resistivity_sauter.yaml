@@ -1,0 +1,40 @@
+# 球形环平行电导。形式取 Sauter, Angioni, Lin-Liu, Phys. Plasmas 6, 2834 (1999)。
+# 捕获份额用低环径比圆截面公式，适用于球形环；不使用磁面积分得到的 f_t。
+# 这是完整的新经典修正，不是 Spitzer 基线再乘 0.5。
+# 本炮 Zeff 固定为 2.5，只在本文件修改，放电配置里的 --set 不会覆盖它。
+# 电导和压强稀释都读这里的 Zeff。sigma_scale 仍在放电配置的 transport 段。
+
+# 有效电荷。本炮固定，不要改成别的数。
+zeff: 2.5
+
+# Spitzer 前因子，单位 S/m。Te 用 eV：σ_Sp = prefactor * Te^1.5 / (Z * N(Z) * lnΛ)。
+spitzer_prefactor: 1.9012e4
+
+# N(Z) = n_offset + n_num / (n_den + Z)。
+n_offset: 0.58
+n_num: 0.74
+n_den: 0.76
+
+# lnΛ = coulomb_offset - ln(sqrt(ne) / Te)。ne 单位 m^-3，Te 单位 eV。低于 coulomb_floor 时截断。
+coulomb_offset: 31.3
+coulomb_floor: 5.0
+
+# 碰撞率 ν_e* = nu_prefactor * q * R[m] * ne * Z * lnΛ / (Te[eV]^2 * ε^1.5)。
+# ne 用 m^-3 时前因子是 6.921e-18。若 ne 改用 10^19 m^-3，前因子应改为 69.21。
+nu_prefactor: 6.921e-18
+
+# 有效捕获份额
+# X = f_t / (1 + (x_const - x_ft * f_t) * sqrt(ν*) + x_coll * (1 - f_t) * ν* / Z^1.5)。
+x_const: 0.55
+x_ft: 0.1
+x_coll: 0.45
+
+# 新经典因子
+# f_corr = 1 - (1 + f_lin/Z) * X + f_quad * X^2 / Z - f_cub * X^3 / Z。
+f_lin: 0.36
+f_quad: 0.59
+f_cub: 0.23
+
+# 捕获份额 f_t = 1 - (1-ε)^2 / (sqrt(1-ε^2) * (1 + ft_aspect * sqrt(ε)))。
+# ft_aspect = 1.46 是圆截面、任意逆纵横比的系数，大 ε 时不再用 1.46*sqrt(ε) 直接当 f_t。
+ft_aspect: 1.46

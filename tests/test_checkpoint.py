@@ -1,0 +1,36 @@
+"""Save and load a discharge state."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from cedes.control.vs_pid import PidState
+from cedes.coupling.state import State
+
+
+def _state():
+    z = np.zeros(4)
+    return State(
+        t_ms=801.0, psi_pl=np.ones((3, 3)), psi_pl_prev=np.full((3, 3), 2.0),
+        I_e=np.arange(5.0), Iy=np.arange(4.0), Iy_prev=np.arange(4.0) + 1.0,
+        lam=1.01, u=np.linspace(0.0, 1.0, 5), Phi_b=0.2,
+        s_ff=np.linspace(0.0, 1.0, 5), ffprime=np.ones(5),
+        s_ck=np.linspace(0.0, 1.0, 4), pprime_ck=np.ones(4),
+        pid=PidState(0.1, -0.002, 0.0, 3.0, False),
+        alpha_te=2.0, beta_te=1.5, te0=700.0, ne0=1e19, r0=1.2, t0_ms=800.0,
+        R_A=0.84, Z_A=-0.007, psi_A=0.07, psi_B=0.01, sign_ip=1.0, F_edge=0.6,
+        ip=4.8e5, yaml_text="shot: 1", table_hash="abc",
+    )
+
+
+def test_roundtrip(tmp_path):
+    src = _state()
+    src.save(tmp_path)
+    got = State.load(tmp_path)
+    for name in ("psi_pl", "psi_pl_prev", "I_e", "Iy", "Iy_prev", "u", "ffprime", "pprime_ck"):
+        a, b = getattr(src, name), getattr(got, name)
+        assert np.max(np.abs(a - b)) <= 1e-12 * max(1.0, np.max(np.abs(a)))
+    assert abs(got.t_ms - src.t_ms) < 1e-12
+    assert abs(got.lam - src.lam) < 1e-12
+    assert abs(got.pid.voltage - 3.0) < 1e-12
+    assert got.table_hash == "abc"

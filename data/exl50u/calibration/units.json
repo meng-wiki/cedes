@@ -1,0 +1,13 @@
+{
+  "k_psi": 99995.58443179817,
+  "k_op": 1.0000000000000049,
+  "k_p": -9946147.229786579,
+  "k_f": -4.000014308836338,
+  "k_j": 7957747.154594767,
+  "sign": 1.0,
+  "I_circ_scale": 1000.0,
+  "I_pass_scale": 1000.0,
+  "use_pf_currents_A": false,
+  "ext_rel_err": 0.0010148173649605487,
+  "notes": "greens pf*1e3+tcam*1e3 ext_rel=1.015e-03; DINA f-formula median (k_p,k_f)=(0.9999,1)"
+}

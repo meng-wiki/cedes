@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cedes"
+version = "0.2.0"
+description = "JAX current-driven free-boundary discharge simulator (equilibrium + circuits + transport)"
+requires-python = ">=3.12"
+dependencies = [
+    "jax>=0.5",
+    "numpy",
+    "scipy",
+    "pyyaml",
+    "pandas",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+cedes-run = "cedes.run:main"
+cedes-compare = "cedes.compare:main"
+
+[tool.setuptools.packages.find]
+include = ["cedes*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning"]

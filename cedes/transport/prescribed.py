@@ -1,0 +1,182 @@
+"""Parametric Te and ne anchored to one Thomson point, and the GS pressure gradient.
+
+Te and ne stay exactly on the Thomson anchor, including during the first few
+milliseconds. The checkpoint pressure is blended only into the Grad–Shafranov
+source p', so β_p does not jump and the Thomson residual stays at roundoff.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from cedes.constants import E_CHARGE, PI
+from cedes.equilibrium.profiles import resample
+
+
+@dataclass
+class KineticState:
+    alpha_te: float
+    beta_te: float
+    te0: float
+    ne0: float
+    r0: float
+    t0_ms: float
+    frozen_te0: bool = False
+    frozen_ne0: bool = False
+
+
+def dilution(zeff: float, z_imp: float) -> tuple[float, float, float]:
+    z = float(z_imp)
+    zeff = float(zeff)
+    ni = (z - zeff) / (z - 1.0)
+    nz = (zeff - 1.0) / (z * (z - 1.0))
+    return ni, nz, 1.0 + 0.0  # placeholder replaced below
+
+
+def pressure_factor(ti_over_te: float, zeff: float, z_imp: float) -> float:
+    z = float(z_imp)
+    ni = (z - float(zeff)) / (z - 1.0)
+    nz = (float(zeff) - 1.0) / (z * (z - 1.0))
+    return 1.0 + float(ti_over_te) * (ni + nz)
+
+
+def _shape(rho, core, edge, alpha, beta):
+    rho = np.asarray(rho, dtype=np.float64)
+    base = np.maximum(1.0 - np.power(rho, alpha), 0.0)
+    return edge + (core - edge) * np.power(base, beta)
+
+
+def _dshape(rho, core, edge, alpha, beta):
+    rho = np.asarray(rho, dtype=np.float64)
+    base = np.maximum(1.0 - np.power(rho, alpha), 0.0)
+    # d/dρ (1-ρ^α)^β = β (1-ρ^α)^{β-1} (-α ρ^{α-1})
+    with np.errstate(divide="ignore", invalid="ignore"):
+        deriv = beta * np.power(base, beta - 1.0) * (-alpha * np.power(rho, alpha - 1.0))
+    deriv = np.where(base <= 0.0, 0.0, deriv)
+    deriv = np.where((rho <= 0.0) & (alpha > 1.0), 0.0, deriv)
+    deriv = np.nan_to_num(deriv, nan=0.0, posinf=0.0, neginf=0.0)
+    return (core - edge) * deriv
+
+
+def anchor_core(x_ts, x_edge, rho_ts, alpha, beta):
+    denom = (1.0 - rho_ts ** alpha) ** beta
+    if abs(denom) < 1e-8:
+        return None
+    return float(x_edge + (x_ts - x_edge) / denom)
+
+
+def pressure_from_pprime(s, pprime, psi_A, psi_B):
+    """p(s) with p(edge)=0, integrating dp/dψ = p' along s = √ψ_N."""
+    s = np.asarray(s, dtype=np.float64)
+    pprime = np.asarray(pprime, dtype=np.float64)
+    dpds = pprime * (2.0 * s * (psi_B - psi_A))
+    p = np.zeros_like(s)
+    for i in range(s.size - 2, -1, -1):
+        dp = 0.5 * (dpds[i] + dpds[i + 1]) * (s[i + 1] - s[i])
+        p[i] = p[i + 1] - dp
+    return np.maximum(p, 0.0)
+
+
+def fit_te_shape(rho, p_ck, ne_shape_over_ne0, te_edge, te0_guess):
+    """Gauss–Newton for (α, β) so p_ck / ne matches the Te shape on ρ≤0.95.
+
+    The amplitude is divided out; only the shape is fitted. Bounds α∈[1,6], β∈[1,4].
+    """
+    rho = np.asarray(rho, dtype=np.float64)
+    m = (rho <= 0.95) & (rho >= 0.0)
+    x = rho[m]
+    target = np.asarray(p_ck, dtype=np.float64)[m] / np.maximum(ne_shape_over_ne0[m], 1e-6)
+    target = target / max(target[0], 1e-12)
+    def model(a, b):
+        te = _shape(x, te0_guess, te_edge, a, b)
+        return te / max(te[0], 1e-12)
+
+    def polish(a0, b0):
+        a, b = float(a0), float(b0)
+        y = model(a, b)
+        for _ in range(16):
+            base = y
+            da = (model(min(a + 1e-3, 6.0), b) - base) / 1e-3
+            db = (model(a, min(b + 1e-3, 4.0)) - base) / 1e-3
+            J = np.column_stack([da, db])
+            step, *_ = np.linalg.lstsq(J, target - base, rcond=None)
+            a = float(np.clip(a + step[0], 1.0, 6.0))
+            b = float(np.clip(b + step[1], 1.0, 4.0))
+            y = model(a, b)
+        return a, b, y
+
+    best = None
+    for a0, b0 in ((2.0, 1.5), (1.0, 1.0), (4.0, 1.0), (2.0, 3.0), (6.0, 2.0)):
+        a, b, y = polish(a0, b0)
+        resid = float(np.sqrt(np.mean((target - y) ** 2)) / (np.sqrt(np.mean(target ** 2)) + 1e-12))
+        if best is None or resid < best[2]:
+            best = (a, b, resid)
+    return best
+
+
+def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state: KineticState,
+               pprime_ck, mask_contains_ts: bool, rho_ts: float):
+    """Profiles at one time. Returns dict with Te, ne, pprime for the GS table."""
+    te_edge = knobs["te_edge"]
+    ne_frac = knobs["ne_edge_frac"]
+    alpha_n = knobs["alpha_ne"]
+    beta_n = knobs["beta_ne"]
+    factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
+    te_ts = knobs["te_scale"] * ts["Te_eV"] + knobs["te_offset"]
+    ne_ts = knobs["ne_scale"] * ts["ne"] + knobs["ne_offset"]
+    use_te = knobs["te0_override"]
+    use_ne = knobs["ne0_override"]
+    te0, ne0 = state.te0, state.ne0
+    anchored_te = False
+    anchored_ne = False
+    if use_te == use_te:  # not NaN
+        te0 = use_te
+    elif mask_contains_ts and rho_ts <= 0.9:
+        got = anchor_core(te_ts, te_edge, rho_ts, state.alpha_te, state.beta_te)
+        te0 = state.te0 if got is None else got
+        anchored_te = got is not None
+    if use_ne == use_ne:
+        ne0 = use_ne
+    elif mask_contains_ts and rho_ts <= 0.9:
+        anchored_ne = True
+        ne_edge = ne_frac * max(ne0, 1.0)
+        # ne_edge depends on ne0, so solve the anchor analytically.
+        # ne = ne_edge + (ne0-ne_edge) f, ne_edge = frac*ne0
+        # ne_ts = frac*ne0 + (ne0 - frac*ne0) f = ne0 (frac + (1-frac) f)
+        f = (max(1.0 - rho_ts ** alpha_n, 0.0)) ** beta_n
+        denom = ne_frac + (1.0 - ne_frac) * f
+        ne0 = ne_ts / max(denom, 1e-8)
+    ne_edge = ne_frac * ne0
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    Te = _shape(rho, te0, te_edge, state.alpha_te, state.beta_te)
+    ne = _shape(rho, ne0, ne_edge, alpha_n, beta_n)
+    dTe = _dshape(rho, te0, te_edge, state.alpha_te, state.beta_te)
+    dne = _dshape(rho, ne0, ne_edge, alpha_n, beta_n)
+    dp = E_CHARGE * factor * (dne * Te + ne * dTe)
+    q = np.asarray(geo.q, dtype=np.float64)
+    Phi = max(float(geo.Phi_b), 1e-12)
+    grad = np.zeros_like(rho)
+    outer = rho > 0
+    grad[outer] = -sign_ip * dp[outer] * PI * q[outer] / (rho[outer] * Phi)
+    grad[0] = grad[1] if grad.size > 1 else 0.0
+    # Checkpoint p' lives on its own s mesh; put both on the geometry s nodes.
+    s = np.asarray(s_nodes, dtype=np.float64)
+    # grad is tabulated on geo.rho, and geo.s is the matching √ψ_N.
+    p_kin = resample(np.asarray(geo.s), grad, s)
+    w = min(1.0, max(0.0, (t_ms - state.t0_ms) / max(knobs["blend_ms"], 1e-6)))
+    p_ck = resample(pprime_ck[0], pprime_ck[1], s)
+    pprime = (1.0 - w) * p_ck + w * p_kin
+    state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
+                         not mask_contains_ts or rho_ts > 0.9,
+                         not mask_contains_ts or rho_ts > 0.9)
+    return {
+        "Te": Te, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
+        "te0": te0, "ne0": ne0, "rho_ts": rho_ts,
+        "Te_ts": te_ts if anchored_te else float(_shape(np.array([rho_ts]), te0, te_edge, state.alpha_te, state.beta_te)[0]),
+        "ne_ts": ne_ts if anchored_ne else float(_shape(np.array([rho_ts]), ne0, ne_edge, alpha_n, beta_n)[0]),
+        "te_target": te_ts, "ne_target": ne_ts,
+        "state": state, "blend": w,
+        "p_avg_proxy": float(np.mean(E_CHARGE * factor * ne * Te)),
+    }

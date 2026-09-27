@@ -1,0 +1,220 @@
+"""Closed flux surfaces by ray bisection, then the line integrals the current
+diffusion equation needs.
+"""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax import lax, vmap
+
+from cedes.constants import MU0, PI, TWOPI
+from cedes.equilibrium.interp import sample
+from cedes.equilibrium.profiles import N_S, evaluate
+
+N_THETA = 128
+N_BISECT = 40
+N_MARCH = 256
+_XI, _WI = np.polynomial.legendre.leggauss(16)
+
+
+def _rmax(R_A, Z_A, theta, R, Z):
+    ct, st = jnp.cos(theta), jnp.sin(theta)
+
+    def hit(edge, vel, pos):
+        t = jnp.where(jnp.abs(vel) < 1e-14, 1e30, (edge - pos) / vel)
+        return jnp.where(t > 1e-8, t, 1e30)
+
+    return 0.999 * jnp.min(jnp.stack([
+        hit(R[0], ct, R_A), hit(R[-1], ct, R_A),
+        hit(Z[0], st, Z_A), hit(Z[-1], st, Z_A),
+    ]))
+
+
+def _psiN(psi, R, Z, rq, zq, psi_A, psi_B):
+    p = sample(psi, R, Z, rq, zq)[0]
+    den = jnp.where(jnp.abs(psi_B - psi_A) < 1e-30, 1e-30, psi_B - psi_A)
+    return (p - psi_A) / den
+
+
+def _bisect(psi, R, Z, R_A, Z_A, ct, st, r_hi, target, psi_A, psi_B, r_lo=0.0):
+    def body(_, lohi):
+        lo, hi = lohi
+        mid = 0.5 * (lo + hi)
+        val = _psiN(psi, R, Z, R_A + mid * ct, Z_A + mid * st, psi_A, psi_B)
+        go = jnp.abs(val) < jnp.abs(target)
+        return jnp.where(go, mid, lo), jnp.where(go, hi, mid)
+
+    lo, hi = lax.fori_loop(0, N_BISECT, body, (jnp.asarray(r_lo, dtype=jnp.float64), r_hi))
+    return 0.5 * (lo + hi)
+
+
+def _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, target, psi_A, psi_B):
+    """Bracket of the first point along the ray where ψ_N reaches ``target``.
+
+    Past an X-point ψ_N falls back below 1 and crosses it again further out,
+    so bisection on [0, r_box] can land on the far crossing. Which crossing it
+    finds flips with small changes in ψ.
+    """
+    r = jnp.linspace(0.0, 1.0, N_MARCH + 1)[1:] * r_box
+    vals = vmap(lambda rr: _psiN(psi, R, Z, R_A + rr * ct, Z_A + rr * st, psi_A, psi_B))(r)
+    above = vals >= target
+    k = jnp.argmax(above)
+    found = jnp.any(above)
+    hi = jnp.where(found, r[k], r_box)
+    lo = jnp.where(found & (k > 0), r[jnp.maximum(k - 1, 0)], 0.0)
+    return lo, hi
+
+
+def flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted):
+    """``R_s, Z_s`` with shape (N_S, N_THETA). Outer surface stops at ψ_N=0.995
+    when the plasma is diverted, so the ray does not cross the X-point."""
+    theta = jnp.linspace(0.0, TWOPI, N_THETA, endpoint=False)
+    s = jnp.linspace(0.0, 1.0, N_S)
+    edge = jnp.where(diverted, 0.995, 1.0)
+    psiN = s ** 2 * edge
+
+    def one_theta(th):
+        ct, st = jnp.cos(th), jnp.sin(th)
+        r_box = _rmax(R_A, Z_A, th, R, Z)
+        lo, hi = _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, edge, psi_A, psi_B)
+        r_b = _bisect(psi, R, Z, R_A, Z_A, ct, st, hi, edge, psi_A, psi_B, r_lo=lo)
+
+        def one_s(pN):
+            r = _bisect(psi, R, Z, R_A, Z_A, ct, st, r_b, pN, psi_A, psi_B)
+            r = jnp.where(pN < 1e-6, r_b * jnp.sqrt(jnp.maximum(pN, 0.0)), r)
+            return R_A + r * ct, Z_A + r * st
+
+        Rs, Zs = vmap(one_s)(psiN)
+        return Rs, Zs
+
+    R_s, Z_s = vmap(one_theta)(theta)
+    return R_s.T, Z_s.T, s, psiN
+
+
+def _lagrange0(y1, y2, y3, x1, x2, x3):
+    """Quadratic in x, evaluated at 0."""
+    l1 = (x2 * x3) / ((x1 - x2) * (x1 - x3))
+    l2 = (x1 * x3) / ((x2 - x1) * (x2 - x3))
+    l3 = (x1 * x2) / ((x3 - x1) * (x3 - x2))
+    return l1 * y1 + l2 * y2 + l3 * y3
+
+
+def _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B):
+    n_rho = R_s.shape[0]
+
+    def one(k):
+        rs, zs = R_s[k], Z_s[k]
+        rsp, zsp = jnp.roll(rs, -1), jnp.roll(zs, -1)
+        rsm, zsm = jnp.roll(rs, 1), jnp.roll(zs, 1)
+        dR = 0.5 * (rsp - rsm)
+        dZ = 0.5 * (zsp - zsm)
+        dl = jnp.hypot(dR, dZ)
+        pR, pZ = sample(psi, R, Z, rs, zs)[1:]
+        gpsi = jnp.maximum(jnp.hypot(pR, pZ), 1e-6)
+        r = jnp.maximum(rs, 1e-6)
+        Bp = gpsi / r
+        Bt = F[k] / r
+        B = jnp.sqrt(Bp ** 2 + Bt ** 2)
+        w = r * dl / gpsi
+        W = jnp.maximum(jnp.sum(w), 1e-30)
+        A = jnp.sum(dl / (r * gpsi))
+        D = jnp.sum(gpsi / r * dl)
+        V = PI * jnp.abs(jnp.sum(r ** 2 * dZ))
+        q = F[k] * A / TWOPI
+        B2 = jnp.sum(B ** 2 * w) / W
+        Bmax = jnp.max(B)
+        lam_max = 1.0 / jnp.maximum(Bmax, 1e-8)
+        xi = jnp.asarray(_XI)
+        wi = jnp.asarray(_WI)
+        lam = 0.5 * lam_max * (xi + 1.0)
+        wgt = 0.5 * lam_max * wi
+
+        def integrand(la):
+            root = jnp.sqrt(jnp.maximum(1.0 - la * B, 0.0))
+            avg = jnp.sum(root * w) / W
+            return la / jnp.maximum(avg, 1e-12)
+
+        integral = jnp.sum(wgt * vmap(integrand)(lam))
+        f_t = 1.0 - 0.75 * B2 * integral
+        return {
+            "q": q, "V": V, "D": D, "A": A,
+            "inv_r2": jnp.sum(w / r ** 2) / W,
+            "B2": B2, "f_t": f_t,
+            "R_in": jnp.min(rs), "R_out": jnp.max(rs),
+            "Z_min": jnp.min(zs), "Z_max": jnp.max(zs),
+            "Bp2": jnp.sum(Bp ** 2 * w) / W,
+            "L": jnp.sum(dl),
+            "eps": (jnp.max(rs) - jnp.min(rs)) / jnp.maximum(jnp.max(rs) + jnp.min(rs), 1e-8),
+        }
+
+    return vmap(one)(jnp.arange(n_rho))
+
+
+def _axis_fix(surf, s, F_edge, R_A):
+    x = s ** 2
+    keys_even = ("q", "inv_r2", "B2", "eps", "Bp2")
+    out = dict(surf)
+    for key in keys_even:
+        y0 = _lagrange0(surf[key][1], surf[key][2], surf[key][3], x[1], x[2], x[3])
+        out[key] = surf[key].at[0].set(y0)
+    for key in ("V", "D", "A", "L"):
+        out[key] = surf[key].at[0].set(0.0)
+    out["f_t"] = surf["f_t"].at[0].set(0.0)
+    out["R_in"] = surf["R_in"].at[0].set(R_A)
+    out["R_out"] = surf["R_out"].at[0].set(R_A)
+    # F is supplied by the caller on this mesh; keep index 0 as F_edge's axis value.
+    return out
+
+
+def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, lam):
+    """Line integrals on the √ψ_N mesh, plus ρ_tor and the diffusion coefficient K."""
+    R_s, Z_s, s, psiN = flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted)
+    # F(ψ) from FF', with λ included. p is carried for β_p.
+    grid = jnp.linspace(0.0, 1.0, 256)
+    _pp, ff = evaluate(spec, jnp.sqrt(grid))
+    ff = ff * lam
+    dpsiN = grid[1] - grid[0]
+    integ = jnp.cumsum((0.5 * (ff[1:] + ff[:-1]))[::-1])[::-1] * dpsiN
+    integ = jnp.concatenate([integ, jnp.zeros(1)])
+    dpsi = psi_A - psi_B
+    F2 = spec.F_edge ** 2 + 2.0 * integ * dpsi
+    F_grid = jnp.sign(spec.F_edge) * jnp.sqrt(jnp.maximum(F2, 0.0))
+    F = jnp.interp(psiN, grid, F_grid)
+    surf = _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B)
+    surf = _axis_fix(surf, s, spec.F_edge, R_A)
+    F = F.at[0].set(_lagrange0(F[1], F[2], F[3], s[1] ** 2, s[2] ** 2, s[3] ** 2))
+    dpsi_abs = jnp.abs(psi_B - psi_A)
+    q = jnp.abs(surf["q"])
+    # Φ = 2π |ψ_B-ψ_A| ∫ q dψ_N, ψ_N = s² * edge_fraction
+    trap = jnp.concatenate([
+        jnp.zeros(1),
+        jnp.cumsum(0.5 * (q[1:] + q[:-1]) * jnp.diff(psiN)),
+    ])
+    Phi = TWOPI * dpsi_abs * trap
+    Phi_b = jnp.maximum(Phi[-1], 1e-12)
+    rho = jnp.sqrt(jnp.maximum(Phi / Phi_b, 0.0))
+    rho = jnp.maximum.accumulate(rho)
+    rho = rho.at[0].set(0.0).at[-1].set(1.0)
+    D = surf["D"]
+    K = jnp.zeros_like(rho)
+    nz = rho > 1e-8
+    K = jnp.where(
+        nz,
+        PI * q * D / (MU0 * jnp.maximum(jnp.abs(F), 1e-8) * rho * Phi_b),
+        0.0,
+    )
+    mono = jnp.all(jnp.diff(rho) > 1e-8)
+    return {
+        "R_s": R_s, "Z_s": Z_s, "s": s, "psiN": psiN, "F": F, "q": q,
+        "V": surf["V"], "D": D, "K": K, "rho": rho, "Phi": Phi, "Phi_b": Phi_b,
+        "inv_r2": surf["inv_r2"], "f_t": jnp.clip(surf["f_t"], 0.0, 0.99),
+        "eps": surf["eps"], "R_in": surf["R_in"], "R_out": surf["R_out"],
+        "Z_min": surf["Z_min"], "Z_max": surf["Z_max"],
+        "Bp2": surf["Bp2"], "L": surf["L"], "I_enc": D / MU0,
+        "monotonic": mono, "lcfs_R": R_s[-1], "lcfs_Z": Z_s[-1],
+    }
+
+
+build_surface_geometry_jit = jax.jit(build_surface_geometry)
