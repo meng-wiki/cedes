@@ -139,16 +139,102 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 
 捕获份额用低环径比圆截面公式，系数和 \(Z_{\mathrm{eff}}=2.5\) 在 `configs/resistivity_sauter.yaml`。\(\sigma_{\mathrm{scale}}\) 在炮配置的 `transport.sigma_scale`，按时间线性插值。它只乘电导，不改散射锚点和压强。
 
-## 目录
-
-| 路径 | 内容 |
-| --- | --- |
-| `cedes/equilibrium/` | 自由边界、临界点、Newton–Krylov、磁面几何 |
-| `cedes/cde/` | 电流扩散 |
-| `cedes/transport/` | 规定剖面和 Sauter 电导 |
-| `cedes/coupling/` | 时间步和放电状态 |
-| `cedes/control/` | 垂直稳定 PID |
-| `configs/14795.yaml` | 炮配置：时间窗、线圈、PID、剖面和电导乘子 |
-| `data/exl50u/` | 装置、实验、存点、参考演化和格林函数缓存 |
-
 诊断图是 2×3：\(I_p\)、\(R_{\mathrm{in}}/R_{\mathrm{out}}\)、\(Z_A\)、拉长比、\(T_{e0}\)、\(\sigma_{\mathrm{scale}}\)。\(I_p\) 和 \(Z_A\) 对照实验，\(R\) 和拉长比对照 EFIT，\(T_{e0}\) 旁边的点是散射测量。
+
+## 文件
+
+`runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
+
+### 仓库根
+
+| 文件 | 作用 |
+| --- | --- |
+| `README.md` | 算法说明、运行方法和本文件清单 |
+| `.gitignore` | 不提交本地运行结果和缓存 |
+| `pyproject.toml` | 包名、依赖、`cedes-run` / `cedes-compare` 入口和 pytest 配置 |
+| `run.sh` | 按炮号、起点和时长调用演化和诊断图 |
+
+### `cedes/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `cedes/__init__.py` | 设定 JAX 使用 CPU 和 float64，并限制线程数 |
+| `cedes/run.py` | 从存点建立初值，按毫秒推进，写出摘要和检查点 |
+| `cedes/compare.py` | 把演化表与实验、EFIT 对照，计算指标并画诊断图 |
+| `cedes/config.py` | 读取 YAML，对时间表做线性插值，并检查 α、β 的下限 |
+| `cedes/constants.py` | μ₀、元电荷和圆周率 |
+| `cedes/circuits.py` | 把物理电阻、电压按匝数换成单匝量 |
+
+### `cedes/equilibrium/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `boundary.py` | 由限制器和 X 点确定最外闭合磁面及等离子体区域 |
+| `critical.py` | 在网格上找磁轴和 X 点；Newton 内改用固定节点上的二次拟合 |
+| `geometry.py` | 把磁面积分整理成扩散方程使用的 ρ 网格量 |
+| `globals.py` | 由最外闭合磁面计算拉长比、极向比压和内感 |
+| `grid.py` | 生成 (R, Z) 网格及内部节点编号 |
+| `interp.py` | 在网格上插值极向磁通及其导数 |
+| `newton.py` | 不精确 Newton–Krylov、GMRES、线搜索和停滞时提前退出 |
+| `poisson.py` | 固定边值下的五点差分 Grad–Shafranov 算子 |
+| `profiles.py` | p′ 和 FF′ 对 s=√ψ_N 的分段三次插值 |
+| `residual.py` | 耦合残差：磁通、等离子体电流和未知导体电流 |
+| `static.py` | 静态平衡，以及平衡与电路的一步隐式求解 |
+| `surfaces.py` | 沿射线追踪闭合磁面，并计算 q、体积和扩散系数 |
+
+### `cedes/cde/`、`transport/`、`coupling/`、`control/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `cde/solver.py` | 集总质量电流扩散、a₀/a₁ 响应，以及由电流恢复 FF′ |
+| `transport/prescribed.py` | 解析 Te、ne 剖面，散射点反解中心值，并给出 p′ |
+| `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
+| `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
+| `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
+| `coupling/step.py` | 把几何、输运、扩散、Newton 和 25% 混合接成一个毫秒 |
+| `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
+
+### `cedes/io/`、`machine/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `io/experiment.py` | 读取实验线圈电流、Ip、Z 和 EFIT 的 R、拉长比 |
+| `io/writer.py` | 把每步记录写成 `evolution_summary.csv` |
+| `io/adapters/equil_txt.py` | 平衡存点读取入口 |
+| `io/adapters/dina_equil.py` | 解析 equil 文本，并用 `units.json` 换成 SI |
+| `io/adapters/efit_axis.py` | 把 EFIT 样本按 600–1400 ms 的时钟对齐，跳过 700 ms |
+| `io/adapters/tokamak_config.py` | 解析装置几何、线圈和限制器 |
+| `machine/schema.py` | 装置、线圈、导体和网格的数据结构 |
+| `machine/greens.py` | 椭圆积分格林函数和线圈自感 |
+| `machine/tables.py` | 预计算电感与格林函数表，并按哈希缓存 |
+
+### 配置与数据
+
+| 文件 | 作用 |
+| --- | --- |
+| `configs/14795.yaml` | 14795 炮：时间窗、存点、线圈分工、PID、剖面和电导乘子 |
+| `configs/resistivity_sauter.yaml` | Sauter 电导系数；本炮 Z_eff 固定为 2.5 |
+| `data/exl50u/calibration/units.json` | equil 文本换到 SI 的比例 |
+| `data/exl50u/checkpoints/14795_v01_800ms/equil.txt` | 800 ms 平衡存点，演化起点 |
+| `data/exl50u/exp/14795.csv` | 该炮的线圈电流、Ip、Z 和 EFIT 形状 |
+| `data/exl50u/exp/TSTE_times_te_ne.csv` | 汤姆孙散射的 Te、ne 时间序列 |
+| `data/exl50u/machine/tokamak_config.dat` | 线圈、真空室和限制器几何 |
+| `data/exl50u/machine/gridrange.flat` | 计算网格的 R、Z 范围和点数 |
+| `data/exl50u/machine/pf_turns.dat` | 各回路匝数 |
+| `data/exl50u/reference/14795_v01_800_900/evolution_summary.csv` | 800–900 ms 的参考演化，供指标对比 |
+| `data/exl50u/tables_cache/tables_dc7ed3d485defa3e.npz` | 已算好的电感与格林函数表 |
+
+### 测试
+
+| 文件 | 作用 |
+| --- | --- |
+| `tests/test_cde.py` | 扩散质量、仿射响应和圆柱模态 |
+| `tests/test_checkpoint.py` | 放电状态的保存与读回 |
+| `tests/test_greens.py` | 格林函数的互易性和自感 |
+| `tests/test_machine.py` | 电感对称性、外场以及 EFIT 时钟 |
+| `tests/test_newton_scalar.py` | 标量问题上的 Newton 线搜索 |
+| `tests/test_poisson.py` | Grad–Shafranov 差分算子的制造解 |
+| `tests/test_provenance.py` | 求解器源码不出现被替换程序的名字 |
+| `tests/test_surfaces.py` | 圆截面磁面积分的解析对照 |
+| `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
+| `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
