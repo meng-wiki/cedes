@@ -87,7 +87,8 @@ def apply_map(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip, scale: str = 
 
 
 def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
-                     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, scale: str = "ff"):
+                     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, scale: str = "ff",
+                     lim_ok=None):
     """Same map with the separatrix held fixed, so the residual stays smooth.
 
     The current domain is the mask from the outer geometry iteration. ψ_A and
@@ -96,7 +97,8 @@ def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
     a one-cell change in the mask, divided by Δt in the circuit equation, is
     large enough to make a full Newton step leave the linear region. The
     axis is read from the grid node nearest the frozen axis for the same
-    reason.
+    reason, and so is the set of limiter samples visible from the axis
+    (``lim_ok``, when given).
     """
     psi = psi_pl + psi_ext
     _has, _R, _Z, _pA, x_pts, valid_x = find_critical(
@@ -106,7 +108,7 @@ def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
     has_axis, R_A, Z_A, psi_A = axis_at_node(psi, tables.R, tables.Z, R_A, Z_A, sign_ip)
     psi_B, diverted, _mask_live, _psiN = lcfs_and_mask(
         psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
-        has_axis, R_A, Z_A, psi_A, x_pts, valid_x, sign_ip,
+        has_axis, R_A, Z_A, psi_A, x_pts, valid_x, sign_ip, lim_ok=lim_ok,
     )
     den = jnp.where(jnp.abs(psi_B - psi_A) < 1e-30, 1e-30, psi_B - psi_A)
     psiN = jnp.clip((psi - psi_A) / den, 0.0, 1.0)
@@ -160,7 +162,7 @@ def make_coupled_eval(
     psi_s, dt, a0, a1, sign_ip,
     n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
-    vs=None,
+    vs=None, lim_ok=None,
 ):
     """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b.
 
@@ -222,7 +224,7 @@ def make_coupled_eval(
         psi_ext = external_flux(tables, I_e[:n_circ], I_e[n_circ:])
         phi, extras = apply_map_frozen(
             psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
-            R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
+            R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, lim_ok=lim_ok,
         )
         F_psi = (psi_pl[1:-1, 1:-1] - phi[1:-1, 1:-1]) / psi_s
         u_b = -sign_ip * extras["psi_B"]
@@ -244,4 +246,8 @@ def make_coupled_eval(
         extras["Ip_1d"] = Ip_1d
         return jnp.concatenate(chunks), extras
 
-    return eval_fn, pack
+    def predict(Iy_star):
+        """Implicit-Euler predictor of I_U for a guessed plasma current (seed voltages)."""
+        return I_star(Iy_star, V_e)
+
+    return eval_fn, pack, predict

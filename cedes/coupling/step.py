@@ -10,9 +10,9 @@ import numpy as np
 
 from cedes.constants import TWOPI
 from cedes.cde.solver import (
-    dirichlet_u, edge_flux, ffprime_nodes_jit, half_fluxes, linear_response_jit,
+    dirichlet_u, edge_flux, ffprime_nodes, half_fluxes, linear_response_jit,
 )
-from cedes.equilibrium.boundary import lcfs_and_mask
+from cedes.equilibrium.boundary import lcfs_and_mask, limiter_rays
 from cedes.equilibrium.critical import find_critical
 from cedes.equilibrium.geometry import geometry_from_equilibrium
 from cedes.equilibrium.globals import beta_poloidal, internal_inductance, shape_of_lcfs
@@ -98,15 +98,17 @@ def _locate(psi, tables, sign_ip):
         psi, tables.R, tables.Z, tables.inside_limiter, sign_ip,
         x_search_region=tables.x_search_region,
     )
+    lim_ok = limiter_rays(psi, tables.R, tables.Z, tables.limiter_samples, R_A, Z_A, psi_A, sign_ip)
     psi_B, diverted, mask, psiN = lcfs_and_mask(
         psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
-        has, R_A, Z_A, psi_A, xpts, valid, sign_ip,
+        has, R_A, Z_A, psi_A, xpts, valid, sign_ip, lim_ok=lim_ok,
     )
-    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN
+    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok
 
 
 _locate_jit = jax.jit(_locate)
 _sample_psi_jit = jax.jit(sample_psi)
+_dirichlet_u_jit = jax.jit(dirichlet_u)
 _external_flux_jit = jax.jit(external_flux)
 
 
@@ -239,7 +241,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:13], I_e_iter[13:]))
     psi = np.asarray(psi_pl) + psi_ext
     loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
-    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN = loc
+    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     if not bool(has):
         raise StepError("no magnetic axis in the step map")
     geo = geometry_from_equilibrium(
@@ -287,7 +289,8 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
     prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
     return dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
-                mask=np.asarray(mask), diverted=np.asarray(diverted), geo=geo, kin=kin, ohm=ohm,
+                mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
+                geo=geo, kin=kin, ohm=ohm,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
                 u_old=u_old, s_src=s_src, prof=prof)
 
@@ -317,7 +320,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         a0=pre["a0"], a1=pre["a1"], sign_ip=sign, n_circ=13,
         boundary={
             "R_A": R_A, "Z_A": Z_A, "psi_A": psi_A, "psi_B": psi_B,
-            "mask": pre["mask"], "diverted": pre["diverted"],
+            "mask": pre["mask"], "diverted": pre["diverted"], "lim_ok": pre["lim_ok"],
             "x_pts": np.zeros((4, 3), dtype=np.float64),
         },
         max_iter=int(newton_iter or cfg.get("solver", "newton_max_iter", default=8)),
@@ -338,7 +341,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         )
     if abs(out.lam - 1.0) > 0.2:
         raise StepError(f"current multiplier λ={out.lam:.3f} left the trusted range")
-    u_new = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), -sign * float(out.psi_B)))
+    u_new = np.asarray(_dirichlet_u_jit(w0, w1, -sign * float(out.psi_B)))
     ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
@@ -350,16 +353,17 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     }
 
 
+@jax.jit
+def _ffprime_jit(K_half, u, mass, u_old, a_conv, s_src, dt, h, F, V, inv_r2, pprime, s):
+    q_half = half_fluxes(K_half, u, h)
+    q_edge = edge_flux(mass, K_half, u, u_old, a_conv, s_src, dt, h)
+    return ffprime_nodes(F, q_half, q_edge, V, inv_r2, pprime, s)
+
+
 def _ffprime_from(u, geo, mass, a_conv, s_src, u_old, pprime, dt_ms):
-    q_half = np.asarray(half_fluxes(jnp.asarray(geo.K_half), jnp.asarray(u), geo.h))
-    q_edge = float(edge_flux(
-        jnp.asarray(mass), jnp.asarray(geo.K_half), jnp.asarray(u),
-        jnp.asarray(u_old), jnp.asarray(a_conv), jnp.asarray(s_src),
-        float(dt_ms * 1e-3), geo.h,
-    ))
-    return np.asarray(ffprime_nodes_jit(
-        jnp.asarray(geo.F), jnp.asarray(q_half), q_edge, jnp.asarray(geo.V),
-        jnp.asarray(geo.inv_r2), jnp.asarray(pprime), jnp.asarray(geo.s),
+    return np.asarray(_ffprime_jit(
+        geo.K_half, u, mass, u_old, a_conv, s_src, float(dt_ms * 1e-3), geo.h,
+        geo.F, geo.V, geo.inv_r2, pprime, geo.s,
     ))
 
 

@@ -125,64 +125,6 @@ def solve_static(
     return out
 
 
-_HOST: dict = {}
-
-
-def _host(a) -> np.ndarray:
-    """Host copy of a constant device table, made once per table."""
-    key = id(a)
-    hit = _HOST.get(key)
-    if hit is None or hit[0] is not a:
-        hit = (a, np.asarray(a, dtype=np.float64))
-        _HOST[key] = hit
-    return hit[1]
-
-
-def _host_rows(a, rows) -> np.ndarray:
-    key = ("rows", id(a), rows.tobytes())
-    hit = _HOST.get(key)
-    if hit is None or hit[0] is not a:
-        hit = (a, np.ascontiguousarray(_host(a)[rows]))
-        _HOST[key] = hit
-    return hit[1]
-
-
-def _circuit_factor(M, R, u, dt):
-    import scipy.linalg as sla
-    key = ("chol", id(M), R.tobytes(), u.tobytes(), float(dt))
-    hit = _HOST.get(key)
-    if hit is None:
-        A = M[np.ix_(u, u)] / dt + np.diag(R[u])
-        A = 0.5 * (A + A.T) + 1e-14 * np.eye(u.size)
-        hit = sla.cho_factor(A)
-        _HOST[key] = hit
-    return hit
-
-
-def _guess_unknown(M_ee, R_e, M_ey, I_e, I_k_next, V_e, Iy_star, Iy_n, idx_k, idx_u, dt):
-    """Implicit-Euler predictor for the unknown conductor currents."""
-    import scipy.linalg as sla
-    M = _host(M_ee)
-    R = np.asarray(R_e, dtype=np.float64).ravel()
-    I = np.asarray(I_e, dtype=np.float64).ravel()
-    k = np.asarray(idx_k, dtype=np.int32).ravel()
-    u = np.asarray(idx_u, dtype=np.int32).ravel()
-    I_next = I.copy()
-    if k.size:
-        I_next[k] = np.asarray(I_k_next, dtype=np.float64).ravel()[: k.size]
-    if u.size == 0:
-        return I_next
-    n_y = M_ey.shape[1]
-    Iy_s = np.pad(np.asarray(Iy_star, dtype=np.float64).ravel(), (0, max(0, n_y)))[:n_y]
-    Iy_p = np.pad(np.asarray(Iy_n, dtype=np.float64).ravel(), (0, max(0, n_y)))[:n_y]
-    rhs = M[np.ix_(u, u)] @ I[u] / dt + np.asarray(V_e, dtype=np.float64).ravel()[u]
-    if k.size:
-        rhs = rhs - M[np.ix_(u, k)] @ ((I_next[k] - I[k]) / dt)
-    rhs = rhs - _host_rows(M_ey, u) @ ((Iy_s - Iy_p) / dt)
-    I_next[u] = sla.cho_solve(_circuit_factor(M, R, u, dt), rhs)
-    return I_next
-
-
 @partial(
     jax.jit,
     static_argnames=("max_iter", "restart", "nRi", "nZi", "n_U", "n_k", "n_e", "n_circ", "n_y", "vs_idx"),
@@ -190,19 +132,19 @@ def _guess_unknown(M_ee, R_e, M_ey, I_e, I_k_next, V_e, Iy_star, Iy_n, idx_k, id
 def _jit_coupled(
     tables, spec, solver, k, u, M_ee, M_ey,
     I_e_prev, I_k_next, Iy_n, V_e, R_e,
-    psi_pl, lam, I_U0, psi_s, dt, a0, a1, sign_ip, tol,
-    R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, vs_turns, vs_p,
+    psi_pl, lam, Iy_star, psi_s, dt, a0, a1, sign_ip, tol,
+    R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, vs_turns, vs_p, lim_ok,
     max_iter, restart, nRi, nZi, n_U, n_k, n_e, n_circ, n_y, vs_idx,
 ):
-    eval_fn, pack = make_coupled_eval(
+    eval_fn, pack, predict = make_coupled_eval(
         tables, spec, solver, k, u, M_ee, M_ey,
         I_e_prev, I_k_next, Iy_n, V_e, R_e,
         psi_s, dt, a0, a1, sign_ip,
         n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
         R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
-        vs=None if vs_idx < 0 else (vs_idx, vs_turns, vs_p),
+        vs=None if vs_idx < 0 else (vs_idx, vs_turns, vs_p), lim_ok=lim_ok,
     )
-    x0 = pack(psi_pl, lam, I_U0)
+    x0 = pack(psi_pl, lam, predict(Iy_star))
     _x, _F, extras, nrm, n_it, ng, done, _rh = newton_krylov(
         eval_fn, x0, nRi * nZi, max_iter, tol, restart=restart,
     )
@@ -238,15 +180,13 @@ def solve_coupled(
         psi0 = np.asarray(psi_pl, dtype=np.float64)
     else:
         psi0 = 2.0 * np.asarray(psi_pl) - np.asarray(psi_pl_prev)
-    I_guess = _guess_unknown(
-        tables.M_ee, R_e, tables.M_ey, I_e, I_known_next, V_e,
-        Iy_star, Iy, k, u, dt,
-    )
     psi_s = flux_scale(spec.Ip_target, R_ref)
     nRi, nZi = int(solver.nR) - 2, int(solver.nZ) - 2
     n_y = int(np.asarray(tables.M_ey).shape[1])
     Iy_n = np.zeros(n_y, dtype=np.float64)
     Iy_n[: min(n_y, Iy.size)] = Iy[:n_y]
+    Iy_s = np.zeros(n_y, dtype=np.float64)
+    Iy_s[: min(n_y, Iy_star.size)] = Iy_star[:n_y]
     I_k = np.asarray(I_known_next, dtype=np.float64).ravel()
     if I_k.size < k.size:
         I_k = np.pad(I_k, (0, k.size - I_k.size))
@@ -256,7 +196,7 @@ def solve_coupled(
         jnp.asarray(tables.M_ee), jnp.asarray(tables.M_ey),
         jnp.asarray(I_e), jnp.asarray(I_k[: k.size] if k.size else np.zeros(0)),
         jnp.asarray(Iy_n), jnp.asarray(V_e), jnp.asarray(R_e),
-        jnp.asarray(psi0), float(lam), jnp.asarray(I_guess[u] if u.size else np.zeros(0)),
+        jnp.asarray(psi0), float(lam), jnp.asarray(Iy_s),
         float(psi_s), float(dt), float(a0), float(a1), float(sign_ip), float(tol),
         float(boundary["R_A"]), float(boundary["Z_A"]),
         float(boundary["psi_A"]), float(boundary["psi_B"]),
@@ -264,6 +204,7 @@ def solve_coupled(
         jnp.asarray(boundary["x_pts"]),
         1.0 if vs is None else float(vs[1]),
         jnp.zeros(0) if vs is None else jnp.asarray(vs[2]),
+        None if boundary.get("lim_ok") is None else jnp.asarray(boundary["lim_ok"]),
         int(max_iter), int(restart), nRi, nZi,
         int(u.size), int(k.size), int(I_e.size), int(n_circ), n_y,
         -1 if vs is None else int(vs[0]),
