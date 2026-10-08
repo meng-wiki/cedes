@@ -9,7 +9,7 @@ Several runs (shots) are pooled into one fit. The lag ``tau_ms`` and the ridge
 weight are chosen by cross-validation, leave-one-shot-out when several runs are
 given and over four contiguous time blocks otherwise, then the model is refitted
 on all data.
-The ECRH coefficient is constrained to be non-negative.
+EC coefficients carry no sign constraint unless ``--nonneg-ecrh`` is given.
 """
 
 from __future__ import annotations
@@ -28,8 +28,11 @@ from cedes.io.experiment import load_experiment, load_turns
 from cedes.transport.ts import load_ts, sample_ts
 
 TAUS = (0.0, 10.0, 20.0, 40.0, 80.0)
-# Heating and current drive can only raise the effective conductivity.
-NONNEG = ("ecrh",)
+# Optional sign constraint (``--nonneg-ecrh``). Off by default: with Te anchored at
+# one Thomson point near the axis, central EC heating raises the anchored Te of
+# the whole profile, so the fitted conductivity correction can respond to EC
+# power with either sign.
+NONNEG: tuple = ()
 LAMBDAS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0)
 
 
@@ -38,12 +41,12 @@ def _design(cl: Closure, exp, t, ts_pts, names):
     return np.array([[r[k] for k in names] for r in rows], dtype=np.float64).reshape(len(t), len(names))
 
 
-def _fit(X, y, lam, names):
+def _fit(X, y, lam, names, nonneg=None):
     """Ridge with sign constraints: a feature in NONNEG fitted negative is dropped and the rest refitted."""
     keep = list(range(len(names)))
     while True:
         c0, b = ridge_fit(X[:, keep], y, lam)
-        neg = [k for k, bb in zip(keep, b) if names[k] in NONNEG and bb < 0.0]
+        neg = [k for k, bb in zip(keep, b) if names[k] in (NONNEG if nonneg is None else nonneg) and bb < 0.0]
         if not neg:
             beta = np.zeros(len(names))
             beta[keep] = b
@@ -92,7 +95,9 @@ def _load_run(run_dir: Path, window, scalar: str):
     return {"shot": cfg.shot, "run": str(run_dir), "t": t, "y": y, "exp": exp, "ts": ts_pts}
 
 
-def calibrate(run_dirs, window, scalar: str, names, channels, threshold_kv: float) -> Closure:
+def calibrate(run_dirs, window, scalar: str, names, ec: dict | None = None) -> Closure:
+    """``ec`` overrides the Closure EC fields (channels, power_mw, theta_deg, thresholds)."""
+    ec = dict(ec or {})
     if isinstance(run_dirs, (str, Path)):
         run_dirs = [run_dirs]
     runs = [_load_run(r, window, scalar) for r in run_dirs]
@@ -107,8 +112,7 @@ def calibrate(run_dirs, window, scalar: str, names, channels, threshold_kv: floa
     te_ref = float(np.mean([p["Te_eV"] for r in runs for p in r["ts"]])) / 1.0e3
     best = None
     for tau in TAUS:
-        cl = Closure(scalar=scalar, channels=tuple(channels), threshold_kv=threshold_kv,
-                     tau_ms=tau, ne_ref=ne_ref, te_ref=te_ref)
+        cl = Closure(scalar=scalar, tau_ms=tau, ne_ref=ne_ref, te_ref=te_ref, **ec)
         X = np.vstack([_design(cl, r["exp"], r["t"], r["ts"], names) for r in runs])
         for lam in LAMBDAS:
             cv = _cv(groups, y, X, lam, names)
@@ -122,12 +126,13 @@ def calibrate(run_dirs, window, scalar: str, names, channels, threshold_kv: floa
     d = _DEFAULTS[scalar]
     return Closure(
         scalar=scalar, const=c0, coef={k: float(b) for k, b in zip(names, beta)},
-        channels=tuple(channels), threshold_kv=threshold_kv, tau_ms=tau,
+        tau_ms=tau, **ec,
         ne_ref=ne_ref, te_ref=te_ref, bounds=(d["lo"], d["hi"]),
         meta={"shots": [r["shot"] for r in runs], "runs": [r["run"] for r in runs],
               "window_ms": [float(window[0]), float(window[1])],
               "n": int(y.size), "features": list(names), "lambda": float(lam),
               "cv": "leave-one-shot-out" if len(runs) > 1 else "4 time blocks",
+              "nonneg": list(NONNEG),
               "rms": rms, "r2": r2, "cv_rms": float(cv),
               "target_mean": float(y.mean()), "target_std": float(y.std())},
     )
@@ -139,11 +144,17 @@ def main(argv=None) -> None:
     p.add_argument("--window", nargs=2, type=float, default=(800.0, 1000.0))
     p.add_argument("--scalar", default="sigma_corr", choices=("sigma_corr", "chi_shape"))
     p.add_argument("--features", nargs="*", default=["ecrh", "ne"], choices=FEATURES)
-    p.add_argument("--channels", nargs="*", type=int, default=[0, 1, 2])
-    p.add_argument("--threshold-kv", type=float, default=10.0)
+    p.add_argument("--channels", nargs="*", type=int, default=None, help="default: ECRH0, ECRH3")
+    p.add_argument("--power-mw", nargs="*", type=float, default=None, help="rated power per channel")
+    p.add_argument("--theta-deg", nargs="*", type=float, default=None, help="launch angle per channel")
+    p.add_argument("--nonneg-ecrh", action="store_true", help="constrain EC coefficients to be non-negative")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
-    cl = calibrate([Path(r) for r in a.run_dirs], a.window, a.scalar, a.features, a.channels, a.threshold_kv)
+    global NONNEG
+    NONNEG = ("ecrh", "eccd") if a.nonneg_ecrh else ()
+    ec = {k: tuple(v) for k, v in (("channels", a.channels), ("power_mw", a.power_mw),
+                                   ("theta_deg", a.theta_deg)) if v is not None}
+    cl = calibrate([Path(r) for r in a.run_dirs], a.window, a.scalar, a.features, ec)
     cl.save(Path(a.out))
     print(json.dumps(cl.to_dict(), indent=2, ensure_ascii=False))
 

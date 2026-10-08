@@ -161,7 +161,7 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 - `interpretive`（默认）：`ip_fit` 用实验 \(I_p\) 慢拟合一个标量（见下一节），用于离线标定和诊断。
 - `predictive`：完全不读实验 \(I_p\)。实验数据经 `NoIpExperiment` 包装后才进入时间步，任何读取 `Ip` 的代码都会抛出 `IpAccessError`（`tests/test_predictive.py` 检查这一点，并验证把实验 Ip 换成 NaN 后结果逐位不变）。标量由闭合模型 `closure.params` 给出，\(I_p\) 由电路和电流扩散自由演化。新炮预测和 RL 训练用这个模式。
 
-闭合模型（`cedes/closure.py`）是 \(k_\sigma=c_0+c_{\mathrm{ecrh}}E(t)+c_{n}(n_{e,ts}/10^{19}-n_{\mathrm{ref}})+c_T(T_{e,ts}/\mathrm{keV}-T_{\mathrm{ref}})\)，并限在上下限内。\(E(t)\) 是 ECRH 代理量：阴极电压 \(|U_K|\) 超过阈值的回旋管数，经因果一阶滞后。炮文件只有电压没有功率，系数吸收每台的功率。默认用通道 0–2；通道 3 在各炮放电开始前就是恒定电平，不像注入窗口。标定：
+闭合模型（`cedes/closure.py`）是 \(k_\sigma=c_0+c_{\mathrm{ecrh}}P_{EC}(t)+c_{\mathrm{cd}}P_{CD}(t)+c_{n}(n_{e,ts}/10^{19}-n_{\mathrm{ref}})+c_T(T_{e,ts}/\mathrm{keV}-T_{\mathrm{ref}})\)，并限在上下限内。ECRH 输入是 \(P_{EC}(t)=\sum_{ch}P_{ch}\,\mathrm{on}_{ch}(t)\)：只有 ECRH0（额定 160 kW，发射角 10°）和 ECRH3（240 kW，30°）进入等离子体，开关由炮文件的 \(|U_K|>10\) kV 且 \(|U_A|>5\) kV 判定，再经因果一阶滞后。可选的 `eccd` 特征把各通道按 \(\sin\theta\) 加权，作为电流驱动效率随发射角变化的最简标度。ECRH 系数默认不加符号约束：散射点在磁轴附近，中心加热会抬高锚定的 \(T_e\)，等效电导修正可以是任一符号（`--nonneg-ecrh` 可打开约束）。可选的 `ec_heating` 把 \(P_{EC}\) 以高斯沉积计入欧姆形状的功率平衡。标定：
 
 ```bash
 python -m cedes.run configs/14795.yaml --t-end 1200 --set ip_fit.scalar=sigma_corr --out runs/interp

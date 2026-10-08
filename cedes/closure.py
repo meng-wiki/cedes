@@ -3,13 +3,14 @@
 Interpretive runs fit the scalar to the measured Ip (``ip_fit``). The closure
 replaces that fit with a regularised linear model that never sees Ip:
 
-    x(t) = c0 + c_ecrh·E(t) + c_ne·(n_e,ts/1e19 - n_ref) + c_te·(T_e,ts/keV - T_ref),
+    x(t) = c0 + c_ecrh·P_EC(t) + c_eccd·P_CD(t) + c_ne·(n_e,ts/1e19 - n_ref) + c_te·(T_e,ts/keV - T_ref),
 
-clipped to ``bounds``. E(t) is an ECRH proxy: the number of gyrotrons whose
-cathode voltage exceeds ``threshold_kv``, passed through a causal first-order
-lag ``tau_ms`` (the conductivity follows heating on a confinement time). The
-shot file carries voltages only, so the coefficient absorbs the unknown power
-per gyrotron. Coefficients come from ridge regression on an interpretive run
+clipped to ``bounds``. P_EC = Σ_ch P_ch·on_ch(t) [MW] over the effective
+gyrotrons, with on/off taken from the shot file (cathode |UK| and anode |UA|
+both above threshold) and the rated injected power P_ch. P_CD weights each
+channel by sin θ_ch, the launch angle, as the simplest scaling of current
+drive efficiency with toroidal launch. Both pass through a causal first-order
+lag ``tau_ms``. Coefficients come from ridge regression on interpretive runs
 (``python -m cedes.calibrate``) and live in a YAML parameter file.
 """
 
@@ -22,7 +23,11 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-FEATURES = ("ecrh", "ne", "te")
+FEATURES = ("ecrh", "eccd", "ne", "te")
+# EXL-50U gyrotrons that reach the plasma: shot-file channel, rated power [MW], launch angle [deg].
+EC_CHANNELS = (0, 3)
+EC_POWER_MW = (0.16, 0.24)
+EC_THETA_DEG = (10.0, 30.0)
 
 
 @dataclass
@@ -30,8 +35,11 @@ class Closure:
     scalar: str = "sigma_corr"
     const: float = 1.0
     coef: dict = field(default_factory=dict)
-    channels: tuple = (0, 1, 2)
+    channels: tuple = EC_CHANNELS
+    power_mw: tuple = EC_POWER_MW
+    theta_deg: tuple = EC_THETA_DEG
     threshold_kv: float = 10.0
+    ua_threshold_kv: float = 5.0
     tau_ms: float = 20.0
     ne_ref: float = 1.0
     te_ref: float = 0.7
@@ -39,8 +47,12 @@ class Closure:
     meta: dict = field(default_factory=dict)
 
     def features(self, exp, t_ms: float, ts_pt: dict) -> dict:
+        cd = tuple(p * np.sin(np.radians(a)) for p, a in zip(self.power_mw, self.theta_deg))
         return {
-            "ecrh": ecrh_proxy(exp, t_ms, self.channels, self.threshold_kv, self.tau_ms),
+            "ecrh": ecrh_proxy(exp, t_ms, self.channels, self.threshold_kv, self.tau_ms,
+                               self.power_mw, self.ua_threshold_kv),
+            "eccd": ecrh_proxy(exp, t_ms, self.channels, self.threshold_kv, self.tau_ms,
+                               cd, self.ua_threshold_kv),
             "ne": float(ts_pt["ne"]) / 1.0e19 - self.ne_ref,
             "te": float(ts_pt["Te_eV"]) / 1.0e3 - self.te_ref,
         }
@@ -57,7 +69,10 @@ class Closure:
             "const": float(self.const),
             "coef": {k: float(self.coef.get(k, 0.0)) for k in FEATURES},
             "ecrh": {"channels": [int(c) for c in self.channels],
-                     "threshold_kv": float(self.threshold_kv), "tau_ms": float(self.tau_ms)},
+                     "power_mw": [float(p) for p in self.power_mw],
+                     "theta_deg": [float(a) for a in self.theta_deg],
+                     "threshold_kv": float(self.threshold_kv),
+                     "ua_threshold_kv": float(self.ua_threshold_kv), "tau_ms": float(self.tau_ms)},
             "ne_ref": float(self.ne_ref),
             "te_ref": float(self.te_ref),
             "bounds": [float(self.bounds[0]), float(self.bounds[1])],
@@ -67,11 +82,18 @@ class Closure:
     @classmethod
     def from_dict(cls, d: dict) -> "Closure":
         e = d.get("ecrh", {}) or {}
+        channels = tuple(int(c) for c in e.get("channels", EC_CHANNELS))
+        # Older files counted gyrotrons: unit weight per channel, no anode test.
+        legacy = "power_mw" not in e
         return cls(
             scalar=str(d.get("scalar", "sigma_corr")), const=float(d.get("const", 1.0)),
             coef={k: float(v) for k, v in (d.get("coef", {}) or {}).items()},
-            channels=tuple(int(c) for c in e.get("channels", (0, 1, 2))),
-            threshold_kv=float(e.get("threshold_kv", 10.0)), tau_ms=float(e.get("tau_ms", 20.0)),
+            channels=channels,
+            power_mw=tuple(float(p) for p in e.get("power_mw", [1.0] * len(channels))),
+            theta_deg=tuple(float(a) for a in e.get("theta_deg", [0.0] * len(channels) if legacy else EC_THETA_DEG)),
+            threshold_kv=float(e.get("threshold_kv", 10.0)),
+            ua_threshold_kv=float(e.get("ua_threshold_kv", 0.0 if legacy else 5.0)),
+            tau_ms=float(e.get("tau_ms", 20.0)),
             ne_ref=float(d.get("ne_ref", 1.0)), te_ref=float(d.get("te_ref", 0.7)),
             bounds=tuple(float(b) for b in d.get("bounds", (0.3, 3.0))),
             meta=dict(d.get("calibration", {}) or {}),
@@ -94,10 +116,17 @@ def load_closure(path: Path) -> Closure:
     return _load(str(p), p.stat().st_mtime)
 
 
-def gyrotrons_on(exp, channels, threshold_kv: float) -> np.ndarray:
-    """Count of gyrotrons with |cathode voltage| above the threshold, on the shot-file clock."""
-    uk = np.asarray(exp.ecrh_uk, dtype=np.float64)
-    return np.sum(np.abs(uk[:, list(channels)]) > float(threshold_kv), axis=1).astype(np.float64)
+def gyrotrons_on(exp, channels, threshold_kv: float, ua_threshold_kv: float = 0.0) -> np.ndarray:
+    """On/off per channel, shape (n_t, n_ch): |UK| and |UA| above their thresholds."""
+    ch = list(channels)
+    uk = np.abs(np.asarray(exp.ecrh_uk, dtype=np.float64)[:, ch]) > float(threshold_kv)
+    ua = np.abs(np.asarray(exp.ecrh_ua, dtype=np.float64)[:, ch]) > float(ua_threshold_kv)
+    return (uk & ua).astype(np.float64)
+
+
+def ec_power(exp, channels, power_mw, threshold_kv: float, ua_threshold_kv: float = 0.0) -> np.ndarray:
+    """Σ_ch P_ch·on_ch [MW] on the shot-file clock."""
+    return gyrotrons_on(exp, channels, threshold_kv, ua_threshold_kv) @ np.asarray(power_mw, dtype=np.float64)
 
 
 def _lagged(t, y, tau_ms: float) -> np.ndarray:
@@ -112,14 +141,16 @@ def _lagged(t, y, tau_ms: float) -> np.ndarray:
     return out
 
 
-def ecrh_proxy(exp, t_ms: float, channels, threshold_kv: float, tau_ms: float) -> float:
-    """Causal lagged gyrotron count at ``t_ms``; uses only shot-file samples up to ``t_ms``."""
+def ecrh_proxy(exp, t_ms: float, channels, threshold_kv: float, tau_ms: float,
+               power_mw=None, ua_threshold_kv: float = 0.0) -> float:
+    """Causal lagged Σ P_ch·on_ch at ``t_ms``; uses only shot-file samples up to ``t_ms``."""
+    power_mw = tuple(power_mw) if power_mw is not None else (1.0,) * len(tuple(channels))
     raw = exp._exp if hasattr(type(exp), "scalar") and hasattr(exp, "_exp") else exp
     cache = raw.__dict__.setdefault("_ecrh_proxy_cache", {})
-    key = (tuple(channels), float(threshold_kv), float(tau_ms))
+    key = (tuple(channels), power_mw, float(threshold_kv), float(ua_threshold_kv), float(tau_ms))
     series = cache.get(key)
     if series is None:
-        series = _lagged(exp.t_ms, gyrotrons_on(exp, channels, threshold_kv), tau_ms)
+        series = _lagged(exp.t_ms, ec_power(exp, channels, power_mw, threshold_kv, ua_threshold_kv), tau_ms)
         cache[key] = series
     return float(np.interp(t_ms, exp.t_ms, series))
 

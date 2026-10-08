@@ -151,6 +151,14 @@ transport:
 # 则回到 sigma_scale 表。scalar 可选 chi_shape（拟合 transport.chi_shape_c，
 # 需要 te_shape: ohmic）、sigma_corr（电导修正因子）、i_ni（高斯非感应电流）。
 # 拟合值写进 evolution_summary.csv 的 fit 列，作为“缺失物理”的诊断量。
+# EC 加热计入 Te 形状的功率平衡（只在 te_shape: ohmic 时生效）。只知道 ECRH0（160 kW）和
+# ECRH3（240 kW）的开关和额定功率，吸收份额取 absorption，沉积为 ρ 上的高斯（rho_dep、width）。
+# 14793、14795 上试过 rho_dep = 0.1 和 0.4，留一炮交叉验证都没有改善，所以默认关闭。
+ec_heating:
+  enabled: false
+  rho_dep: 0.1
+  width: 0.1
+  absorption: 1.0
 ip_fit:
   scalar: chi_shape
   tau_ms: 10
