@@ -73,11 +73,20 @@ solver:
   picard_beta: 0.3
   commit_mix: 0.25
 sawtooth:
-  # off | clamp（q0 低于 q_thr 时把 q<1 区重排到 q_after，保持混合半径处包络电流）| kadomtsev（未实现）
-  mode: clamp
+  # off | clamp（q0 低于 q_thr 时把 q<1 区重排到 q_after，保持混合半径处包络电流）
+  # | kadomtsev（螺旋通量和环向通量守恒的完全重联，Te、ne 形状在混合半径内按体积平均拉平）
+  mode: kadomtsev
   q_thr: 0.97
+  # kadomtsev：另要求 q=1 面上的剪切 s1 = ρ dq/dρ 不小于 s_crit（Porcelli 型的最简条件）。
+  # 0 时只看 q_thr，q=1 半径只有约 0.075，几乎每 1 ms 崩塌一次；0.15 给出约 5 ms 周期。
+  s_crit: 0.15
+  # q=1 半径小于它时不崩塌（避免网格噪声触发）。
+  rho1_min: 0.03
+  # 崩塌后 ne 形状回到 (α, β) 形状的时间常数；Te 形状按 te_shape_tau_ms 回到欧姆形状。
+  ne_relax_ms: 10
+  # clamp 专用。
   q_after: 1.0
-  # te_shape: ohmic 时混合半径内 χ 乘以这个因子，把 Te 形状拉平。
+  # clamp 且 te_shape: ohmic 时，混合半径内 χ 乘以这个因子，把 Te 形状拉平。
   chi_mix: 5.0
 cde:
   n_nodes: 65
