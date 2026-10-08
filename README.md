@@ -203,6 +203,8 @@ python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out 
 | `cedes/__init__.py` | 设定 JAX 使用 CPU 和 float64，并限制线程数 |
 | `cedes/run.py` | 从存点建立初值，按毫秒推进，写出摘要和检查点 |
 | `cedes/compare.py` | 把演化表与实验、EFIT 对照，计算指标并画诊断图 |
+| `cedes/closure.py` | 预测模式的闭合模型：ECRH 代理量、ne/Te 线性项、岭回归，参数存 YAML |
+| `cedes/calibrate.py` | 由解释模式的拟合标量标定闭合模型，写参数文件 |
 | `cedes/config.py` | 读取 YAML，对时间表做线性插值，并检查 α、β 的下限 |
 | `cedes/constants.py` | μ₀、元电荷和圆周率 |
 | `cedes/circuits.py` | 把物理电阻、电压按匝数换成单匝量 |
@@ -230,8 +232,6 @@ python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out 
 | --- | --- |
 | `cde/solver.py` | 集总质量电流扩散、a₀/a₁ 响应，以及由电流恢复 FF′ |
 | `transport/prescribed.py` | 解析 Te、ne 剖面，散射点反解中心值，并给出 p′ |
-| `closure.py` | 预测模式的闭合模型：ECRH 代理量、ne/Te 线性项、岭回归，参数存 YAML |
-| `calibrate.py` | 由解释模式的拟合标量标定闭合模型，写参数文件 |
 | `transport/ohmic_shape.py` | 由欧姆功率平衡求 Te 形状 Θ(ρ)，散射点定 χ 幅值，并给出 τ_E 诊断 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
