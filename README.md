@@ -120,7 +120,18 @@ FF'=\mu_0\frac{\langle j/R\rangle-p'}{\langle R^{-2}\rangle}.
 X(\rho)=X_e+(X_0-X_e)(1-\rho^\alpha)^\beta.
 \]
 
-中心值由散射点反解，使剖面上这一点等于平滑后的测量。电子温度的 \(\alpha\)、\(\beta\) 在炮配置里，可以是常数或时间表，要求 \(\alpha\ge2\)、\(\beta\ge1\)，否则 \(p'\) 在磁轴或边界发散。密度用 \(\alpha=2\)、\(\beta=1\)，边界是中心的 0.4。电子温度边界是 20 eV。
+中心值由散射点反解，使剖面上这一点等于平滑后的测量。
+
+电子温度形状由 `transport.te_shape` 选择。`ohmic`（14795 的默认）求准稳态电子热平衡
+
+\[
+-\frac{1}{V'}\frac{\mathrm{d}}{\mathrm{d}\rho}\left(V'\langle|\nabla\rho|^2\rangle\,e n_e\chi_e\frac{\mathrm{d}T_e}{\mathrm{d}\rho}\right)=(1-f_{\mathrm{rad}})Q_{\mathrm{OH}},\qquad
+Q_{\mathrm{OH}}=\frac{\langle j_\varphi/R\rangle^2}{\sigma_\parallel\langle R^{-2}\rangle},
+\]
+
+其中 \(\chi_e=C\,(1+c\rho^2)\)，\(V'\langle|\nabla\rho|^2\rangle=2\pi^2 q\oint R|\nabla\psi|\mathrm{d}l/(\rho\Phi_b)\)。轴上零通量、边界 \(T_e=20\) eV 时方程是对封闭功率的一次积分，\(T_e-T_e(1)=\Theta(\rho)/C\)。\(\Theta\) 给出形状，散射点唯一定出 \(C\)，所以不需要外部源项；均匀的 \(f_{\mathrm{rad}}\) 只改变 \(C\)。形状按 `te_shape_tau_ms` 做一阶松弛。每步输出 \(c\)、\(C\)（`chi0`，m²/s）、峰化度 \(T_{e0}/\langle T_e\rangle_V\)（`te_peak`）和 \(\tau_E=W/P_{\mathrm{OH}}\)（`tau_e_ms`）。
+
+`analytic` 保留原来的解析族，电子温度的 \(\alpha\)、\(\beta\) 在炮配置里，可以是常数或时间表，要求 \(\alpha\ge2\)、\(\beta\ge1\)，否则 \(p'\) 在磁轴或边界发散。密度用 \(\alpha=2\)、\(\beta=1\)，边界是中心的 0.4。电子温度边界是 20 eV。
 
 离子温度取 \(0.6\,T_e\)。有效电荷固定为 2.5，杂质电荷数取 5。压强是
 
@@ -188,6 +199,7 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | --- | --- |
 | `cde/solver.py` | 集总质量电流扩散、a₀/a₁ 响应，以及由电流恢复 FF′ |
 | `transport/prescribed.py` | 解析 Te、ne 剖面，散射点反解中心值，并给出 p′ |
+| `transport/ohmic_shape.py` | 由欧姆功率平衡求 Te 形状 Θ(ρ)，散射点定 χ 幅值，并给出 τ_E 诊断 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |

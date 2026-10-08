@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import jax
 import jax.numpy as jnp
@@ -21,6 +21,7 @@ from cedes.equilibrium.residual import external_flux
 from cedes.equilibrium.static import solve_coupled
 from cedes.equilibrium.interp import sample_psi
 from cedes.transport.neoclassical import coeff_from_cfg, sauter_sigma, zeff_of
+from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
@@ -67,6 +68,11 @@ class StepRecord:
     n_gmres: int
     n_geo: int
     converged: bool
+    chi_c: float = 0.0
+    chi0: float = 0.0
+    te_peak: float = 0.0
+    tau_e_ms: float = 0.0
+    p_oh_shape: float = 0.0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -132,7 +138,12 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     alpha_te = require_alpha(knobs["alpha_te"], "alpha_te")
     require_alpha(knobs["alpha_ne"], "alpha_ne")
     beta_te = require_beta(knobs["beta_te"], "beta_te")
-    kin_state = KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms)
+    ohmic = knobs["te_shape"] == "ohmic"
+    f_start = state.te_shape
+    if ohmic and f_start is None:
+        f_start = _analytic_shape(alpha_te, beta_te)
+    kin_state = KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
+                             te_shape=f_start)
     last = None
     geo = None
     n_done = 0
@@ -153,16 +164,23 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
             raise StepError("rho_tor is not monotonic")
         rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                                  mask, geo, cfg)
+        kin_in = kin_state
         kin = kinetic_at(
             geo.rho, geo.s, t_next, ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
-            kin_state, (state.s_ck, state.pprime_ck), inside, rho_ts,
+            kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
+        sigma = _sigma_of(kin, geo, knobs, coeff, cfg)
+        ohm = ohmic_shape(geo, kin["ne"], sigma, knobs["chi_c"], knobs["f_rad"])
+        if ohmic:
+            # σ above used the shape of the previous step; re-anchor on the new one.
+            f_new = relax(f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
+            kin_in = replace(kin_in, te_shape=f_new)
+            kin = kinetic_at(
+                geo.rho, geo.s, t_next, ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+                kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
+            )
+            sigma = _sigma_of(kin, geo, knobs, coeff, cfg)
         kin_state = kin["state"]
-        sigma = np.asarray(_sigma(
-            kin["Te"], kin["ne"], geo.q, geo.R_geo_s, np.maximum(geo.eps, 1e-3),
-            knobs["sigma_scale"], jnp.asarray(coeff),
-            kind=str(cfg.get("cde", "resistivity", default="sauter")),
-        ))
         C = 2.0 * sigma * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
         beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
         u_old = np.asarray(state.u, dtype=np.float64)
@@ -244,7 +262,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         shift = float(np.hypot(float(R_A2) - float(R_A), float(Z_A2) - float(Z_A)))
         R_A, Z_A = float(R_A2), float(Z_A2)
         ip_err = abs(out.Ip - out.Ip_1d) / max(abs(out.Ip), 1.0)
-        last = (out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err)
+        last = (out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm)
         n_done = m + 1
         if ip_err < ip_tol and shift < axis_tol:
             break
@@ -259,7 +277,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         lam_guess = float(out.lam)
     if last is None:
         raise StepError("geometry loop produced no result")
-    out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err = last
+    out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm = last
     # Commit the diffusion solution on the last geometry.
     ub = -sign * float(out.psi_B)
     u_new = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), ub))
@@ -283,6 +301,10 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     p_prof = E_CHARGE * factor * kin["ne"] * kin["Te"]
     dV = np.diff(geo.V, prepend=0.0)
     p_avg = float(np.sum(p_prof * dV) / max(float(np.sum(dV)), 1e-12))
+    w_th = 1.5 * float(np.sum(p_prof * dV))
+    tau_e_ms = 1.0e3 * w_th / max(ohm.p_ohm, 1.0)
+    chi0 = chi_amplitude(ohm.theta, geo.rho, float(kin["rho_ts"]), float(kin["Te_ts"]), knobs["te_edge"])
+    te_peak = peaking(geo.rho, geo.V, kin["Te"])
     bp = beta_poloidal(p_avg, geo.L, out.Ip)
     bp2_int = geo.Bp2_vol * max(geo.volume, 0.0)
     li1, li2, li3 = internal_inductance(geo.Bp2_vol, bp2_int, geo.L, out.Ip, out.R_A, shape["R_geo"])
@@ -310,6 +332,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         R_A=float(out.R_A), Z_A=float(out.Z_A), psi_A=float(out.psi_A), psi_B=float(out.psi_B),
         sign_ip=sign, F_edge=state.F_edge, ip=float(out.Ip),
         yaml_text=state.yaml_text, table_hash=state.table_hash,
+        te_shape=kin_state.te_shape,
     )
     rec = StepRecord(
         t_ms=t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
@@ -324,10 +347,26 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         i_ves=float(np.sum(np.abs(I_new[13:]))), Phi_b=float(geo.Phi_b),
         n_newton=int(out.n_newton), n_gmres=int(out.n_gmres), n_geo=n_done,
         converged=bool(out.converged),
+        chi_c=float(knobs["chi_c"]), chi0=float(chi0), te_peak=float(te_peak),
+        tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm),
     )
     if not (5.0e4 <= abs(new.lam * 0 + out.Ip) <= 8.0e5):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside 50–800 kA")
     return new, rec
+
+
+def _sigma_of(kin, geo, knobs, coeff, cfg):
+    return np.asarray(_sigma(
+        kin["Te"], kin["ne"], geo.q, geo.R_geo_s, np.maximum(geo.eps, 1e-3),
+        knobs["sigma_scale"], jnp.asarray(coeff),
+        kind=str(cfg.get("cde", "resistivity", default="sauter")),
+    ))
+
+
+def _analytic_shape(alpha, beta):
+    from cedes.equilibrium.profiles import N_S
+    rho = np.linspace(0.0, 1.0, N_S)
+    return np.maximum(1.0 - rho ** alpha, 0.0) ** beta
 
 
 def _residual_rms(out) -> float:
@@ -377,6 +416,10 @@ def _knobs(cfg, t_ms):
         "blend_ms": float(cfg.get("transport", "blend_ms", default=5.0)),
         "alpha_te": g("alpha_te", 2.0),
         "beta_te": g("beta_te", 1.5),
+        "te_shape": str(cfg.get("transport", "te_shape", default="analytic")),
+        "chi_c": g("chi_shape_c", 3.0),
+        "f_rad": g("f_rad", 0.3),
+        "te_shape_tau_ms": float(cfg.get("transport", "te_shape_tau_ms", default=10.0)),
     }
 
 

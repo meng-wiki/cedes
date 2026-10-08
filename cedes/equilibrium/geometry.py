@@ -22,6 +22,7 @@ class Geometry:
     V: np.ndarray
     V_half: np.ndarray
     D: np.ndarray
+    G: np.ndarray
     I_enc: np.ndarray
     I_half: np.ndarray
     inv_r2: np.ndarray
@@ -84,11 +85,13 @@ def geometry_from_equilibrium(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec,
     kr = _finite_ratio(rho_s, raw["K"], 1)
     vr = _finite_ratio(rho_s, raw["V"], 2)
     dr = _finite_ratio(rho_s, raw["D"], 2)
+    gr = _finite_ratio(rho_s, raw["G"], 2)
     ir = _finite_ratio(rho_s, raw["I_enc"], 2)
     K = _onto(rho_s, kr, rho) * rho
     K[0] = 0.0
     V = np.maximum(_onto(rho_s, vr, rho) * rho ** 2, 0.0)
     D = np.maximum(_onto(rho_s, dr, rho) * rho ** 2, 0.0)
+    G = np.maximum(_onto(rho_s, gr, rho) * rho ** 2, 0.0)
     I_enc = np.maximum(_onto(rho_s, ir, rho) * rho ** 2, 0.0)
     kr_u = _onto(rho_s, kr, rho)
     kr_u[0] = kr_u[1]
@@ -107,7 +110,7 @@ def geometry_from_equilibrium(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec,
     bp2 = float(np.sum(raw["Bp2"] * dV) / max(vol, 1e-18))
     return Geometry(
         rho=rho, h=h, s=_onto(rho_s, raw["s"], rho),
-        F=u("F"), q=q, K=K, K_half=K_half, V=V, V_half=V_half, D=D,
+        F=u("F"), q=q, K=K, K_half=K_half, V=V, V_half=V_half, D=D, G=G,
         I_enc=I_enc, I_half=I_half, inv_r2=np.maximum(u("inv_r2"), 1e-8),
         eps=np.maximum(u("eps"), 0.0), ft=np.clip(u("f_t"), 0.0, 0.99),
         R_geo_s=R_geo, Phi_b=float(raw["Phi_b"]),

@@ -1,4 +1,7 @@
-"""Parametric Te and ne anchored to one Thomson point, and the GS pressure gradient.
+"""Te and ne anchored to one Thomson point, and the GS pressure gradient.
+
+The Te shape is either the (α, β) family or a normalised table supplied in
+``KineticState.te_shape`` (``te_shape: ohmic``, see ``ohmic_shape``).
 
 Te and ne stay exactly on the Thomson anchor, including during the first few
 milliseconds. The checkpoint pressure is blended only into the Grad–Shafranov
@@ -25,6 +28,8 @@ class KineticState:
     t0_ms: float
     frozen_te0: bool = False
     frozen_ne0: bool = False
+    # Normalised Te shape on the uniform ρ_tor nodes when ``te_shape: ohmic``.
+    te_shape: np.ndarray | None = None
 
 
 def dilution(zeff: float, z_imp: float) -> tuple[float, float, float]:
@@ -131,10 +136,16 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
     te0, ne0 = state.te0, state.ne0
     anchored_te = False
     anchored_ne = False
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    shape = state.te_shape if knobs.get("te_shape", "analytic") == "ohmic" else None
     if use_te == use_te:  # not NaN
         te0 = use_te
     elif mask_contains_ts and rho_ts <= 0.9:
-        got = anchor_core(te_ts, te_edge, rho_ts, state.alpha_te, state.beta_te)
+        if shape is None:
+            got = anchor_core(te_ts, te_edge, rho_ts, state.alpha_te, state.beta_te)
+        else:
+            f_ts = float(np.interp(rho_ts, rho, shape))
+            got = None if f_ts < 1e-8 else float(te_edge + (te_ts - te_edge) / f_ts)
         te0 = state.te0 if got is None else got
         anchored_te = got is not None
     if use_ne == use_ne:
@@ -149,10 +160,14 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
         denom = ne_frac + (1.0 - ne_frac) * f
         ne0 = ne_ts / max(denom, 1e-8)
     ne_edge = ne_frac * ne0
-    rho = np.asarray(geo.rho, dtype=np.float64)
-    Te = _shape(rho, te0, te_edge, state.alpha_te, state.beta_te)
+    if shape is None:
+        Te = _shape(rho, te0, te_edge, state.alpha_te, state.beta_te)
+        dTe = _dshape(rho, te0, te_edge, state.alpha_te, state.beta_te)
+    else:
+        from cedes.transport.ohmic_shape import shape_derivative
+        Te = te_edge + (te0 - te_edge) * np.asarray(shape)
+        dTe = (te0 - te_edge) * shape_derivative(rho, shape)
     ne = _shape(rho, ne0, ne_edge, alpha_n, beta_n)
-    dTe = _dshape(rho, te0, te_edge, state.alpha_te, state.beta_te)
     dne = _dshape(rho, ne0, ne_edge, alpha_n, beta_n)
     dp = E_CHARGE * factor * (dne * Te + ne * dTe)
     q = np.asarray(geo.q, dtype=np.float64)
@@ -170,11 +185,17 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
     pprime = (1.0 - w) * p_ck + w * p_kin
     state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
                          not mask_contains_ts or rho_ts > 0.9,
-                         not mask_contains_ts or rho_ts > 0.9)
+                         not mask_contains_ts or rho_ts > 0.9, state.te_shape)
+    if anchored_te:
+        te_at_ts = te_ts
+    elif shape is None:
+        te_at_ts = float(_shape(np.array([rho_ts]), te0, te_edge, state.alpha_te, state.beta_te)[0])
+    else:
+        te_at_ts = float(np.interp(rho_ts, rho, Te))
     return {
         "Te": Te, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
         "te0": te0, "ne0": ne0, "rho_ts": rho_ts,
-        "Te_ts": te_ts if anchored_te else float(_shape(np.array([rho_ts]), te0, te_edge, state.alpha_te, state.beta_te)[0]),
+        "Te_ts": te_at_ts,
         "ne_ts": ne_ts if anchored_ne else float(_shape(np.array([rho_ts]), ne0, ne_edge, alpha_n, beta_n)[0]),
         "te_target": te_ts, "ne_target": ne_ts,
         "state": state, "blend": w,
