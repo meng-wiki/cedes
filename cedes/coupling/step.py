@@ -88,6 +88,7 @@ class StepRecord:
     n_newton_tot: int = 0
     saw: bool = False
     rho_mix: float = 0.0
+    fast: bool = False
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -121,7 +122,8 @@ class _NotAccepted(Exception):
     pass
 
 
-def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True):
+def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True,
+            ref_out: dict | None = None):
     """Advance ``state`` by ``dt_ms``. Returns the new state and a record.
 
     ``solver.outer: legacy`` is one geometry pass with FF' lagged a step and a
@@ -129,6 +131,9 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     whole step map (mask, geometry, profiles, σ, current diffusion, Newton) to
     a fixed point in (ψ_pl, unknown conductor currents, FF') and commits it in
     full, so the implicit-Euler circuit equations hold at every step.
+
+    ``ref_out``, when given, receives the frozen map of the committed pass
+    (``"pre"``), the reference that ``advance_fast`` linearises around.
     """
     ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms)
     mode = str(cfg.get("solver", "outer", default="legacy"))
@@ -139,7 +144,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         except _NotAccepted as exc:
             if extrapolate:
                 return advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms,
-                               extrapolate=False)
+                               extrapolate=False, ref_out=ref_out)
             raise StepError(str(exc)) from exc
         outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
                  "n_newton_tot": int(ev["out"].n_newton)}
@@ -149,7 +154,110 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         mix = 1.0
     else:
         raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
+    if ref_out is not None:
+        ref_out["pre"] = ev["pre"]
     return _finish(ctx, state, ev, outer, mix)
+
+
+class FastReject(Exception):
+    """A linearised step that failed its residual or drift check; redo it in full."""
+
+
+_GEOMETRY_KEYS = ("R_A", "Z_A", "psi_A", "psi_B", "mask", "diverted", "lim_ok", "geo", "rho_ts", "inside")
+
+
+def advance_fast(state, ref, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, lim: dict):
+    """One step linearised about the reference state ``ref`` (``solver.fast_forward``).
+
+    Predictor: the mask, axis node and flux-surface geometry are held at the
+    last full nonlinear step (``ref``), Φ_b moves at the reference rate, and
+    profiles, σ, the Te shape, the current-diffusion response and the VS law
+    are re-evaluated on that geometry. The coupled residual F(x; s_k, u_k+1),
+    x = (ψ_pl, λ, I_U), is affine in the previous state s_k (conductor
+    currents, plasma current elements, u) and the inputs u_k+1 (coil
+    currents, VS voltage), so ``predictor_iter`` = 1 Newton step from the
+    time-extrapolated state on its ``jax.linearize`` Jacobian is the
+    state-space update δx_k+1 = A δx_k + B δu_k+1 with A and B applied
+    matrix-free. There is no outer fixed-point iteration; the GS source FF'
+    is the last step's fixed point.
+
+    Corrector (``corrector`` passes): the geometry is traced once at the
+    predicted equilibrium, Φ_b is relaxed halfway towards it, and the
+    residual is solved to the strict acceptance level from the prediction.
+    Without it the frozen geometry gives Ip errors of ~1 % per millisecond in
+    the 14795 flat top (Φ_b and the diffusion coefficients follow the coil
+    drive within a step).
+
+    Raises ``FastReject`` when the Newton residual misses the strict level
+    or the step leaves the trust region of the reference: axis shift,
+    vertical motion, Ip or λ change, VS voltage, a change of the sawtooth
+    clamp, or plasma-mask cells inconsistent with the last frozen mask. The
+    caller then redoes the step with ``advance``.
+    """
+    ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms)
+    g = {k: ref["pre"][k] for k in _GEOMETRY_KEYS}
+    s_ff, ff = _ff_start(state)
+    # Predictor on the reference geometry with Φ_b moving at the reference
+    # rate. ``corrector`` passes then redo the geometry at the predicted
+    # equilibrium (one flux-surface trace each) and solve again from the
+    # prediction: the geometry, through Φ_b and the diffusion coefficients,
+    # changes Ip by up to ~1 % per millisecond in this flat top.
+    phi_b = float(state.Phi_b) + ref["dphi_dt"] * dt_ms
+    guess = None
+    w = float(lim["damping"])
+    try:
+        pre = _profile_map(ctx, state, g, s_ff, ff, phi_b)
+        n_pred = int(lim["predictor_iter"]) if int(lim["corrector"]) > 0 else int(lim["newton_iter"])
+        ev = _solve_frozen(ctx, state, pre, None, True, n_pred)
+        if ctx.saw["mode"] == "clamp":
+            # A change of the sawtooth clamp is the commonest rejection; test it
+            # on the prediction before paying for the corrector.
+            _u, rmix, hit = saw_clamp(g["geo"].rho, ev["u_new"], g["geo"].Phi_b,
+                                      ctx.saw["q_thr"], ctx.saw["q_after"])
+            if hit != ref["saw"] or abs(rmix - ref["rho_mix"]) > lim["rho_mix"]:
+                raise FastReject("sawtooth clamp changed")
+        for _k in range(int(lim["corrector"])):
+            o = ev["out"]
+            guess = {"psi_pl": o.psi_pl, "Iy": o.Iy, "lam": o.lam}
+            g = _geometry_map(ctx, state, o.psi_pl, ev["I_new"], s_ff, ff)
+            # Geometry and equilibrium oscillate against each other (the outer
+            # map has an eigenvalue near -1), so Φ_b is relaxed halfway.
+            phi_b = (1.0 - w) * phi_b + w * float(g["geo"].Phi_b)
+            pre = _profile_map(ctx, state, g, s_ff, ff, phi_b)
+            ev = _solve_frozen(ctx, state, pre, guess, False, int(lim["newton_iter"]))
+    except (_NotAccepted, StepError) as exc:
+        raise FastReject(str(exc)) from exc
+    phi_b = float(pre["phi_b"])
+    out = ev["out"]
+    if not ev["strict"]:
+        raise FastReject(f"Newton residual {_residual_rms(out):.2e}")
+    if np.hypot(out.R_A - ref["R_A"], out.Z_A - ref["Z_A"]) > lim["axis_m"]:
+        raise FastReject("axis moved")
+    if abs(out.Z_A - ref["Z_A"]) > lim["z_m"]:
+        # The frozen geometry changes the vertical response; keep VS motion in full steps.
+        raise FastReject("vertical motion")
+    if abs(out.Ip - ref["Ip"]) > lim["ip_rel"] * abs(ref["Ip"]):
+        raise FastReject("Ip changed")
+    if abs(out.lam - ref["lam"]) > lim["lam"]:
+        raise FastReject("lambda changed")
+    if ctx.vs_mode == "newton":
+        from cedes.control.vs_pid import vs_voltage
+        _v, pid = vs_voltage(ctx.pid0, float(out.Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
+        ev["vs"] = (float(out.v_vs), pid)
+    if abs(ev.get("vs", (ctx.v_phys,))[0]) > lim["vs_v"]:
+        raise FastReject("VS voltage")
+    loc = jax.device_get(_locate_jit(jnp.asarray(out.psi), tables, ctx.sign))
+    if int(np.sum(np.asarray(loc[6]) != np.asarray(g["mask"]))) > lim["mask_cells"]:
+        raise FastReject("plasma mask moved")
+    outer = {"n_outer": 0, "outer_conv": True, "outer_res": float("nan"), "picard": False,
+             "n_newton_tot": int(out.n_newton)}
+    new, rec = _finish(ctx, state, ev, outer, 1.0)
+    new.Phi_b = phi_b
+    rec.Phi_b = phi_b
+    if rec.saw != ref["saw"] or abs(rec.rho_mix - ref["rho_mix"]) > lim["rho_mix"]:
+        raise FastReject("sawtooth clamp changed")
+    rec.fast = True
+    return new, rec
 
 
 def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
@@ -233,7 +341,12 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
 
 def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     """Everything the coupled Newton holds fixed: mask, geometry, profiles, σ, a0/a1."""
-    tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
+    return _profile_map(ctx, state, _geometry_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y), ff_s, ff_y)
+
+
+def _geometry_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
+    """Axis, LCFS, mask, flux-surface geometry and the TS point's ρ for one ψ_pl."""
+    tables, cfg, sign = ctx.tables, ctx.cfg, ctx.sign
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:13], I_e_iter[13:]))
     psi = np.asarray(psi_pl) + psi_ext
     loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
@@ -250,6 +363,22 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         raise StepError("rho_tor is not monotonic")
     rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                              mask, geo, cfg)
+    g = dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
+             mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
+             geo=geo, rho_ts=rho_ts, inside=inside)
+    return g
+
+
+def _profile_map(ctx, state, g, ff_s, ff_y, phi_b=None):
+    """Profiles, σ, Te shape and the current-diffusion response on a given geometry ``g``.
+
+    ``phi_b`` replaces the geometry's toroidal flux in the compression term of
+    the current diffusion (the linearised step holds the geometry fixed but
+    lets Φ_b keep moving at the reference rate).
+    """
+    cfg, sign, dt_ms, knobs = ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
+    geo, rho_ts, inside = g["geo"], g["rho_ts"], g["inside"]
+    psi_A, psi_B = g["psi_A"], g["psi_B"]
     kin_in = ctx.kin_state
     kin = kinetic_at(
         geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
@@ -271,7 +400,8 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         )
         sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
     C = 2.0 * sigma * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
-    beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
+    phi_new = geo.Phi_b if phi_b is None else float(phi_b)
+    beta_cde = ((phi_new - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
     u_old = np.asarray(state.u, dtype=np.float64)
     s_src = np.zeros_like(u_old)
     if ctx.i_ni != 0.0:
@@ -284,9 +414,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     a0, a1, w0, w1, mass, a_conv = map(np.asarray, (a0, a1, w0, w1, mass, a_conv))
     ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
     prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
-    return dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
-                mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
-                geo=geo, kin=kin, ohm=ohm,
+    return dict(g, kin=kin, ohm=ohm, phi_b=phi_new,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
                 u_old=u_old, s_src=s_src, prof=prof)
 
