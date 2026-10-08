@@ -21,6 +21,28 @@ def test_kernel_exact_on_constant():
     assert abs(val - 5.0) < 1e-10
 
 
+def test_kernel_density_scale():
+    # TS density in m^-3: the fit must not fall back to the nearest sample.
+    t = np.arange(800.0, 921.0, 20.0)
+    base = np.array([0.70, 0.74, 1.09, 0.95, 1.02, 0.88, 0.97])
+    ne = base * 1.0e19
+    v1, s1 = kernel_regress(t, base, 810.0, 12.0, 0.15)
+    vn, sn = kernel_regress(t, ne, 810.0, 12.0, 0.15)
+    assert abs(vn - 1.0e19 * v1) <= 1e-9 * abs(vn)
+    assert abs(sn - 1.0e19 * s1) <= 1e-9 * abs(sn)
+    assert sn > 0.0
+    assert all(abs(vn - y) > 1e-3 * vn for y in ne)
+
+    series = TSSeries(t_ms=t, Te_eV=np.full_like(t, 700.0), ne=ne)
+    grid = np.arange(805.0, 900.5, 1.0)
+    vals = np.array([sample_ts(series, float(tq))["ne"] for tq in grid])
+    sig = np.array([sample_ts(series, float(tq))["ne_sigma"] for tq in grid])
+    assert np.all(sig > 0.0)
+    # 1 ms steps: no 20 ms plateaus with a jump at the TS midpoints.
+    assert np.max(np.abs(np.diff(vals))) < 0.02 * np.mean(vals)
+    assert np.min(np.abs(np.diff(vals))) > 0.0
+
+
 def test_anchor_roundtrip():
     te0 = anchor_core(400.0, 20.0, 0.2, 2.0, 1.5)
     frac = (1.0 - 0.2 ** 2.0) ** 1.5

@@ -40,9 +40,19 @@ def kernel_regress(t, y, tq, tau_ms: float, eps: float) -> tuple[float, float]:
     t = np.asarray(t, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     dt = (t - float(tq)) / max(float(tau_ms), 1e-6)
-    w = np.exp(-0.5 * dt ** 2) / np.maximum(eps * np.abs(y), 1e-30) ** 2
-    w = np.where(np.isfinite(w), w, 0.0)
-    keep = w > 1e-3 * (np.max(w) + 1e-30)
+    # Relative errors are measured against the series' own magnitude so the
+    # weights stay O(1) whether y is in eV or in m^-3 (ne ~ 1e19).
+    finite = np.isfinite(y)
+    scale = float(np.median(np.abs(y[finite]))) if np.any(finite) else 0.0
+    if not np.isfinite(scale) or scale <= 0.0:
+        scale = 1.0
+    w = np.exp(-0.5 * dt ** 2) / np.maximum(eps * np.abs(y) / scale, 1e-12) ** 2
+    w = np.where(np.isfinite(w) & finite, w, 0.0)
+    w_max = float(np.max(w)) if w.size else 0.0
+    if w_max <= 0.0:
+        return _nearest(t, y, tq)
+    w = w / w_max
+    keep = w > 1e-3
     if int(np.sum(keep)) < 2:
         return _nearest(t, y, tq)
     x = t[keep] - float(tq)
