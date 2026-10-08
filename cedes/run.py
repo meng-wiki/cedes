@@ -211,19 +211,26 @@ def run_loop(state, bundle, t_end_ms: float, out_dir: Path, checkpoint_at: list[
             )
         except StepError as exc:
             print(f"step at {state.t_ms:.1f} failed ({exc}); retrying as two half steps")
-            try:
-                state, rec1 = advance(
-                    state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
-                    cfg, bundle["R_phys"], step_dt / 2.0,
-                )
-                state, rec = advance(
-                    state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
-                    cfg, bundle["R_phys"], step_dt / 2.0,
-                )
-                rows.append(rec1)
-            except StepError as exc2:
-                _dump_failure(out_dir, state, exc2)
-                raise SystemExit(2) from exc2
+            start = state
+            sub = None
+            for n_sub in (2, 4):
+                try:
+                    state, sub = start, []
+                    for _ in range(n_sub):
+                        state, r = advance(
+                            state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
+                            cfg, bundle["R_phys"], step_dt / n_sub,
+                        )
+                        sub.append(r)
+                    break
+                except StepError as exc2:
+                    sub = None
+                    if n_sub == 4:
+                        _dump_failure(out_dir, start, exc2)
+                        raise SystemExit(2) from exc2
+                    print(f"half steps at {start.t_ms:.1f} failed ({exc2}); retrying as four quarter steps")
+            rows.extend(sub[:-1])
+            rec = sub[-1]
         wall = time.perf_counter() - t1
         t_wall.append(wall)
         rows.append(rec)

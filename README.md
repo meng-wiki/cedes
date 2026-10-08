@@ -169,7 +169,7 @@ python -m cedes.calibrate runs/interp --window 800 1200 --features ecrh ne --out
 python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out runs/pred
 ```
 
-`cedes.calibrate` 用岭回归（截距不惩罚，特征标准化），滞后时间和正则权重由按时间分块的交叉验证选出，ECRH 系数约束为非负。特征按预测步完全相同的方式重建。`run` 会写出 `config_effective.json`，`compare` 和 `calibrate` 都读它。
+`cedes.calibrate` 用岭回归（截距不惩罚，特征标准化），ECRH 系数约束为非负。可以给多个解释模式运行（多炮）合并标定；这时滞后时间和正则权重由留一炮交叉验证选出，单个运行时按四个连续时间块交叉验证。跨炮预测时，应当用留一炮交叉验证来决定保留哪些特征：14793、14795 上 ne 项会使留一炮误差变差（两炮的系数符号相反），ECRH 项与常数基本持平。特征按预测步完全相同的方式重建。`run` 会写出 `config_effective.json`，`compare` 和 `calibrate` 都读它。
 
 ### Ip 拟合
 

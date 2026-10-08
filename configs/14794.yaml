@@ -4,8 +4,9 @@ shot: 14794
 mode: interpretive
 closure:
   # python -m cedes.calibrate 生成。predictive 时 σ 基准取 sigma_base。
-  # 14794 用 14793 标定的参数做样本外预测。
-  params: configs/closure_14793.yaml
+  # 样本外预测：14794 不参与标定。14793+14795 合并标定、只含 ECRH 项（留一炮交叉验证选出）。
+  # 只用 14793 标定的参数见 configs/closure_14793.yaml（含 ne 项）和 closure_14793_const.yaml。
+  params: configs/closure_pool_14793_14795.yaml
   sigma_base: 1.0
 time:
   t_start_ms: 800

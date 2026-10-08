@@ -93,3 +93,17 @@ def test_predictive_step_independent_of_measured_ip(tmp_path):
     cfg_i = Config.load(ROOT / "configs/14795.yaml", ["time.t_end_ms=802"])
     with pytest.raises(IpAccessError):
         advance(state, b["tables"], b["solver"], without_ip(raw), b["ts"], cfg_i, b["R_phys"], 1.0)
+
+
+def test_calibration_sign_constraint_and_group_cv():
+    from cedes.calibrate import _cv, _fit
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(120, 2))
+    y = 1.0 - 0.3 * X[:, 0] + 0.1 * X[:, 1]
+    c0, b = _fit(X, y, 1e-8, ["ecrh", "ne"])
+    # A negative ECRH response is not allowed: the feature is dropped and the rest refitted.
+    assert b[0] == 0.0 and abs(b[1] - 0.1) < 0.05
+    groups = np.repeat([0, 1, 2], 40)
+    good = _cv(groups, 1.0 + 0.2 * X[:, 1], X, 1e-8, ["ecrh", "ne"])
+    bad = _cv(groups, np.where(groups == 2, 3.0, 1.0), X, 1e-8, ["ecrh", "ne"])
+    assert good < 1e-6 < bad

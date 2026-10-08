@@ -19,7 +19,7 @@ bounds:
 - 3.0
 calibration:
   shot: 14795
-  run: /tmp/I_sig
+  run: runs/14795_interp_sigma (mode interpretive, ip_fit.scalar sigma_corr, 800–1200 ms)
   window_ms:
   - 800.0
   - 1000.0
