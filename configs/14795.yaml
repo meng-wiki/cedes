@@ -31,19 +31,25 @@ vs_pid:
   # 误差 e = z_ref - Z_A，单位 m。短窗试探：Z 在 0 以下时 sign=+1 给出正电压，
   # 磁轴从约 -7 mm 被拉向 0。kp=500 时 7 mm 只有约 4 V，拉不住后来的上漂。
   # kp 单位 V/m（10 V/mm）。ki 单位 V/(m·s)，用来消掉过零后的残余偏移。
-  # 微分按 (Δe)/Δt_ms 计算，kd=30000 时 1 mm/ms 约对应 30 V，再经 6 ms 低通。
-  # 限幅仍是物理电压 ±150 V，再除以 4 匝送进回路。斜率 40 V/ms，续跑后第一步不限斜率。
+  # 微分按 (Δe)/Δt_ms 计算，kd=30000 时 1 mm/ms 约对应 30 V，再经 deriv_tau_s 低通。
+  # 限幅仍是物理电压 ±150 V，再除以 4 匝送进回路。续跑后第一步不限斜率。
   kp: 10000
   ki: 200000
   kd: 30000
   vmax: 150
   deadband_m: 0.001
-  deriv_tau_s: 0.006
-  slew_v_per_ms: 40
+  # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
+  # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
+  # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false
+  deriv_tau_s: 0.001
+  slew_v_per_ms: 100
   start_ms: 558
   sign: 1
   z_ref_m: 0.0
   init: reset
+  # solver.outer: anderson 时在外迭代内用当前迭代的 Z_A 计算电压（隐式，无 1 ms 测量延迟）。
+  # 去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
+  implicit: true
 solver:
   newton_max_iter: 24
   tol: 1.0e-8

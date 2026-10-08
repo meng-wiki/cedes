@@ -197,6 +197,8 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
         v_phys=v_phys, pid=pid, I_known=experiment.coils_at(t_next), V_e=V_e,
+        vs_cfg=cfg.get("vs_pid", default={}) or {}, vs_turns=max(float(turns[11]), 1.0),
+        pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
         known=np.arange(0, 11, dtype=np.int32), unknown=np.arange(11, I_e.size, dtype=np.int32),
         ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
@@ -332,6 +334,7 @@ def _ffprime_from(u, geo, mass, a_conv, s_src, u_old, pprime, dt_ms):
 
 def _outer_loop(ctx, state, extrapolate):
     """Fixed point of the step map with Anderson acceleration, then damped Picard."""
+    from cedes.control.vs_pid import vs_voltage
     from cedes.equilibrium.profiles import N_S
     from cedes.numerics.anderson import Anderson
 
@@ -343,75 +346,91 @@ def _outer_loop(ctx, state, extrapolate):
     accept = float(cfg.get("solver", "outer_accept", default=1e-2))
     # Newton iterations per intermediate pass; the accepted pass is always solved to tolerance.
     n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
+    # Real VS controllers act within a fraction of a millisecond. With
+    # ``vs_pid.implicit`` the coil voltage is part of the fixed point, evaluated
+    # on the iterate's Z_A, which removes the one-step measurement delay of the
+    # explicit form; the vertical growth time here is only a few ms.
+    implicit_vs = bool((ctx.vs_cfg or {}).get("implicit", False))
     s_fix = np.linspace(0.0, 1.0, N_S)
     n_psi = int(np.asarray(state.psi_pl).size)
     n_cur = int(ctx.unknown.size)
+    n_phys = n_psi + n_cur + N_S
+    sc = (max(abs(float(state.psi_A) - float(state.psi_B)), 1e-6),
+          # Conductor currents matter through their flux; 1 % of Ip is the natural unit.
+          max(float(np.sqrt(np.mean(np.asarray(state.I_e)[11:] ** 2))), 1.0e-2 * abs(float(state.ip)), 1.0e2),
+          max(float(np.sqrt(np.mean(np.asarray(state.ffprime) ** 2))), 1e-6),
+          max(float(ctx.vs_cfg.get("vmax", 150.0)), 1.0))
+    scale = np.concatenate([np.full(n_psi, sc[0]), np.full(n_cur, sc[1]), np.full(N_S, sc[2]), [sc[3]]])
 
-    def pack(psi_pl, I_unk, s, ff):
-        return np.concatenate([np.ravel(psi_pl) / sc[0], np.ravel(I_unk) / sc[1],
-                               _on_geo(s, ff, s_fix) / sc[2]])
+    def pack(psi_pl, I_unk, s, ff, v):
+        return np.concatenate([np.ravel(psi_pl), np.ravel(I_unk), _on_geo(s, ff, s_fix), [v]]) / scale
 
     def unpack(x):
-        psi_pl = (x[:n_psi] * sc[0]).reshape(np.shape(state.psi_pl))
+        y = x * scale
+        psi_pl = y[:n_psi].reshape(np.shape(state.psi_pl))
         I_e = np.asarray(state.I_e, dtype=np.float64).copy()
         I_e[:11] = ctx.I_known
-        I_e[11:] = x[n_psi:n_psi + n_cur] * sc[1]
-        return psi_pl, I_e, x[n_psi + n_cur:] * sc[2]
+        I_e[11:] = y[n_psi:n_psi + n_cur]
+        return psi_pl, I_e, y[n_psi + n_cur:n_phys], float(y[-1])
 
     def blocks(f):
+        # The coil voltage converges with Z_A (axis criterion); it is not a separate test.
         return (float(np.sqrt(np.mean(f[:n_psi] ** 2))),
                 float(np.sqrt(np.mean(f[n_psi:n_psi + n_cur] ** 2))),
-                float(np.sqrt(np.mean(f[n_psi + n_cur:] ** 2))))
+                float(np.sqrt(np.mean(f[n_psi + n_cur:n_phys] ** 2))))
+
+    def run_eval(x, guess, n_newton):
+        psi_pl, I_e_it, ff, v = unpack(x)
+        if implicit_vs:
+            ctx.v_phys = v
+            ctx.V_e[11] = v / ctx.vs_turns
+        ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_newton)
+        v_new, pid_new = ctx.v_phys, ctx.pid
+        if implicit_vs:
+            v_new, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
+        ev["vs"] = (v, pid_new) if implicit_vs else (ctx.v_phys, ctx.pid)
+        gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"], v_new)
+        return ev, gx
 
     def attempt(accel, beta):
-        x = None
+        x = x_start.copy()
         ev_prev = None
-        hist = []
+        res = np.inf
         count[0] = 0
         for k in range(max_it):
-            if x is None:
-                x = x_start.copy()
-                psi_pl, I_e_it, ff = unpack(x)
-                guess = {"psi_pl": psi_pl, "Iy": iy_start, "lam": float(state.lam)}
+            if ev_prev is None:
+                guess = {"psi_pl": unpack(x)[0], "Iy": iy_start, "lam": float(state.lam)}
             else:
-                psi_pl, I_e_it, ff = unpack(x)
-                guess = {"psi_pl": psi_pl, "Iy": ev_prev["out"].Iy, "lam": ev_prev["out"].lam}
-            ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_inner)
+                guess = {"psi_pl": unpack(x)[0], "Iy": ev_prev["out"].Iy, "lam": ev_prev["out"].lam}
+            ev, gx = run_eval(x, guess, n_inner)
             count[0] += int(ev["out"].n_newton)
-            gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"])
             res = max(blocks(gx - x))
             d_ip = d_ax = np.inf
             if ev_prev is not None:
                 o, p = ev["out"], ev_prev["out"]
                 d_ip = abs(o.Ip - p.Ip) / max(abs(o.Ip), 1.0)
                 d_ax = float(np.hypot(o.R_A - p.R_A, o.Z_A - p.Z_A))
-            hist.append(res)
             ev_prev = ev
             if res < tol and (k == 0 or (d_ip < ip_tol and d_ax < axis_tol)):
+                n = k + 1
                 if not ev["strict"]:
-                    psi_pl, I_e_it, ff = unpack(x)
                     guess = {"psi_pl": ev["out"].psi_pl, "Iy": ev["out"].Iy, "lam": ev["out"].lam}
-                    ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False)
+                    ev, _ = run_eval(x, guess, None)
                     count[0] += int(ev["out"].n_newton)
-                    k += 1
-                return ev, k + 1, True, res
+                    n += 1
+                return ev, n, True, res
             x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
-        return ev_prev, max_it, False, hist[-1]
+        return ev_prev, max_it, False, res
 
-    sc = (max(abs(float(state.psi_A) - float(state.psi_B)), 1e-6),
-          # Conductor currents matter through their flux; 1 % of Ip is the natural unit.
-          max(float(np.sqrt(np.mean(np.asarray(state.I_e)[11:] ** 2))), 1.0e-2 * abs(float(state.ip)), 1.0e2),
-          max(float(np.sqrt(np.mean(np.asarray(state.ffprime) ** 2))), 1e-6))
     # After full commits the trajectory is smooth, so a linear extrapolation in
     # time starts the iteration O(Δt²) from the fixed point.
-    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], state.s_ff, state.ffprime)
+    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], state.s_ff, state.ffprime, ctx.v_phys)
     iy_start = np.asarray(state.Iy)
-    x_start = x_now
-    if extrapolate and state.x_prev is not None and np.size(state.x_prev) == np.size(x_now):
-        x_prev = np.asarray(state.x_prev) / np.concatenate([
-            np.full(n_psi, sc[0]), np.full(n_cur, sc[1]), np.full(N_S, sc[2])])
+    x_start = x_now.copy()
+    if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_phys:
+        x_prev = np.asarray(state.x_prev) / scale[:n_phys]
         r = ctx.dt_ms / max(float(state.dt_prev), 1e-9)
-        x_start = x_now + r * (x_now - x_prev)
+        x_start[:n_phys] = x_now[:n_phys] + r * (x_now[:n_phys] - x_prev)
         iy_start = np.asarray(state.Iy) + r * (np.asarray(state.Iy) - np.asarray(state.Iy_prev))
     m = int(cfg.get("solver", "anderson_m", default=4))
     a_beta = float(cfg.get("solver", "anderson_beta", default=0.5))
@@ -441,6 +460,7 @@ def _outer_loop(ctx, state, extrapolate):
 
 def _finish(ctx, state, ev, outer, mix):
     out, geo, kin, ohm = ev["out"], ev["geo"], ev["kin"], ev["ohm"]
+    ctx.v_phys, ctx.pid = ev.get("vs", (ctx.v_phys, ctx.pid))
     knobs, sign, dt_ms = ctx.knobs, ctx.sign, ctx.dt_ms
     u_old = np.asarray(state.u)
     u_new = ev["u_new"]
