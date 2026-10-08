@@ -37,10 +37,7 @@ vs_pid:
   ki: 200000
   kd: 30000
   vmax: 150
-  # 不设死区。隐式 VS 在 Newton 内求值，1 mm 死区在边缘处电压跳 kp·1 mm + 微分项（约 25 V），
-  # 停在边缘附近的步没有不动点；连续死区（从边缘量误差）和 tanh 死区在边缘附近增益太低，
-  # 1130–1200 ms 的 VS 振荡段仍有 Newton 停滞和半步。旧值 0.001。
-  deadband_m: 0.0
+  deadband_m: 0.001
   # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
   # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
   # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false
@@ -50,9 +47,11 @@ vs_pid:
   sign: 1
   z_ref_m: 0.0
   init: reset
-  # solver.outer: anderson 时电压在耦合 Newton 内由当前迭代的 Z_A 计算（隐式，无 1 ms 测量延迟），
-  # 电路和控制律在每一轮外迭代里一起解到收敛。去掉 25% 混合后垂直模的增长时间只有几 ms，
-  # 显式 PID 在约 1090 ms 后失稳。
+  # solver.outer: anderson 时在外迭代内用当前迭代的 Z_A 计算电压（隐式，无 1 ms 测量延迟）。
+  # 去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
+  # implicit: newton 把控制律放进耦合 Newton（每轮电路与控制一起解到收敛），但要求控制律连续：
+  # 1 mm 死区边缘电压跳约 25 V，停在边缘的步无解；deadband_m: 0 时 1170 ms 前后出现 VS 振荡，
+  # 说明这组增益在该段接近临界，所以 14795 仍用外迭代形式。
   implicit: true
 solver:
   newton_max_iter: 24

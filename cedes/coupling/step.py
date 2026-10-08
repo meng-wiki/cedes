@@ -199,18 +199,14 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         f_start = _analytic_shape(alpha_te, beta_te)
     saw = _sawtooth_cfg(cfg)
     vs_cfg = cfg.get("vs_pid", default={}) or {}
+    vs_mode = _vs_mode(vs_cfg, cfg)
     vs_newton = None
-    # Real VS controllers act within a fraction of a millisecond. With
-    # ``vs_pid.implicit`` the coil voltage is evaluated on the Z_A of the
-    # implicit step inside the coupled Newton, which removes the one-step
-    # measurement delay of the explicit form; the vertical growth time here
-    # is only a few ms.
-    if bool(vs_cfg.get("implicit", False)) and str(cfg.get("solver", "outer", default="legacy")) == "anderson":
+    if vs_mode == "newton":
         vs_newton = (11, max(float(turns[11]), 1.0), law(state.pid, t_next, dt_ms, vs_cfg))
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
         v_phys=v_phys, pid=pid, I_known=experiment.coils_at(t_next), V_e=V_e,
-        vs_cfg=vs_cfg, vs_turns=max(float(turns[11]), 1.0), vs_newton=vs_newton,
+        vs_cfg=vs_cfg, vs_turns=max(float(turns[11]), 1.0), vs_mode=vs_mode, vs_newton=vs_newton,
         pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
         known=np.arange(0, 11, dtype=np.int32), unknown=np.arange(11, I_e.size, dtype=np.int32),
@@ -381,7 +377,6 @@ def _outer_loop(ctx, state, extrapolate):
     accept = float(cfg.get("solver", "outer_accept", default=1e-2))
     # Newton iterations per intermediate pass; the accepted pass is always solved to tolerance.
     n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
-    implicit_vs = ctx.vs_newton is not None
     s_fix = np.linspace(0.0, 1.0, N_S)
     n_psi = int(np.asarray(state.psi_pl).size)
     n_cur = int(ctx.unknown.size)
@@ -389,11 +384,12 @@ def _outer_loop(ctx, state, extrapolate):
     sc = (max(abs(float(state.psi_A) - float(state.psi_B)), 1e-6),
           # Conductor currents matter through their flux; 1 % of Ip is the natural unit.
           max(float(np.sqrt(np.mean(np.asarray(state.I_e)[11:] ** 2))), 1.0e-2 * abs(float(state.ip)), 1.0e2),
-          max(float(np.sqrt(np.mean(np.asarray(state.ffprime) ** 2))), 1e-6))
-    scale = np.concatenate([np.full(n_psi, sc[0]), np.full(n_cur, sc[1]), np.full(N_S, sc[2])])
+          max(float(np.sqrt(np.mean(np.asarray(state.ffprime) ** 2))), 1e-6),
+          max(float(ctx.vs_cfg.get("vmax", 150.0)), 1.0))
+    scale = np.concatenate([np.full(n_psi, sc[0]), np.full(n_cur, sc[1]), np.full(N_S, sc[2]), [sc[3]]])
 
-    def pack(psi_pl, I_unk, s, ff):
-        return np.concatenate([np.ravel(psi_pl), np.ravel(I_unk), _on_geo(s, ff, s_fix)]) / scale
+    def pack(psi_pl, I_unk, s, ff, v):
+        return np.concatenate([np.ravel(psi_pl), np.ravel(I_unk), _on_geo(s, ff, s_fix), [v]]) / scale
 
     def unpack(x):
         y = x * scale
@@ -401,25 +397,33 @@ def _outer_loop(ctx, state, extrapolate):
         I_e = np.asarray(state.I_e, dtype=np.float64).copy()
         I_e[:11] = ctx.I_known
         I_e[11:] = y[n_psi:n_psi + n_cur]
-        return psi_pl, I_e, y[n_psi + n_cur:n_phys]
+        return psi_pl, I_e, y[n_psi + n_cur:n_phys], float(y[-1])
 
     def blocks(f):
+        # The coil voltage converges with Z_A (axis criterion); it is not a separate test.
         return (float(np.sqrt(np.mean(f[:n_psi] ** 2))),
                 float(np.sqrt(np.mean(f[n_psi:n_psi + n_cur] ** 2))),
                 float(np.sqrt(np.mean(f[n_psi + n_cur:n_phys] ** 2))))
 
     def run_eval(x, guess, n_newton, pre=None):
-        psi_pl, I_e_it, ff = unpack(x)
+        psi_pl, I_e_it, ff, v = unpack(x)
+        if ctx.vs_mode == "outer":
+            ctx.v_phys = v
+            ctx.V_e[11] = v / ctx.vs_turns
         ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_newton, pre)
-        if implicit_vs:
+        v_new = 0.0
+        if ctx.vs_mode == "outer":
+            v_new, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
+            ev["vs"] = (v, pid_new)
+        elif ctx.vs_mode == "newton":
             # The Newton already holds the coil voltage on this iterate's Z_A.
-            v_new = float(ev["out"].v_vs)
+            v_newton = float(ev["out"].v_vs)
             _v, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
-            ctx.V_e[11] = v_new / ctx.vs_turns
-            ev["vs"] = (v_new, pid_new)
+            ctx.V_e[11] = v_newton / ctx.vs_turns
+            ev["vs"] = (v_newton, pid_new)
         else:
             ev["vs"] = (ctx.v_phys, ctx.pid)
-        gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"])
+        gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"], v_new)
         ev["x"] = x
         return ev, gx
 
@@ -460,7 +464,8 @@ def _outer_loop(ctx, state, extrapolate):
 
     # After full commits the trajectory is smooth, so a linear extrapolation in
     # time starts the iteration O(Δt²) from the fixed point.
-    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], *_ff_start(state))
+    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], *_ff_start(state),
+                 ctx.v_phys if ctx.vs_mode == "outer" else 0.0)
     iy_start = np.asarray(state.Iy)
     x_start = x_now.copy()
     if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_phys:
@@ -607,6 +612,28 @@ def _pack_phys(state) -> np.ndarray:
     """(ψ_pl, unknown conductor currents, FF' on a fixed s mesh), unscaled."""
     return np.concatenate([np.ravel(state.psi_pl), np.asarray(state.I_e)[11:],
                            _on_geo(*_ff_start(state), _s_fix())])
+
+
+def _vs_mode(vs_cfg, cfg) -> str:
+    """How the VS voltage enters the step: explicit, outer fixed point, or coupled Newton.
+
+    Real VS controllers act within a fraction of a millisecond, and without
+    the 25 % commit mix the vertical growth time is only a few ms, so the
+    explicit form (voltage from the previous step's Z_A) lags. ``implicit:
+    true`` puts the voltage into the outer fixed point, evaluated on each
+    iterate's Z_A. ``implicit: newton`` evaluates the law inside the coupled
+    Newton instead, so circuit and controller are solved together in every
+    pass; the law must then be continuous (no dead band), otherwise a step
+    sitting at the band edge has no root. Both need ``solver.outer: anderson``.
+    """
+    mode = vs_cfg.get("implicit", False)
+    if str(cfg.get("solver", "outer", default="legacy")) != "anderson" or mode in (False, None, "false"):
+        return "off"
+    if mode in (True, "true", "outer"):
+        return "outer"
+    if mode == "newton":
+        return "newton"
+    raise ValueError(f"vs_pid.implicit must be false, true (outer) or newton, got {mode!r}")
 
 
 def _sawtooth_cfg(cfg) -> dict:
