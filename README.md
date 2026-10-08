@@ -154,6 +154,23 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 
 捕获份额用低环径比圆截面公式，系数和 \(Z_{\mathrm{eff}}=2.5\) 在 `configs/resistivity_sauter.yaml`。\(\sigma_{\mathrm{scale}}\) 在炮配置的 `transport.sigma_scale`，按时间线性插值，只在 `ip_fit: off` 时使用。它只乘电导，不改散射锚点和压强。
 
+### 解释模式与预测模式
+
+顶层 `mode` 选择两种用法：
+
+- `interpretive`（默认）：`ip_fit` 用实验 \(I_p\) 慢拟合一个标量（见下一节），用于离线标定和诊断。
+- `predictive`：完全不读实验 \(I_p\)。实验数据经 `NoIpExperiment` 包装后才进入时间步，任何读取 `Ip` 的代码都会抛出 `IpAccessError`（`tests/test_predictive.py` 检查这一点，并验证把实验 Ip 换成 NaN 后结果逐位不变）。标量由闭合模型 `closure.params` 给出，\(I_p\) 由电路和电流扩散自由演化。新炮预测和 RL 训练用这个模式。
+
+闭合模型（`cedes/closure.py`）是 \(k_\sigma=c_0+c_{\mathrm{ecrh}}E(t)+c_{n}(n_{e,ts}/10^{19}-n_{\mathrm{ref}})+c_T(T_{e,ts}/\mathrm{keV}-T_{\mathrm{ref}})\)，并限在上下限内。\(E(t)\) 是 ECRH 代理量：阴极电压 \(|U_K|\) 超过阈值的回旋管数，经因果一阶滞后。炮文件只有电压没有功率，系数吸收每台的功率。默认用通道 0–2；通道 3 在各炮放电开始前就是恒定电平，不像注入窗口。标定：
+
+```bash
+python -m cedes.run configs/14795.yaml --t-end 1200 --set ip_fit.scalar=sigma_corr --out runs/interp
+python -m cedes.calibrate runs/interp --window 800 1200 --features ecrh ne --out configs/closure_14795.yaml
+python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out runs/pred
+```
+
+`cedes.calibrate` 用岭回归（截距不惩罚，特征标准化），滞后时间和正则权重由按时间分块的交叉验证选出，ECRH 系数约束为非负。特征按预测步完全相同的方式重建。`run` 会写出 `config_effective.json`，`compare` 和 `calibrate` 都读它。
+
 ### Ip 拟合
 
 `ip_fit` 打开时，一个随时间变化的标量慢拟合实验 \(I_p\)，替代手调的 \(\sigma_{\mathrm{scale}}\) 表（\(Z_{\mathrm{eff}}\) 仍固定为 2.5）。可选标量（`ip_fit.scalar`）：
@@ -213,6 +230,8 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | --- | --- |
 | `cde/solver.py` | 集总质量电流扩散、a₀/a₁ 响应，以及由电流恢复 FF′ |
 | `transport/prescribed.py` | 解析 Te、ne 剖面，散射点反解中心值，并给出 p′ |
+| `closure.py` | 预测模式的闭合模型：ECRH 代理量、ne/Te 线性项、岭回归，参数存 YAML |
+| `calibrate.py` | 由解释模式的拟合标量标定闭合模型，写参数文件 |
 | `transport/ohmic_shape.py` | 由欧姆功率平衡求 Te 形状 Θ(ρ)，散射点定 χ 幅值，并给出 τ_E 诊断 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |

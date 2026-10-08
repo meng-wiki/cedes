@@ -58,8 +58,6 @@ def metrics(sim: pd.DataFrame, exp, ref: pd.DataFrame | None, efit: dict | None 
         "q0_max": float(np.max(s["q0"])),
         "ts_te_max": float(np.max(np.abs(s["te_ts"] - s["te_target"]))),
         "ts_ne_max": float(np.max(np.abs(s["ne_ts"] - s["ne_target"]))),
-        "z_exp_max_m": float(np.max(np.abs(s["Z_A"].to_numpy()
-                                           - np.array([exp.scalar("Z", float(tt)) for tt in t])))),
     }
     # Reconstruction samples inside the simulated window only (no end-point holding).
     for key, name in (("R_out", "dRout_efit_mean_m"), ("R_in", "dRin_efit_mean_m"), ("kappa", "dkappa_efit_mean")):

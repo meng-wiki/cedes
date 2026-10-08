@@ -7,6 +7,7 @@ RUN_DIR must come from ``mode: interpretive`` with ``ip_fit.scalar`` equal to
 shot file and the Thomson series exactly as the predictive step builds them.
 The lag ``tau_ms`` and the ridge weight are chosen by blocked cross-validation
 over contiguous time folds, then the model is refitted on the whole window.
+The ECRH coefficient is constrained to be non-negative.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ from cedes.io.experiment import load_experiment, load_turns
 from cedes.transport.ts import load_ts, sample_ts
 
 TAUS = (0.0, 10.0, 20.0, 40.0, 80.0)
+# Heating and current drive can only raise the effective conductivity.
+NONNEG = ("ecrh",)
 LAMBDAS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0)
 
 
@@ -33,14 +36,27 @@ def _design(cl: Closure, exp, t, ts_pts, names):
     return np.array([[r[k] for k in names] for r in rows], dtype=np.float64).reshape(len(t), len(names))
 
 
-def _blocked_cv(t, y, X, lam, n_fold=4):
+def _fit(X, y, lam, names):
+    """Ridge with sign constraints: a feature in NONNEG fitted negative is dropped and the rest refitted."""
+    keep = list(range(len(names)))
+    while True:
+        c0, b = ridge_fit(X[:, keep], y, lam)
+        neg = [k for k, bb in zip(keep, b) if names[k] in NONNEG and bb < 0.0]
+        if not neg:
+            beta = np.zeros(len(names))
+            beta[keep] = b
+            return c0, beta
+        keep = [k for k in keep if k not in neg]
+
+
+def _blocked_cv(t, y, X, lam, names, n_fold=4):
     edges = np.linspace(t[0], t[-1] + 1e-9, n_fold + 1)
     err = []
     for k in range(n_fold):
         test = (t >= edges[k]) & (t < edges[k + 1])
         if test.sum() < 2 or (~test).sum() < 2:
             continue
-        c0, b = ridge_fit(X[~test], y[~test], lam)
+        c0, b = _fit(X[~test], y[~test], lam, names)
         err.append(np.mean((c0 + X[test] @ b - y[test]) ** 2))
     return float(np.sqrt(np.mean(err))) if err else float("inf")
 
@@ -78,11 +94,11 @@ def calibrate(run_dir: Path, window, scalar: str, names, channels, threshold_kv:
                      tau_ms=tau, ne_ref=ne_ref, te_ref=te_ref)
         X = _design(cl, exp, t, ts_pts, names)
         for lam in LAMBDAS:
-            cv = _blocked_cv(t, y, X, lam)
+            cv = _blocked_cv(t, y, X, lam, names)
             if best is None or cv < best[0]:
                 best = (cv, tau, lam, X)
     cv, tau, lam, X = best
-    c0, beta = ridge_fit(X, y, lam)
+    c0, beta = _fit(X, y, lam, names)
     pred = c0 + X @ beta
     rms = float(np.sqrt(np.mean((pred - y) ** 2)))
     r2 = float(1.0 - np.sum((pred - y) ** 2) / max(np.sum((y - y.mean()) ** 2), 1e-300))

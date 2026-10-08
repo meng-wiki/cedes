@@ -1,0 +1,35 @@
+scalar: sigma_corr
+model: linear_v1
+const: 0.8387487092069192
+coef:
+  ecrh: 0.0
+  ne: -0.3283672274750214
+  te: 0.0
+ecrh:
+  channels:
+  - 0
+  - 1
+  - 2
+  threshold_kv: 10.0
+  tau_ms: 0.0
+ne_ref: 1.4663395590833341
+te_ref: 0.744780190891232
+bounds:
+- 0.3
+- 3.0
+calibration:
+  shot: 14795
+  run: /tmp/I_sig
+  window_ms:
+  - 800.0
+  - 1000.0
+  n: 199
+  features:
+  - ecrh
+  - ne
+  lambda: 0.01
+  rms: 0.0540542760260261
+  r2: 0.7009757881202598
+  cv_rms: 0.06716012157995631
+  target_mean: 0.8387487092069194
+  target_std: 0.09885004646900003
