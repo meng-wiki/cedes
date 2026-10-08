@@ -282,6 +282,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--checkpoint-at-ms", type=float, action="append", default=None)
     parser.add_argument("--out", default=None)
     parser.add_argument("--set", dest="sets", action="append", default=[])
+    parser.add_argument("--engine", choices=("host", "pure"), default=None,
+                        help="host: Python step loop; pure: traced step under lax.scan (default: solver.engine)")
     args = parser.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
     if args.resume_from:
@@ -323,12 +325,19 @@ def main(argv: list[str] | None = None) -> None:
     # The configuration after --set, so cedes.compare and cedes.calibrate see what actually ran.
     (out / "config_effective.json").write_text(json.dumps({"root": str(cfg.root), "raw": cfg.raw}, indent=2))
     t_end = float(state.t_ms) + float(args.duration_ms) if args.duration_ms is not None else cfg.t_end_ms
-    run_loop(state, bundle, t_end, out, args.checkpoint_at_ms)
+    engine = args.engine or str(cfg.get("solver", "engine", default="host"))
+    if engine == "pure":
+        from cedes.pure.driver import run as run_pure
+        run_pure(state, bundle, t_end, out)
+    elif engine == "host":
+        run_loop(state, bundle, t_end, out, args.checkpoint_at_ms)
+    else:
+        raise SystemExit(f"solver.engine must be host or pure, got {engine!r}")
 
 
-def _write_summary(path: Path, rows) -> None:
+def _write_summary(path: Path, rows, extra=()) -> None:
     from cedes.io.writer import write_summary
-    write_summary(path, rows)
+    write_summary(path, rows, extra)
 
 
 if __name__ == "__main__":

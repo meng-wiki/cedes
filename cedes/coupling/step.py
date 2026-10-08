@@ -271,7 +271,12 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
 
 def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     """Everything the coupled Newton holds fixed: mask, geometry, profiles, σ, a0/a1."""
-    tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
+    return _profile_map(ctx, state, _geometry_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y), ff_s, ff_y)
+
+
+def _geometry_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
+    """Axis, LCFS, mask, flux-surface geometry and the TS point's ρ for one ψ_pl."""
+    tables, cfg, sign = ctx.tables, ctx.cfg, ctx.sign
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:13], I_e_iter[13:]))
     psi = np.asarray(psi_pl) + psi_ext
     loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
@@ -288,6 +293,16 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         raise StepError("rho_tor is not monotonic")
     rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                              mask, geo, cfg)
+    return dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
+                mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
+                geo=geo, rho_ts=rho_ts, inside=inside)
+
+
+def _profile_map(ctx, state, g, ff_s, ff_y):
+    """Profiles, σ, Te shape and the current-diffusion response on a given geometry ``g``."""
+    cfg, sign, dt_ms, knobs = ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
+    geo, rho_ts, inside = g["geo"], g["rho_ts"], g["inside"]
+    psi_A, psi_B = g["psi_A"], g["psi_B"]
     kin_in = ctx.kin_state
     kin = kinetic_at(
         geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
@@ -326,9 +341,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     a0, a1, w0, w1, mass, a_conv = map(np.asarray, (a0, a1, w0, w1, mass, a_conv))
     ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
     prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
-    return dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
-                mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
-                geo=geo, kin=kin, ohm=ohm,
+    return dict(g, kin=kin, ohm=ohm,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
                 u_old=u_old, s_src=s_src, prof=prof)
 
