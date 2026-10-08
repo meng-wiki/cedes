@@ -105,7 +105,8 @@ def _cubic_alpha(a1, phi1, a2, phi2, phi0, phip0):
     root = jnp.where(
         jnp.abs(c) < 1e-30,
         jnp.where(jnp.abs(b) < 1e-30, 0.5 * a2, -phip0 / jnp.where(jnp.abs(2 * b) < 1e-30, 1.0, 2 * b)),
-        (-b + jnp.sqrt(disc)) / (3.0 * c),
+        # sqrt at a clipped zero has an infinite derivative times a zero tangent (NaN under jvp).
+        (-b + jnp.sqrt(jnp.maximum(disc, 1e-300))) / (3.0 * c),
     )
     return root
 

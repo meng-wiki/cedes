@@ -258,6 +258,7 @@ class Model:
             return y[:n_psi].reshape(st.psi_pl.shape), I_e, y[n_psi + n_cur:n_phys], y[-1]
 
         def blocks(f):
+            f = lax.stop_gradient(f)
             return jnp.maximum(jnp.maximum(jnp.sqrt(jnp.mean(f[:n_psi] ** 2)),
                                            jnp.sqrt(jnp.mean(f[n_psi:n_psi + n_cur] ** 2))),
                                jnp.sqrt(jnp.mean(f[n_psi + n_cur:n_phys] ** 2)))
@@ -369,7 +370,8 @@ class Model:
 
         zeros = lambda s: jax.tree.map(lambda a: jnp.zeros(a.shape, a.dtype), s)
         item0 = zeros(jax.eval_shape(one, cx))
-        prev0 = {"Ip": jnp.asarray(jnp.inf), "R_A": jnp.asarray(jnp.inf), "Z_A": jnp.asarray(jnp.inf),
+        # Large but finite: an infinite "previous pass" gives NaN tangents in d_ip and d_ax.
+        prev0 = {"Ip": jnp.asarray(1e30), "R_A": jnp.asarray(1e30), "Z_A": jnp.asarray(1e30),
                  "Iy": st.Iy, "lam": st.lam}
         carry = {
             "phase": jnp.int32(0), "k": jnp.int32(0), "x": x_start, "pending": False,

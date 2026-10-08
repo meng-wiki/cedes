@@ -417,7 +417,7 @@ def anderson_step(st, x, gx, beta, restart_growth=4.0, cond_max=1e10):
     """``numerics.anderson.Anderson.step`` with fixed-size history (newest last)."""
     m = st["dF"].shape[0]
     f = gx - x
-    nf = jnp.linalg.norm(f)
+    nf = lax.stop_gradient(jnp.linalg.norm(f))
     reset = nf > restart_growth * st["best"]
     count = jnp.where(reset, 0, st["count"])
     has_prev = st["has_prev"] & ~reset
@@ -432,14 +432,18 @@ def anderson_step(st, x, gx, beta, restart_growth=4.0, cond_max=1e10):
     live = jnp.arange(m) >= m - count
     Fm = jnp.where(live[:, None], dF, 0.0).T
     Gm = jnp.where(live[:, None], dG, 0.0).T
-    sv = jnp.linalg.svd(Fm, compute_uv=False)
+    # Only decisions depend on the singular values; their derivative is undefined for the
+    # empty (zero) columns, so no tangent goes through them.
+    sv = jnp.linalg.svd(lax.stop_gradient(Fm), compute_uv=False)
     smin = jnp.min(jnp.where(jnp.arange(m) < count, sv, jnp.inf))
     bad = (count > 1) & ((smin <= 0.0) | (sv[0] / jnp.maximum(smin, 1e-300) > cond_max))
     live = jnp.where(bad, jnp.arange(m) == m - 1, live)
     count = jnp.where(bad, 1, count)
     Fm = jnp.where(live[None, :], dF.T, 0.0)
     Gm = jnp.where(live[None, :], dG.T, 0.0)
-    gamma = jnp.linalg.lstsq(Fm, f, rcond=None)[0]
+    # The mixing coefficients are treated as constants under differentiation: the tangent of
+    # the iterate then follows the step map, and at the fixed point it is the same.
+    gamma = lax.stop_gradient(jnp.linalg.lstsq(Fm, f, rcond=None)[0])
     x_acc = gx - Gm @ gamma - (1.0 - beta) * (f - Fm @ gamma)
     x_new = jnp.where(count > 0, x_acc, x + beta * f)
     return x_new, {"dF": dF, "dG": dG, "count": count, "f_prev": f, "g_prev": gx,

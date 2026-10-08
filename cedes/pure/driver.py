@@ -11,13 +11,12 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from cedes.pure.model import N_S, Model, PState, RECORD_KEYS
+from cedes.pure.model import N_S, Model, PState
 
 _KNOB_SERIES = ("te_scale", "te_offset", "ne_scale", "ne_offset", "alpha_ne", "beta_ne", "te_edge",
                 "ne_edge_frac", "ti_over_te", "f_rad", "chi_c", "sigma_scale")

@@ -36,7 +36,8 @@ def main(argv=None):
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--param", choices=("closure_const", "vs_kick"), default="closure_const")
     p.add_argument("--spread", type=float, default=0.05, help="half range of the batch around the nominal value")
-    p.add_argument("--fd", type=float, default=1e-3, help="finite-difference step")
+    p.add_argument("--fd", type=float, default=1e-2,
+                   help="finite-difference step (smaller steps are dominated by the outer-iteration tolerance)")
     p.add_argument("--out", default=None)
     p.add_argument("--set", dest="sets", action="append", default=[])
     a = p.parse_args(argv)
@@ -48,7 +49,12 @@ def main(argv=None):
     n = a.steps
     inp = D.inputs(cfg, bundle, float(state.t_ms), n)
     T = np.asarray(state.t_ms) + cfg.dt_ms * np.arange(1, n + 1)
-    ip_exp = jnp.asarray([bundle["exp"].scalar("Ip", float(t)) for t in T])
+    # The loss is a calibration target, so it may read the measured Ip even in predictive mode;
+    # the model itself never does.
+    from cedes.io.experiment import NoIpExperiment
+    exp = bundle["exp"]
+    raw = object.__getattribute__(exp, "_exp") if isinstance(exp, NoIpExperiment) else exp
+    ip_exp = jnp.asarray([raw.scalar("Ip", float(t)) for t in T])
     report = {"config": a.config, "mode": run_mode(cfg), "steps": n, "batch": a.batch, "param": a.param,
               "devices": [str(d) for d in jax.devices()]}
 
