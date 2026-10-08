@@ -57,4 +57,10 @@ def vs_voltage(state: PidState, Z_A: float, t_ms: float, dt_ms: float, cfg: dict
     # Keep the integrator from winding up past the voltage limit.
     if ki != 0.0:
         integ = min(max(integ, -vmax / abs(ki)), vmax / abs(ki))
-    return command, PidState(integ, e, deriv, command, fresh)
+    # Optional open-loop test voltage on top of the controller, for step responses.
+    kick = cfg.get("kick_v", None)
+    extra = 0.0
+    if kick is not None:
+        from cedes.config import lookup
+        extra = lookup(kick, t_ms)
+    return command + extra, PidState(integ, e, deriv, command, fresh)

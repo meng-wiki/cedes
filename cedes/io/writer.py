@@ -12,6 +12,7 @@ COLUMNS = [
     "n_newton", "n_gmres", "n_geo", "converged",
     "chi_c", "chi0", "te_peak", "tau_e_ms", "p_oh_shape",
     "fit", "fit_err", "sigma_scale", "i_ni",
+    "n_outer", "outer_conv", "outer_res", "picard", "n_newton_tot", "saw", "rho_mix",
 ]
 
 

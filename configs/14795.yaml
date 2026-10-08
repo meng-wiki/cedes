@@ -48,9 +48,31 @@ solver:
   newton_max_iter: 24
   tol: 1.0e-8
   gmres_restart: 40
-  geo_max_iter: 1
-  geo_ip_tol: 1.0e-4
-  geo_axis_tol_m: 1.0e-4
+  # 单步外迭代。anderson：把 mask/几何 → 剖面 → σ → 电流扩散 → Newton 整体迭代到
+  # 不动点 (ψ_pl, 未知导体电流, FF')，FF' 在迭代内更新，收敛后完整提交。
+  # legacy：只走一遍，FF' 滞后一步，提交时只混入 commit_mix（旧行为，用于 A/B）。
+  outer: anderson
+  outer_max_iter: 8
+  # 收敛：各块相对残差 < outer_tol，且相邻两次求值的 Ip 相对变化、磁轴位移在门限内。
+  outer_tol: 1.0e-3
+  outer_ip_tol: 2.0e-4
+  outer_axis_tol_m: 1.0e-4
+  # 未收敛但残差不超过它时照常提交并在 outer_conv 列记为停滞；超过时先改用阻尼 Picard，
+  # 仍不行再拆成半步。
+  outer_accept: 1.0e-2
+  # 中间轮次的 Newton 迭代上限（不精确求值）；最后被接受的那一轮总是解到 tol。0 表示不限。
+  outer_newton_iter: 2
+  anderson_m: 4
+  anderson_beta: 0.5
+  picard_beta: 0.3
+  commit_mix: 0.25
+sawtooth:
+  # off | clamp（q0 低于 q_thr 时把 q<1 区重排到 q_after，保持混合半径处包络电流）| kadomtsev（未实现）
+  mode: clamp
+  q_thr: 0.97
+  q_after: 1.0
+  # te_shape: ohmic 时混合半径内 χ 乘以这个因子，把 Te 形状拉平。
+  chi_mix: 5.0
 cde:
   n_nodes: 65
   resistivity: sauter

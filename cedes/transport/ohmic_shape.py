@@ -73,13 +73,25 @@ def theta_from_power(rho, p_net, ne, g, metric):
     return theta, -integrand
 
 
-def ohmic_shape(geo, ne, sigma, chi_c: float, f_rad: float, i_ni_enc=None) -> OhmicShape:
-    """``i_ni_enc`` is enclosed non-inductive current; only the inductive part heats."""
+def mixing_factor(rho, rho_mix: float, factor: float, width: float = 0.03) -> np.ndarray:
+    """Smooth step: ``factor`` inside ρ_mix, 1 outside (time-averaged sawtooth mixing)."""
+    rho = np.asarray(rho, dtype=np.float64)
+    if rho_mix <= 0.0 or factor == 1.0:
+        return np.ones_like(rho)
+    return 1.0 + (float(factor) - 1.0) * 0.5 * (1.0 - np.tanh((rho - float(rho_mix)) / width))
+
+
+def ohmic_shape(geo, ne, sigma, chi_c: float, f_rad: float, i_ni_enc=None,
+                rho_mix: float = 0.0, chi_mix: float = 1.0) -> OhmicShape:
+    """``i_ni_enc`` is enclosed non-inductive current; only the inductive part heats.
+
+    ``chi_mix`` multiplies χ inside the sawtooth mixing radius ``rho_mix``.
+    """
     I_ind = np.abs(np.asarray(geo.I_enc, dtype=np.float64))
     if i_ni_enc is not None:
         I_ind = I_ind - np.asarray(i_ni_enc, dtype=np.float64)
     p_enc = enclosed_ohmic_power(geo.V, I_ind, sigma, geo.inv_r2)
-    g = chi_shape(geo.rho, chi_c)
+    g = chi_shape(geo.rho, chi_c) * mixing_factor(geo.rho, rho_mix, chi_mix)
     metric = conduction_metric(geo.rho, geo.q, geo.G, geo.Phi_b)
     theta, dtheta = theta_from_power(geo.rho, (1.0 - float(f_rad)) * p_enc, ne, g, metric)
     return OhmicShape(theta=theta, dtheta=dtheta, p_enc=p_enc, p_ohm=float(p_enc[-1]), g=g)

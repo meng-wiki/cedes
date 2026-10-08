@@ -42,8 +42,11 @@ python -m pytest -q
 2. 由当前极向磁通确定磁轴和最外闭合磁面，并做一次磁面几何。几何放在 Newton 外面，每毫秒算一次。
 3. 由汤姆孙散射得到 \(T_e\)、\(n_e\)、压强梯度 \(p'\) 和平行电导。
 4. 把电流扩散对边界磁通的响应冻成两个数 \(a_0\)、\(a_1\)。
-5. 用 Newton–Krylov 同时求解等离子体磁通、电流乘子 \(\lambda\) 和未知导体电流。\(FF'\) 用上一个时间步的值。
-6. 用收敛的边界磁通完成扩散步，得到新的 \(FF'\)。提交时等离子体磁通、等离子体电流元、未知导体电流和 \(FF'\) 都只混入新值的 25%。
+5. 用 Newton–Krylov 同时求解等离子体磁通、电流乘子 \(\lambda\) 和未知导体电流。
+6. 用收敛的边界磁通完成扩散步，得到新的 \(FF'\)。
+7. `solver.outer: anderson`（14795 的默认）：把第 2–6 步看成映射 \(x\mapsto G(x)\)，\(x=(\psi_{\mathrm{pl}},\ \text{未知导体电流},\ FF')\)，用 Anderson 加速（Walker 和 Ni 2011，\(m=4\)，阻尼 0.5）迭代到不动点，\(FF'\) 在迭代内更新。初值由前两步线性外推。收敛判据是各块相对残差小于 `outer_tol`，并且相邻两次求值的 \(I_p\) 变化和磁轴位移在门限内。中间轮次的 Newton 最多 `outer_newton_iter` 次，被接受的一轮解到 `tol`。收敛后完整提交。未收敛但残差不超过 `outer_accept` 时照常提交，并在 `outer_conv` 列记为停滞；超过时先改用阻尼 Picard，仍不行就把这一毫秒拆成两半。每步输出 `n_outer`、`outer_conv`、`outer_res`、`picard` 和 `n_newton_tot`。
+   `solver.outer: legacy` 保留旧行为：只走一遍，\(FF'\) 用上一个时间步的值，提交时等离子体磁通、电流元、未知导体电流和 \(FF'\) 都只混入新值的 `commit_mix`（25%）。这相当于给电路加了约 4 ms 的人为时间常数。
+8. 锯齿（`sawtooth.mode: clamp`）：扩散解的 \(q=\rho\Phi_b/(\pi|\partial u/\partial\rho|)\) 在最内半节点低于 `q_thr`（0.97）时，把 \(q<1\) 区内的梯度按 \(q/q_{\mathrm{after}}\) 缩放，再从混合半径向内重建 \(u\)。混合半径外的梯度不变，所以那里的包络电流和 \(I_p\) 不变，区内 \(q=1\)。`te_shape: ohmic` 时，混合半径内的 \(\chi_e\) 乘以 `chi_mix`，把 \(T_e\) 拉平。`off` 关闭；`kadomtsev`（螺旋通量守恒重联）尚未实现。
 
 未知量是网格内点上的等离子体磁通（\(63\times127\)）、\(\lambda\)，以及未知导体电流。残差是三块：磁通与泊松解之差、二维等离子体电流与一维扩散电流之差、导体电流与电路右端之差。线性求解用雅可比向量积上的 GMRES，每个 Newton 步一个 40 维循环。线搜索和 Picard 回退都拒绝、状态没有更新时，本次 Newton 停止。整步仍不满足残差阈值时，先关掉时间外推再试一次，然后把这一毫秒拆成两个 0.5 ms。
 
@@ -110,7 +113,7 @@ D=\oint\frac{|\nabla\psi|}{R}\,\mathrm{d}l.
 FF'=\mu_0\frac{\langle j/R\rangle-p'}{\langle R^{-2}\rangle}.
 \]
 
-这条新的 \(FF'\) 不进入本步平衡。
+`legacy` 模式下这条新的 \(FF'\) 不进入本步平衡；`anderson` 模式下它是外迭代的一个分量。
 
 ## 输运
 
@@ -214,7 +217,9 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
 | `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni），以及高斯非感应源 |
-| `coupling/step.py` | 把几何、输运、扩散、Newton 和 25% 混合接成一个毫秒 |
+| `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
+| `cde/sawtooth.py` | 锯齿 q₀ 钳制：q0 低于阈值时重排 q<1 区，保持混合半径处的包络电流 |
+| `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
 | `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
 
 ### `cedes/io/`、`machine/`
