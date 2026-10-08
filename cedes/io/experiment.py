@@ -39,6 +39,9 @@ class Experiment:
     efit_kappa: np.ndarray
     turns: np.ndarray
     disconnected: tuple[int, ...]
+    # Gyrotron anode and cathode voltage channels ECRH0–3 [kV], shape (n_t, 4).
+    ecrh_ua: np.ndarray | None = None
+    ecrh_uk: np.ndarray | None = None
 
     def coils_at(self, t_ms: float) -> np.ndarray:
         I = np.array([np.interp(t_ms, self.t_ms, self.I_coil[:, k]) for k in range(11)])
@@ -73,7 +76,41 @@ def load_experiment(csv_path: Path, turns: np.ndarray, t_offset_ms: float = 500.
         efit_Rmax=col("EFIT_RMAX"), efit_Rmin=col("EFIT_RMIN"), efit_kappa=col("EFIT_KAPPA"),
         turns=np.asarray(turns, dtype=np.float64),
         disconnected=tuple(disconnected),
+        ecrh_ua=np.column_stack([col(f"ECRH{k}_UA") for k in range(4)]),
+        ecrh_uk=np.column_stack([col(f"ECRH{k}_UK") for k in range(4)]),
     )
+
+
+class IpAccessError(RuntimeError):
+    pass
+
+
+class NoIpExperiment:
+    """Read-only view of an ``Experiment`` that refuses the measured plasma current.
+
+    Predictive runs go through this view, so any code path that would read Ip
+    from the shot file fails loudly instead of silently steering the model.
+    """
+
+    def __init__(self, exp):
+        object.__setattr__(self, "_exp", exp)
+
+    def __getattr__(self, name):
+        if name == "Ip":
+            raise IpAccessError("predictive mode must not read the measured plasma current")
+        return getattr(object.__getattribute__(self, "_exp"), name)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("NoIpExperiment is read-only")
+
+    def scalar(self, name: str, t_ms: float) -> float:
+        if name == "Ip":
+            raise IpAccessError("predictive mode must not read the measured plasma current")
+        return object.__getattribute__(self, "_exp").scalar(name, t_ms)
+
+
+def without_ip(exp):
+    return exp if isinstance(exp, NoIpExperiment) else NoIpExperiment(exp)
 
 
 def load_turns(path: Path) -> np.ndarray:

@@ -154,6 +154,23 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 
 捕获份额用低环径比圆截面公式，系数和 \(Z_{\mathrm{eff}}=2.5\) 在 `configs/resistivity_sauter.yaml`。\(\sigma_{\mathrm{scale}}\) 在炮配置的 `transport.sigma_scale`，按时间线性插值，只在 `ip_fit: off` 时使用。它只乘电导，不改散射锚点和压强。
 
+### 解释模式与预测模式
+
+顶层 `mode` 选择两种用法：
+
+- `interpretive`（默认）：`ip_fit` 用实验 \(I_p\) 慢拟合一个标量（见下一节），用于离线标定和诊断。
+- `predictive`：完全不读实验 \(I_p\)。实验数据经 `NoIpExperiment` 包装后才进入时间步，任何读取 `Ip` 的代码都会抛出 `IpAccessError`（`tests/test_predictive.py` 检查这一点，并验证把实验 Ip 换成 NaN 后结果逐位不变）。标量由闭合模型 `closure.params` 给出，\(I_p\) 由电路和电流扩散自由演化。新炮预测和 RL 训练用这个模式。
+
+闭合模型（`cedes/closure.py`）是 \(k_\sigma=c_0+c_{\mathrm{ecrh}}P_{EC}(t)+c_{\mathrm{cd}}P_{CD}(t)+c_{n}(n_{e,ts}/10^{19}-n_{\mathrm{ref}})+c_T(T_{e,ts}/\mathrm{keV}-T_{\mathrm{ref}})\)，并限在上下限内。ECRH 输入是 \(P_{EC}(t)=\sum_{ch}P_{ch}\,\mathrm{on}_{ch}(t)\)：只有 ECRH0（额定 160 kW，发射角 10°）和 ECRH3（240 kW，30°）进入等离子体，开关由炮文件的 \(|U_K|>10\) kV 且 \(|U_A|>5\) kV 判定，再经因果一阶滞后。可选的 `eccd` 特征把各通道按 \(\sin\theta\) 加权，作为电流驱动效率随发射角变化的最简标度。ECRH 系数默认不加符号约束：散射点在磁轴附近，中心加热会抬高锚定的 \(T_e\)，等效电导修正可以是任一符号（`--nonneg-ecrh` 可打开约束）。可选的 `ec_heating` 把 \(P_{EC}\) 以高斯沉积计入欧姆形状的功率平衡。标定：
+
+```bash
+python -m cedes.run configs/14795.yaml --t-end 1200 --set ip_fit.scalar=sigma_corr --out runs/interp
+python -m cedes.calibrate runs/interp --window 800 1200 --features ecrh ne --out configs/closure_14795.yaml
+python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out runs/pred
+```
+
+`cedes.calibrate` 用岭回归（截距不惩罚，特征标准化），ECRH 系数约束为非负。可以给多个解释模式运行（多炮）合并标定；这时滞后时间和正则权重由留一炮交叉验证选出，单个运行时按四个连续时间块交叉验证。跨炮预测时，应当用留一炮交叉验证来决定保留哪些特征：14793、14795 上 ne 项会使留一炮误差变差（两炮的系数符号相反），ECRH 项与常数基本持平。特征按预测步完全相同的方式重建。`run` 会写出 `config_effective.json`，`compare` 和 `calibrate` 都读它。
+
 ### Ip 拟合
 
 `ip_fit` 打开时，一个随时间变化的标量慢拟合实验 \(I_p\)，替代手调的 \(\sigma_{\mathrm{scale}}\) 表（\(Z_{\mathrm{eff}}\) 仍固定为 2.5）。可选标量（`ip_fit.scalar`）：
@@ -186,6 +203,8 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `cedes/__init__.py` | 设定 JAX 使用 CPU 和 float64，并限制线程数 |
 | `cedes/run.py` | 从存点建立初值，按毫秒推进，写出摘要和检查点 |
 | `cedes/compare.py` | 把演化表与实验、EFIT 对照，计算指标并画诊断图 |
+| `cedes/closure.py` | 预测模式的闭合模型：ECRH 代理量、ne/Te 线性项、岭回归，参数存 YAML |
+| `cedes/calibrate.py` | 由解释模式的拟合标量标定闭合模型，写参数文件 |
 | `cedes/config.py` | 读取 YAML，对时间表做线性插值，并检查 α、β 的下限 |
 | `cedes/constants.py` | μ₀、元电荷和圆周率 |
 | `cedes/circuits.py` | 把物理电阻、电压按匝数换成单匝量 |

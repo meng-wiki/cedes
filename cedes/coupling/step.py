@@ -29,6 +29,8 @@ from cedes.cde.sawtooth import (
     MODES as SAW_MODES, clamp as saw_clamp, flatten, kadomtsev as saw_kadomtsev,
     q_half as saw_q_half, shear_at_q1,
 )
+from cedes.closure import ec_power, load_closure
+from cedes.io.experiment import without_ip
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
@@ -80,6 +82,7 @@ class StepRecord:
     te_peak: float = 0.0
     tau_e_ms: float = 0.0
     p_oh_shape: float = 0.0
+    p_ec: float = 0.0
     fit: float = float("nan")
     fit_err: float = float("nan")
     sigma_scale: float = 1.0
@@ -131,6 +134,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     a fixed point in (ψ_pl, unknown conductor currents, FF') and commits it in
     full, so the implicit-Euler circuit equations hold at every step.
     """
+    if run_mode(cfg) == "predictive":
+        experiment = without_ip(experiment)
     ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms)
     mode = str(cfg.get("solver", "outer", default="legacy"))
     if mode == "legacy":
@@ -176,10 +181,24 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     knobs = _knobs(cfg, t_next)
     coeff = coeff_from_cfg(cfg)
     knobs["zeff"] = zeff_of(coeff)
-    spec = fit_spec(cfg, t_next)
+    predictive = run_mode(cfg) == "predictive"
+    spec = None if predictive else fit_spec(cfg, t_next)
     fit_st = None
     i_ni = 0.0
-    if spec is not None:
+    if predictive:
+        cl = load_closure(cfg.path(cfg.get("closure", "params", default="configs/closure_14795.yaml")))
+        x = cl.predict(experiment, t_next, ts_pt)
+        fit_st = FitState(x=x, e_f=float("nan"))
+        knobs["sigma_scale"] = float(cfg.get("closure", "sigma_base", default=1.0))
+        if cl.scalar == "chi_shape":
+            if knobs["te_shape"] != "ohmic":
+                raise ValueError("closure scalar chi_shape needs transport.te_shape: ohmic")
+            knobs["chi_c"] = x
+        elif cl.scalar == "sigma_corr":
+            knobs["sigma_scale"] *= x
+        else:
+            raise ValueError(f"closure scalar must be sigma_corr or chi_shape, got {cl.scalar!r}")
+    elif spec is not None:
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
@@ -199,6 +218,13 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     if ohmic and f_start is None:
         f_start = _analytic_shape(alpha_te, beta_te)
     saw = _sawtooth_cfg(cfg)
+    ec_heat = _ec_heating_cfg(cfg)
+    p_ec_w = 0.0
+    if ec_heat["enabled"] and knobs["te_shape"] == "ohmic":
+        p_ec_w = 1.0e6 * ec_heat["absorption"] * float(np.interp(
+            t_next, experiment.t_ms,
+            ec_power(experiment, ec_heat["channels"], ec_heat["power_mw"],
+                     ec_heat["threshold_kv"], ec_heat["ua_threshold_kv"])))
     ne_shape = state.ne_shape
     if ne_shape is not None:
         # Density relaxes back to the configured shape after a crash.
@@ -214,7 +240,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         R_e=_reduced_resistance(R_phys, turns),
         known=np.arange(0, 11, dtype=np.int32), unknown=np.arange(11, I_e.size, dtype=np.int32),
         ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
-        ohmic=ohmic, f_start=f_start, saw=saw,
+        ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
@@ -252,8 +278,12 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
     ni_enc = None
     if ctx.i_ni != 0.0:
         ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    p_aux = None
+    if ctx.p_ec_w > 0.0:
+        ec = ctx.ec_heat
+        p_aux = enclosed_ni(geo.rho, ctx.p_ec_w, ec["rho_dep"], ec["width"])
     ohm = ohmic_shape(geo, kin["ne"], sigma, knobs["chi_c"], knobs["f_rad"], ni_enc,
-                      ctx.rho_mix, ctx.saw["chi_mix"])
+                      ctx.rho_mix, ctx.saw["chi_mix"], p_aux)
     if ctx.ohmic:
         # σ above used the shape of the previous step; re-anchor on the new one.
         f_new = relax(ctx.f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
@@ -519,7 +549,7 @@ def _finish(ctx, state, ev, outer, mix):
     dV = np.diff(geo.V, prepend=0.0)
     p_avg = float(np.sum(p_prof * dV) / max(float(np.sum(dV)), 1e-12))
     w_th = 1.5 * float(np.sum(p_prof * dV))
-    tau_e_ms = 1.0e3 * w_th / max(ohm.p_ohm, 1.0)
+    tau_e_ms = 1.0e3 * w_th / max(ohm.p_ohm + ctx.p_ec_w, 1.0)
     chi0 = chi_amplitude(ohm.theta, geo.rho, float(kin["rho_ts"]), float(kin["Te_ts"]), knobs["te_edge"])
     te_peak = peaking(geo.rho, geo.V, kin["Te"])
     bp = beta_poloidal(p_avg, geo.L, out.Ip)
@@ -546,7 +576,7 @@ def _finish(ctx, state, ev, outer, mix):
         yaml_text=state.yaml_text, table_hash=state.table_hash,
         te_shape=te_shape_c, ne_shape=ne_shape_c,
         fit_x=float("nan") if fit_st is None else fit_st.x,
-        fit_err=0.0 if fit_st is None else fit_st.e_f,
+        fit_err=0.0 if (fit_st is None or not np.isfinite(fit_st.e_f)) else fit_st.e_f,
         rho_mix=float(rho_mix),
         # A reconnection makes u and FF' jump, so the next step must not extrapolate across it.
         x_prev=_pack_phys(state) if (mix == 1.0 and not (saw_hit and ctx.saw["mode"] == "kadomtsev")) else None,
@@ -566,7 +596,7 @@ def _finish(ctx, state, ev, outer, mix):
         n_newton=int(out.n_newton), n_gmres=int(out.n_gmres), n_geo=1,
         converged=bool(out.converged),
         chi_c=float(knobs["chi_c"]), chi0=float(chi0), te_peak=float(te_peak),
-        tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm),
+        tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm), p_ec=float(ctx.p_ec_w),
         fit=float("nan") if fit_st is None else fit_st.x,
         fit_err=float("nan") if fit_st is None else fit_st.e_f,
         sigma_scale=float(knobs["sigma_scale"]), i_ni=float(ctx.i_ni),
@@ -586,6 +616,34 @@ def _pack_phys(state) -> np.ndarray:
     s_fix = np.linspace(0.0, 1.0, N_S)
     return np.concatenate([np.ravel(state.psi_pl), np.asarray(state.I_e)[11:],
                            _on_geo(state.s_ff, state.ffprime, s_fix)])
+
+
+def _ec_heating_cfg(cfg) -> dict:
+    """EC heating in the Te-shape power balance: Gaussian in ρ at ``rho_dep``.
+
+    Only on/off and rated power are known, so the absorbed power is
+    ``absorption`` × rated power and the deposition is one calibrated radius.
+    """
+    from cedes.closure import EC_CHANNELS, EC_POWER_MW
+    b = cfg.get("ec_heating", default=None) or {}
+    return {
+        "enabled": bool(b.get("enabled", False)),
+        "rho_dep": float(b.get("rho_dep", 0.1)),
+        "width": float(b.get("width", 0.1)),
+        "absorption": float(b.get("absorption", 1.0)),
+        "channels": tuple(int(c) for c in b.get("channels", EC_CHANNELS)),
+        "power_mw": tuple(float(p) for p in b.get("power_mw", EC_POWER_MW)),
+        "threshold_kv": float(b.get("threshold_kv", 10.0)),
+        "ua_threshold_kv": float(b.get("ua_threshold_kv", 5.0)),
+    }
+
+
+def run_mode(cfg) -> str:
+    """``interpretive`` fits a scalar to the measured Ip; ``predictive`` never reads it."""
+    mode = str(cfg.get("mode", default="interpretive"))
+    if mode not in ("interpretive", "predictive"):
+        raise ValueError(f"mode must be interpretive or predictive, got {mode!r}")
+    return mode
 
 
 def _sawtooth_cfg(cfg) -> dict:
