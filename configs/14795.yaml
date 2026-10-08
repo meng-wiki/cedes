@@ -1,4 +1,11 @@
 shot: 14795
+# interpretive：ip_fit 用实验 Ip 拟合标量（解释模式）。predictive：完全不读实验 Ip，
+# 标量由 closure.params 里的闭合模型给出，Ip 由电路和电流扩散自由演化（预测、RL 训练用）。
+mode: interpretive
+closure:
+  # python -m cedes.calibrate 生成。predictive 时 σ 基准取 sigma_base。
+  params: configs/closure_14795.yaml
+  sigma_base: 1.0
 time:
   t_start_ms: 800
   t_end_ms: 900

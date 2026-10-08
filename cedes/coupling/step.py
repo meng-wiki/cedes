@@ -29,6 +29,8 @@ from cedes.cde.sawtooth import (
     MODES as SAW_MODES, clamp as saw_clamp, flatten, kadomtsev as saw_kadomtsev,
     q_half as saw_q_half, shear_at_q1,
 )
+from cedes.closure import load_closure
+from cedes.io.experiment import without_ip
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
@@ -131,6 +133,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     a fixed point in (ψ_pl, unknown conductor currents, FF') and commits it in
     full, so the implicit-Euler circuit equations hold at every step.
     """
+    if run_mode(cfg) == "predictive":
+        experiment = without_ip(experiment)
     ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms)
     mode = str(cfg.get("solver", "outer", default="legacy"))
     if mode == "legacy":
@@ -176,10 +180,24 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     knobs = _knobs(cfg, t_next)
     coeff = coeff_from_cfg(cfg)
     knobs["zeff"] = zeff_of(coeff)
-    spec = fit_spec(cfg, t_next)
+    predictive = run_mode(cfg) == "predictive"
+    spec = None if predictive else fit_spec(cfg, t_next)
     fit_st = None
     i_ni = 0.0
-    if spec is not None:
+    if predictive:
+        cl = load_closure(cfg.path(cfg.get("closure", "params", default="configs/closure_14795.yaml")))
+        x = cl.predict(experiment, t_next, ts_pt)
+        fit_st = FitState(x=x, e_f=float("nan"))
+        knobs["sigma_scale"] = float(cfg.get("closure", "sigma_base", default=1.0))
+        if cl.scalar == "chi_shape":
+            if knobs["te_shape"] != "ohmic":
+                raise ValueError("closure scalar chi_shape needs transport.te_shape: ohmic")
+            knobs["chi_c"] = x
+        elif cl.scalar == "sigma_corr":
+            knobs["sigma_scale"] *= x
+        else:
+            raise ValueError(f"closure scalar must be sigma_corr or chi_shape, got {cl.scalar!r}")
+    elif spec is not None:
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
@@ -546,7 +564,7 @@ def _finish(ctx, state, ev, outer, mix):
         yaml_text=state.yaml_text, table_hash=state.table_hash,
         te_shape=te_shape_c, ne_shape=ne_shape_c,
         fit_x=float("nan") if fit_st is None else fit_st.x,
-        fit_err=0.0 if fit_st is None else fit_st.e_f,
+        fit_err=0.0 if (fit_st is None or not np.isfinite(fit_st.e_f)) else fit_st.e_f,
         rho_mix=float(rho_mix),
         # A reconnection makes u and FF' jump, so the next step must not extrapolate across it.
         x_prev=_pack_phys(state) if (mix == 1.0 and not (saw_hit and ctx.saw["mode"] == "kadomtsev")) else None,
@@ -586,6 +604,14 @@ def _pack_phys(state) -> np.ndarray:
     s_fix = np.linspace(0.0, 1.0, N_S)
     return np.concatenate([np.ravel(state.psi_pl), np.asarray(state.I_e)[11:],
                            _on_geo(state.s_ff, state.ffprime, s_fix)])
+
+
+def run_mode(cfg) -> str:
+    """``interpretive`` fits a scalar to the measured Ip; ``predictive`` never reads it."""
+    mode = str(cfg.get("mode", default="interpretive"))
+    if mode not in ("interpretive", "predictive"):
+        raise ValueError(f"mode must be interpretive or predictive, got {mode!r}")
+    return mode
 
 
 def _sawtooth_cfg(cfg) -> dict:

@@ -26,15 +26,16 @@ def reference_table(path: Path) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
-def metrics(sim: pd.DataFrame, exp, ref: pd.DataFrame) -> dict:
-    t = sim["t_ms"].to_numpy()
+def metrics(sim: pd.DataFrame, exp, ref: pd.DataFrame | None, efit: dict | None = None) -> dict:
     s = sim
     t = s["t_ms"].to_numpy()
     ip = s["Ip"].to_numpy()
     ip_exp = np.array([exp.scalar("Ip", float(tt)) for tt in t])
     dip = np.abs(ip - ip_exp) / np.maximum(np.abs(ip_exp), 1.0)
-    rt = ref["t_dina_ms"].to_numpy() if "t_dina_ms" in ref.columns else ref.iloc[:, 1].to_numpy()
     def col(name, default=None):
+        if ref is None:
+            return default
+        rt = ref["t_dina_ms"].to_numpy() if "t_dina_ms" in ref.columns else ref.iloc[:, 1].to_numpy()
         if name in ref.columns:
             return _interp(rt, ref[name], t)
         return default
@@ -57,12 +58,26 @@ def metrics(sim: pd.DataFrame, exp, ref: pd.DataFrame) -> dict:
         "q0_max": float(np.max(s["q0"])),
         "ts_te_max": float(np.max(np.abs(s["te_ts"] - s["te_target"]))),
         "ts_ne_max": float(np.max(np.abs(s["ne_ts"] - s["ne_target"]))),
+        "z_exp_max_m": float(np.max(np.abs(s["Z_A"].to_numpy()
+                                           - np.array([exp.scalar("Z", float(tt)) for tt in t])))),
     }
+    # Reconstruction samples inside the simulated window only (no end-point holding).
+    for key, name in (("R_out", "dRout_efit_mean_m"), ("R_in", "dRin_efit_mean_m"), ("kappa", "dkappa_efit_mean")):
+        val = float("nan")
+        if efit is not None and efit["t_ms"].size:
+            m = (efit["t_ms"] >= t[0]) & (efit["t_ms"] <= t[-1])
+            if np.any(m):
+                sim_at = np.interp(efit["t_ms"][m], t, s[key].to_numpy())
+                val = float(np.mean(np.abs(sim_at - efit[key][m])))
+        out[name] = val
     return out
 
 
 def gates(m: dict) -> dict:
-    return {
+    """Gates whose reference is missing (NaN metric) are reported as None."""
+    def ok(v, cond):
+        return None if not np.isfinite(v) else bool(cond)
+    g = {
         "steps_30": m["n"] >= 30,
         "ip_mean": m["ip_rel_mean"] <= 0.03,
         "ip_max": m["ip_rel_max"] <= 0.05,
@@ -76,6 +91,10 @@ def gates(m: dict) -> dict:
         "q0": 0.7 <= m["q0_min"] and m["q0_max"] <= 1.3,
         "ts": m["ts_te_max"] <= 1e-10 and m["ts_ne_max"] <= 1e-10,
     }
+    for key, metric in (("dRout", "dRout_mean_m"), ("dRin", "dRin_mean_m"),
+                        ("dZ", "dZ_max_m"), ("dkappa", "dkappa_mean")):
+        g[key] = ok(m[metric], g[key])
+    return g
 
 
 def _use_cjk_font() -> None:
@@ -192,18 +211,29 @@ def main(argv=None) -> None:
     p.add_argument("run_dir")
     p.add_argument("--config", default="configs/14795.yaml")
     args = p.parse_args(argv)
-    cfg = Config.load(args.config)
     run = Path(args.run_dir)
+    eff = run / "config_effective.json"
+    if eff.is_file():
+        blob = json.loads(eff.read_text())
+        cfg = Config(raw=blob["raw"], root=Path(blob["root"]))
+    else:
+        cfg = Config.load(args.config)
     sim = load_run(run / "evolution_summary.csv")
     turns = load_turns(cfg.path(cfg.get("machine", "pf_turns")))
     exp = load_experiment(cfg.path(cfg.get("experiment", "csv")), turns,
                           t_offset_ms=float(cfg.get("experiment", "t_offset_ms", default=500.0)))
-    ref = reference_table(cfg.path(cfg.get("output", "reference")) / "evolution_summary.csv")
-    m = metrics(sim, exp, ref)
+    ref_path = cfg.get("output", "reference", default=None)
+    ref_file = None if ref_path is None else cfg.path(ref_path) / "evolution_summary.csv"
+    ref = reference_table(ref_file) if ref_file is not None and ref_file.is_file() else None
+    efit = efit_for(exp, cfg)
+    m = metrics(sim, exp, ref, efit)
     g = gates(m)
     fit = cfg.get("ip_fit", default=None)
-    fit_name = None if is_off(fit) else (fit.get("scalar", "chi_shape") if isinstance(fit, dict) else str(fit))
-    plot_run(sim, exp, run / "compare.png", efit_for(exp, cfg),
+    if cfg.get("mode", default="interpretive") == "predictive":
+        fit_name = "closure"
+    else:
+        fit_name = None if is_off(fit) else (fit.get("scalar", "chi_shape") if isinstance(fit, dict) else str(fit))
+    plot_run(sim, exp, run / "compare.png", efit,
              cfg.get("transport", "sigma_scale", default=1.0), fit_name)
     (run / "metrics.json").write_text(json.dumps({"metrics": m, "gates": g}, indent=2))
     print(json.dumps(g, indent=2))
