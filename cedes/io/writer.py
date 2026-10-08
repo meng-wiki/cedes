@@ -11,6 +11,7 @@ COLUMNS = [
     "vloop", "p_ohm", "v_vs", "i_vs", "i13", "i_ves", "Phi_b",
     "n_newton", "n_gmres", "n_geo", "converged",
     "chi_c", "chi0", "te_peak", "tau_e_ms", "p_oh_shape",
+    "fit", "fit_err", "sigma_scale", "i_ni",
 ]
 
 

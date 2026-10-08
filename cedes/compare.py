@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from cedes.config import Config
+from cedes.coupling.ip_fit import is_off
 from cedes.io.adapters.efit_axis import align_extents
 from cedes.io.experiment import load_experiment, load_turns
 
@@ -123,7 +124,8 @@ def _scale_curve(value, t0: float, t1: float, n: int = 400):
     return t, np.interp(t, arr[:, 0], arr[:, 1]), arr
 
 
-def plot_run(sim: pd.DataFrame, exp, path: Path, efit: dict | None = None, sigma_scale=1.0) -> None:
+def plot_run(sim: pd.DataFrame, exp, path: Path, efit: dict | None = None, sigma_scale=1.0,
+             fit_name: str | None = None) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -165,12 +167,16 @@ def plot_run(sim: pd.DataFrame, exp, path: Path, efit: dict | None = None, sigma
     ax_r.grid(True, alpha=0.3)
     ax_r.legend(fontsize=7)
     ax_s = axes[1, 2]
-    ts, ys, knots = _scale_curve(sigma_scale, t0, t1)
-    ax_s.plot(ts, ys, color="C0", label="sigma_scale")
-    if knots is not None:
-        inside = (knots[:, 0] >= t0) & (knots[:, 0] <= t1)
-        ax_s.plot(knots[inside, 0], knots[inside, 1], "o", color="C0", markersize=4)
-    ax_s.set_title("sigma_scale")
+    if fit_name and "fit" in sim.columns and np.any(np.isfinite(sim["fit"])):
+        ax_s.plot(t, sim["fit"], color="C0", label=fit_name)
+        ax_s.set_title(f"ip_fit: {fit_name}")
+    else:
+        ts, ys, knots = _scale_curve(sigma_scale, t0, t1)
+        ax_s.plot(ts, ys, color="C0", label="sigma_scale")
+        if knots is not None:
+            inside = (knots[:, 0] >= t0) & (knots[:, 0] <= t1)
+            ax_s.plot(knots[inside, 0], knots[inside, 1], "o", color="C0", markersize=4)
+        ax_s.set_title("sigma_scale")
     ax_s.grid(True, alpha=0.3)
     ax_s.legend(fontsize=7)
     axes[0, 0].set_xlim(t0, t1)
@@ -195,7 +201,10 @@ def main(argv=None) -> None:
     ref = reference_table(cfg.path(cfg.get("output", "reference")) / "evolution_summary.csv")
     m = metrics(sim, exp, ref)
     g = gates(m)
-    plot_run(sim, exp, run / "compare.png", efit_for(exp, cfg), cfg.get("transport", "sigma_scale", default=1.0))
+    fit = cfg.get("ip_fit", default=None)
+    fit_name = None if is_off(fit) else (fit.get("scalar", "chi_shape") if isinstance(fit, dict) else str(fit))
+    plot_run(sim, exp, run / "compare.png", efit_for(exp, cfg),
+             cfg.get("transport", "sigma_scale", default=1.0), fit_name)
     (run / "metrics.json").write_text(json.dumps({"metrics": m, "gates": g}, indent=2))
     print(json.dumps(g, indent=2))
 

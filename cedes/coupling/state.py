@@ -43,6 +43,8 @@ class State:
     yaml_text: str = ""
     table_hash: str = ""
     te_shape: np.ndarray | None = None
+    fit_x: float = float("nan")
+    fit_err: float = 0.0
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -61,6 +63,7 @@ class State:
             ip=self.ip,
             yaml_text=np.array(self.yaml_text), table_hash=np.array(self.table_hash),
             version=np.array(__version__),
+            fit_x=self.fit_x, fit_err=self.fit_err,
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
         )
         return path
@@ -84,4 +87,6 @@ class State:
             ip=float(z["ip"]) if "ip" in z.files else 0.0,
             yaml_text=str(z["yaml_text"]), table_hash=str(z["table_hash"]),
             te_shape=z["te_shape"] if "te_shape" in z.files else None,
+            fit_x=float(z["fit_x"]) if "fit_x" in z.files else float("nan"),
+            fit_err=float(z["fit_err"]) if "fit_err" in z.files else 0.0,
         )

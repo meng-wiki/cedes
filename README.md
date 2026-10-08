@@ -148,7 +148,17 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 \sigma_\parallel=\sigma_{\mathrm{scale}}\,\sigma_{\mathrm{Sp}}\,f_{\mathrm{corr}}.
 \]
 
-捕获份额用低环径比圆截面公式，系数和 \(Z_{\mathrm{eff}}=2.5\) 在 `configs/resistivity_sauter.yaml`。\(\sigma_{\mathrm{scale}}\) 在炮配置的 `transport.sigma_scale`，按时间线性插值。它只乘电导，不改散射锚点和压强。
+捕获份额用低环径比圆截面公式，系数和 \(Z_{\mathrm{eff}}=2.5\) 在 `configs/resistivity_sauter.yaml`。\(\sigma_{\mathrm{scale}}\) 在炮配置的 `transport.sigma_scale`，按时间线性插值，只在 `ip_fit: off` 时使用。它只乘电导，不改散射锚点和压强。
+
+### Ip 拟合
+
+`ip_fit` 打开时，一个随时间变化的标量慢拟合实验 \(I_p\)，替代手调的 \(\sigma_{\mathrm{scale}}\) 表（\(Z_{\mathrm{eff}}\) 仍固定为 2.5）。可选标量（`ip_fit.scalar`）：
+
+- `chi_shape`（默认）：拟合 \(\chi_e\propto1+c\rho^2\) 中的 \(c(t)\)，需要 `te_shape: ohmic`。单点测量约束不了峰化度，由 \(I_p\) 来约束。
+- `sigma_corr`：电导修正因子 \(k_\sigma(t)\)，相当于自动调节的 \(\sigma_{\mathrm{scale}}\)。
+- `i_ni`：非感应电流 \(I_{\mathrm{NI}}(t)/|I_p^{\mathrm{exp}}|\)，沉积按 \(\rho\) 的高斯分布（`ni_rho0`、`ni_width`），写进电流扩散源项；欧姆加热只计感应部分。
+
+\(I_p\) 通过电阻性电路响应这些标量，近似一个积分环节。控制器用速度型 PI：先对相对误差做 5 ms 低通，增益为 \(1/(S\tau_{\mathrm{fit}})\)，积分时间 \(4\tau_{\mathrm{fit}}\)，并带上下限和限速。它不把 \(I_p\) 硬钉在实验值上。拟合值写进 `fit` 列，作为“缺失物理”的诊断量。
 
 诊断图是 2×3：\(I_p\)、\(R_{\mathrm{in}}/R_{\mathrm{out}}\)、\(Z_A\)、拉长比、\(T_{e0}\)、\(\sigma_{\mathrm{scale}}\)。\(I_p\) 和 \(Z_A\) 对照实验，\(R\) 和拉长比对照 EFIT，\(T_{e0}\) 旁边的点是散射测量。
 
@@ -203,6 +213,7 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
+| `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni），以及高斯非感应源 |
 | `coupling/step.py` | 把几何、输运、扩散、Newton 和 25% 混合接成一个毫秒 |
 | `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
 
