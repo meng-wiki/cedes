@@ -167,7 +167,11 @@ def to_pure(state, cfg) -> PState:
         te = _analytic_shape(require_alpha(cfg.at("transport", "alpha_te", t_ms=state.t_ms, default=2.0), "alpha_te"),
                              require_beta(cfg.at("transport", "beta_te", t_ms=state.t_ms, default=1.5), "beta_te"))
     n_phys = int(np.asarray(state.psi_pl).size) + 182 + N_S
-    f = jnp.asarray
+
+    def f(x):
+        # Strongly typed, so the state after a step has the same avals as the one before.
+        x = np.asarray(x)
+        return jnp.asarray(x, dtype=jnp.bool_ if x.dtype == bool else jnp.float64)
     return PState(
         t_ms=f(float(state.t_ms)), psi_pl=f(state.psi_pl), psi_pl_prev=f(state.psi_pl_prev), I_e=f(state.I_e),
         Iy=f(state.Iy), Iy_prev=f(state.Iy_prev), lam=f(float(state.lam)), u=f(state.u), Phi_b=f(float(state.Phi_b)),
@@ -235,12 +239,13 @@ def run(state, bundle, t_end_ms: float, out_dir: Path, window: int = 0):
     done = 0
     while done < n_total:
         n = min(window, n_total - done)
-        inp = inputs(cfg, bundle, float(ps.t_ms), n)
+        # Every window has the same length, so it compiles once; the tail is masked.
+        inp = inputs(cfg, bundle, float(ps.t_ms), window)
         t1 = time.perf_counter()
-        ps, recs = run_jit(params, ps, inp, n)
+        ps, recs = run_jit(params, ps, inp, window, jnp.int32(n))
         jax.block_until_ready(ps)
         wall = time.perf_counter() - t1
-        new_rows = records_to_rows(recs)
+        new_rows = records_to_rows(recs)[:n]
         rows.extend(new_rows)
         walls.append({"steps": n, "wall_s": wall})
         last = new_rows[-1]

@@ -437,7 +437,7 @@ class Model:
         kad_hit = hit & (saw["mode"] == "kadomtsev")
         I_new = ev["I_new"]
         new = PState(
-            t_ms=cx["t_next"], psi_pl=out["psi_pl"], psi_pl_prev=st.psi_pl,
+            t_ms=jnp.asarray(cx["t_next"], jnp.float64), psi_pl=out["psi_pl"], psi_pl_prev=st.psi_pl,
             I_e=I_new.at[11:].set(0.0 * st.I_e[11:] + 1.0 * I_new[11:]), Iy=out["Iy"], Iy_prev=st.Iy,
             lam=out["lam"], u=u_new, Phi_b=geo["Phi_b"], s_ff=geo["s"], ffprime=ff_old + 1.0 * (ff_new - ff_old),
             pid=ev["vs_pid"], te0=kin["te0"], ne0=kin["ne0"], R_A=out["R_A"], Z_A=out["Z_A"],
@@ -448,6 +448,7 @@ class Model:
             xprev_ok=~kad_hit, dt_prev=dt_ms,
             ff_fp=ops.pchip(geo["s"], ev["ff_new"], c["s_fix"]), fp_ok=~kad_hit,
         )
+        new = PState(*[jnp.asarray(a, dtype=b.dtype) for a, b in zip(new, st)])
         rec = {
             "t_ms": cx["t_next"], "Ip": out["Ip"], "Ip_1d": out["Ip_1d"], "lam": out["lam"],
             "R_A": out["R_A"], "Z_A": out["Z_A"], "R_in": shape["R_in"], "R_out": shape["R_out"],
@@ -510,9 +511,16 @@ class Model:
         out = jax.tree.map(lambda a, b: jnp.where(cr["failed"], b, a), cr["cur"], st)
         return out, rec
 
-    def run(self, params, st, inp, n_steps: int):
-        """``lax.scan`` of ``step`` over ``n_steps`` steps; failed steps freeze the state."""
-        def body(s, _):
-            s2, rec = self.step(params, s, inp)
-            return s2, rec
-        return lax.scan(body, st, None, length=n_steps)
+    def run(self, params, st, inp, n_steps: int, n_valid=None):
+        """``lax.scan`` of ``step`` over ``n_steps`` steps; failed steps freeze the state.
+
+        Steps at index ≥ ``n_valid`` are skipped (state unchanged), so windows of
+        one length can end anywhere without a recompile.
+        """
+        n_valid = n_steps if n_valid is None else n_valid
+        rec_shape = jax.eval_shape(lambda: self.step(params, st, inp)[1])
+        rec0 = jax.tree.map(lambda a: jnp.zeros(a.shape, a.dtype), rec_shape)
+
+        def body(s, i):
+            return lax.cond(i < n_valid, lambda: self.step(params, s, inp), lambda: (s, rec0))
+        return lax.scan(body, st, jnp.arange(n_steps))
