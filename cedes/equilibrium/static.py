@@ -42,6 +42,7 @@ class EqResult:
     n_gmres: int = 0
     I_e: np.ndarray | None = None
     x_points: np.ndarray | None = None
+    v_vs: float | None = None
 
 
 def solver_for(tables) -> PoissonSolver:
@@ -86,6 +87,7 @@ def _result_from(extras, nrm, n_newton, converged, psi_ext_fallback=None) -> EqR
         n_gmres=int(extras["n_gmres"]) if isinstance(extras, dict) and "n_gmres" in extras else int(getattr(extras, "n_gmres", 0) or 0),
         I_e=None if "I_e" not in extras else np.asarray(extras["I_e"], dtype=np.float64),
         x_points=np.asarray(extras["x_points"], dtype=np.float64),
+        v_vs=float(extras["v_vs"]) if "v_vs" in extras else None,
     )
 
 
@@ -123,9 +125,44 @@ def solve_static(
     return out
 
 
+_HOST: dict = {}
+
+
+def _host(a) -> np.ndarray:
+    """Host copy of a constant device table, made once per table."""
+    key = id(a)
+    hit = _HOST.get(key)
+    if hit is None or hit[0] is not a:
+        hit = (a, np.asarray(a, dtype=np.float64))
+        _HOST[key] = hit
+    return hit[1]
+
+
+def _host_rows(a, rows) -> np.ndarray:
+    key = ("rows", id(a), rows.tobytes())
+    hit = _HOST.get(key)
+    if hit is None or hit[0] is not a:
+        hit = (a, np.ascontiguousarray(_host(a)[rows]))
+        _HOST[key] = hit
+    return hit[1]
+
+
+def _circuit_factor(M, R, u, dt):
+    import scipy.linalg as sla
+    key = ("chol", id(M), R.tobytes(), u.tobytes(), float(dt))
+    hit = _HOST.get(key)
+    if hit is None:
+        A = M[np.ix_(u, u)] / dt + np.diag(R[u])
+        A = 0.5 * (A + A.T) + 1e-14 * np.eye(u.size)
+        hit = sla.cho_factor(A)
+        _HOST[key] = hit
+    return hit
+
+
 def _guess_unknown(M_ee, R_e, M_ey, I_e, I_k_next, V_e, Iy_star, Iy_n, idx_k, idx_u, dt):
     """Implicit-Euler predictor for the unknown conductor currents."""
-    M = np.asarray(M_ee, dtype=np.float64)
+    import scipy.linalg as sla
+    M = _host(M_ee)
     R = np.asarray(R_e, dtype=np.float64).ravel()
     I = np.asarray(I_e, dtype=np.float64).ravel()
     k = np.asarray(idx_k, dtype=np.int32).ravel()
@@ -138,26 +175,24 @@ def _guess_unknown(M_ee, R_e, M_ey, I_e, I_k_next, V_e, Iy_star, Iy_n, idx_k, id
     n_y = M_ey.shape[1]
     Iy_s = np.pad(np.asarray(Iy_star, dtype=np.float64).ravel(), (0, max(0, n_y)))[:n_y]
     Iy_p = np.pad(np.asarray(Iy_n, dtype=np.float64).ravel(), (0, max(0, n_y)))[:n_y]
-    A = M[np.ix_(u, u)] / dt + np.diag(R[u])
-    A = 0.5 * (A + A.T) + 1e-14 * np.eye(u.size)
     rhs = M[np.ix_(u, u)] @ I[u] / dt + np.asarray(V_e, dtype=np.float64).ravel()[u]
     if k.size:
         rhs = rhs - M[np.ix_(u, k)] @ ((I_next[k] - I[k]) / dt)
-    rhs = rhs - np.asarray(M_ey, dtype=np.float64)[u] @ ((Iy_s - Iy_p) / dt)
-    I_next[u] = np.linalg.solve(A, rhs)
+    rhs = rhs - _host_rows(M_ey, u) @ ((Iy_s - Iy_p) / dt)
+    I_next[u] = sla.cho_solve(_circuit_factor(M, R, u, dt), rhs)
     return I_next
 
 
 @partial(
     jax.jit,
-    static_argnames=("max_iter", "restart", "nRi", "nZi", "n_U", "n_k", "n_e", "n_circ", "n_y"),
+    static_argnames=("max_iter", "restart", "nRi", "nZi", "n_U", "n_k", "n_e", "n_circ", "n_y", "vs_idx"),
 )
 def _jit_coupled(
     tables, spec, solver, k, u, M_ee, M_ey,
     I_e_prev, I_k_next, Iy_n, V_e, R_e,
     psi_pl, lam, I_U0, psi_s, dt, a0, a1, sign_ip, tol,
-    R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
-    max_iter, restart, nRi, nZi, n_U, n_k, n_e, n_circ, n_y,
+    R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, vs_turns, vs_p,
+    max_iter, restart, nRi, nZi, n_U, n_k, n_e, n_circ, n_y, vs_idx,
 ):
     eval_fn, pack = make_coupled_eval(
         tables, spec, solver, k, u, M_ee, M_ey,
@@ -165,6 +200,7 @@ def _jit_coupled(
         psi_s, dt, a0, a1, sign_ip,
         n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
         R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
+        vs=None if vs_idx < 0 else (vs_idx, vs_turns, vs_p),
     )
     x0 = pack(psi_pl, lam, I_U0)
     _x, _F, extras, nrm, n_it, ng, done, _rh = newton_krylov(
@@ -178,7 +214,7 @@ def solve_coupled(
     psi_pl, psi_pl_prev, lam, I_e, I_known_next, V_e, R_e,
     Iy, Iy_prev, idx_known, idx_unknown, dt, a0, a1, sign_ip,
     n_circ: int, boundary, max_iter: int = 8, tol: float = 1e-8, restart: int = 40,
-    R_ref: float = 0.8, solver: PoissonSolver | None = None,
+    R_ref: float = 0.8, solver: PoissonSolver | None = None, vs=None,
 ) -> EqResult:
     """One implicit step of the free-boundary equilibrium plus the circuits.
 
@@ -186,6 +222,8 @@ def solve_coupled(
     solve: the plasma current implied by the boundary value u_b = -σ ψ_B is
     σ (a0 + a1 u_b). Conductor voltages and resistances are already reduced
     to the single-turn normalisation used by the inductance matrix.
+    ``vs = (conductor index, turns, law vector)`` solves the VS voltage with
+    the step (see ``make_coupled_eval``); ``V_e`` then only seeds the guess.
     """
     solver = solver or solver_for(tables)
     k = np.asarray(idx_known, dtype=np.int32).ravel()
@@ -224,8 +262,11 @@ def solve_coupled(
         float(boundary["psi_A"]), float(boundary["psi_B"]),
         jnp.asarray(boundary["mask"]), jnp.asarray(boundary["diverted"]),
         jnp.asarray(boundary["x_pts"]),
+        1.0 if vs is None else float(vs[1]),
+        jnp.zeros(0) if vs is None else jnp.asarray(vs[2]),
         int(max_iter), int(restart), nRi, nZi,
         int(u.size), int(k.size), int(I_e.size), int(n_circ), n_y,
+        -1 if vs is None else int(vs[0]),
     )
     extras, nrm, n_it, ng, done = jax.device_get((extras, nrm, n_it, ng, done))
     out = _result_from(extras, nrm, n_it, done)
