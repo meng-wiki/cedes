@@ -37,10 +37,10 @@ vs_pid:
   ki: 200000
   kd: 30000
   vmax: 150
-  deadband_m: 0.001
-  # soft：误差从死区边缘量起（e - clip(e, ±死区)），电压在死区边缘连续。hard 在 1 mm 处
-  # 跳 kp·1 mm + 微分项（约 25 V），这一步若停在边缘附近就没有不动点，隐式 Newton 和外迭代都会停滞。
-  deadband_mode: soft
+  # 不设死区。隐式 VS 在 Newton 内求值，1 mm 死区在边缘处电压跳 kp·1 mm + 微分项（约 25 V），
+  # 停在边缘附近的步没有不动点；连续死区（从边缘量误差）和 tanh 死区在边缘附近增益太低，
+  # 1130–1200 ms 的 VS 振荡段仍有 Newton 停滞和半步。旧值 0.001。
+  deadband_m: 0.0
   # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
   # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
   # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false

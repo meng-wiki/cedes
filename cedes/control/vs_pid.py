@@ -29,10 +29,7 @@ def vs_voltage(state: PidState, Z_A: float, t_ms: float, dt_ms: float, cfg: dict
     z_ref = float(cfg.get("z_ref_m", 0.0))
     dead = float(cfg.get("deadband_m", 0.001))
     e = z_ref - float(Z_A)
-    if _soft(cfg):
-        # Continuous dead zone: the error is measured from the band edge.
-        e = e - min(max(e, -dead), dead)
-    elif abs(e) < dead:
+    if abs(e) < dead:
         e = 0.0
     kp = float(cfg.get("kp", 500.0))
     ki = float(cfg.get("ki", 0.0))
@@ -69,15 +66,8 @@ def vs_voltage(state: PidState, Z_A: float, t_ms: float, dt_ms: float, cfg: dict
     return command + extra, PidState(integ, e, deriv, command, fresh)
 
 
-def _soft(cfg: dict) -> bool:
-    mode = str(cfg.get("deadband_mode", "hard"))
-    if mode not in ("hard", "soft"):
-        raise ValueError(f"vs_pid.deadband_mode must be hard or soft, got {mode!r}")
-    return mode == "soft"
-
-
 # Layout of the parameter vector of ``command``.
-_P = ("active", "soft", "z_ref", "dead", "kp", "ki", "kd", "sign", "vmax", "alpha", "dt_ms",
+_P = ("active", "z_ref", "dead", "kp", "ki", "kd", "sign", "vmax", "alpha", "dt_ms",
       "use_deriv", "slew_lo", "slew_hi", "integral", "error", "deriv", "extra")
 
 
@@ -92,7 +82,6 @@ def law(state: PidState, t_ms: float, dt_ms: float, cfg: dict):
     kick = cfg.get("kick_v", None)
     vals = {
         "active": float(t_ms >= start),
-        "soft": float(_soft(cfg)),
         "z_ref": float(cfg.get("z_ref_m", 0.0)),
         "dead": float(cfg.get("deadband_m", 0.001)),
         "kp": float(cfg.get("kp", 500.0)), "ki": float(cfg.get("ki", 0.0)), "kd": float(cfg.get("kd", 6.0)),
@@ -114,8 +103,7 @@ def command(Z_A, p):
     import jax.numpy as jnp
     q = dict(zip(_P, (p[i] for i in range(len(_P)))))
     e = q["z_ref"] - Z_A
-    e = jnp.where(q["soft"] > 0.5, e - jnp.clip(e, -q["dead"], q["dead"]),
-                  jnp.where(jnp.abs(e) < q["dead"], 0.0, e))
+    e = jnp.where(jnp.abs(e) < q["dead"], 0.0, e)
     dt = jnp.where(q["dt_ms"] > 0, q["dt_ms"], 1.0)
     raw = (e - q["error"]) / dt
     deriv = jnp.where(q["use_deriv"] > 0.5, q["deriv"] + q["alpha"] * (raw - q["deriv"]), 0.0)

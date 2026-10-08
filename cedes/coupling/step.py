@@ -420,7 +420,15 @@ def _outer_loop(ctx, state, extrapolate):
         else:
             ev["vs"] = (ctx.v_phys, ctx.pid)
         gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"])
+        ev["x"] = x
         return ev, gx
+
+    def strict(ev):
+        """The same pass with the Newton solved to ``tol`` (mask, geometry and profiles reused)."""
+        guess = {"psi_pl": ev["out"].psi_pl, "Iy": ev["out"].Iy, "lam": ev["out"].lam}
+        ev_s, _ = run_eval(ev["x"], guess, None, ev["pre"])
+        count[0] += int(ev_s["out"].n_newton)
+        return ev_s
 
     def attempt(accel, beta):
         x = x_start.copy()
@@ -444,9 +452,7 @@ def _outer_loop(ctx, state, extrapolate):
             if res < tol and (k == 0 or (d_ip < ip_tol and d_ax < axis_tol)):
                 n = k + 1
                 if not ev["strict"]:
-                    guess = {"psi_pl": ev["out"].psi_pl, "Iy": ev["out"].Iy, "lam": ev["out"].lam}
-                    ev, _ = run_eval(x, guess, None, ev["pre"])
-                    count[0] += int(ev["out"].n_newton)
+                    ev = strict(ev)
                     n += 1
                 return ev, n, True, res
             x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
@@ -482,6 +488,15 @@ def _outer_loop(ctx, state, extrapolate):
             break
     if best is not None and best[3] <= accept:
         ev, n, picard, res, nt = best
+        if not ev["strict"]:
+            # An intermediate pass stops after outer_newton_iter Newton steps;
+            # commit only a pass whose circuit and Ip rows are solved to tol.
+            try:
+                ev = strict(ev)
+                n += 1
+                nt += int(ev["out"].n_newton)
+            except _NotAccepted:
+                pass
         return ev, {"n_outer": n, "outer_conv": False, "outer_res": res, "picard": picard,
                     "n_newton_tot": nt}
     raise StepError("outer iteration did not converge"
