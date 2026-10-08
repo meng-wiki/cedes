@@ -12,7 +12,7 @@ time:
   t_end_ms: 1200
   dt_ms: 1.0
   snapshot_every_ms: 10
-# 800 ms 平衡存点尚缺：拿到 DINA 输出的 equil.txt 后放到这里即可运行（格式同 14795_v01_800ms）。
+# 801 ms 平衡存点：Meng 的 DINA 运行输出（只用输出数据）。线圈电流与本炮实验 CSV 的最大相对差为 0.53%。
 resume_from: data/exl50u/checkpoints/14794_v01_800ms/equil.txt
 machine:
   config: data/exl50u/machine/tokamak_config.dat
@@ -161,4 +161,5 @@ ip_fit:
   sigma_base: 1.0
 output:
   dir: runs/14794_800_1200
-  # 没有 DINA 参考演化表；compare 改用 EFIT 的 R、κ 对照，参考门槛记为 null。
+  # DINA 参考演化表在 data/exl50u/reference/14794_v01_800_805/，只到 805 ms，所以这里不设 reference：
+  # compare 改用 EFIT 的 R、κ 对照，依赖参考的门槛记为 null。
