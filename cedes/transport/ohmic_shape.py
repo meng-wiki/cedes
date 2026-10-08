@@ -82,10 +82,12 @@ def mixing_factor(rho, rho_mix: float, factor: float, width: float = 0.03) -> np
 
 
 def ohmic_shape(geo, ne, sigma, chi_c: float, f_rad: float, i_ni_enc=None,
-                rho_mix: float = 0.0, chi_mix: float = 1.0) -> OhmicShape:
+                rho_mix: float = 0.0, chi_mix: float = 1.0, p_aux_enc=None) -> OhmicShape:
     """``i_ni_enc`` is enclosed non-inductive current; only the inductive part heats.
 
     ``chi_mix`` multiplies χ inside the sawtooth mixing radius ``rho_mix``.
+    ``p_aux_enc`` is enclosed auxiliary (EC) heating power [W]; it shapes Θ but
+    is not counted in ``p_ohm``.
     """
     I_ind = np.abs(np.asarray(geo.I_enc, dtype=np.float64))
     if i_ni_enc is not None:
@@ -93,7 +95,8 @@ def ohmic_shape(geo, ne, sigma, chi_c: float, f_rad: float, i_ni_enc=None,
     p_enc = enclosed_ohmic_power(geo.V, I_ind, sigma, geo.inv_r2)
     g = chi_shape(geo.rho, chi_c) * mixing_factor(geo.rho, rho_mix, chi_mix)
     metric = conduction_metric(geo.rho, geo.q, geo.G, geo.Phi_b)
-    theta, dtheta = theta_from_power(geo.rho, (1.0 - float(f_rad)) * p_enc, ne, g, metric)
+    p_heat = p_enc if p_aux_enc is None else p_enc + np.asarray(p_aux_enc, dtype=np.float64)
+    theta, dtheta = theta_from_power(geo.rho, (1.0 - float(f_rad)) * p_heat, ne, g, metric)
     return OhmicShape(theta=theta, dtheta=dtheta, p_enc=p_enc, p_ohm=float(p_enc[-1]), g=g)
 
 

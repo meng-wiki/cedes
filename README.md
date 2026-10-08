@@ -48,7 +48,8 @@ JAX 编译结果默认缓存在 `~/.cache/cedes/jax_cache`，第二次启动时�
 6. 用收敛的边界磁通完成扩散步，得到新的 \(FF'\)。
 7. `solver.outer: anderson`（14795 的默认）：把第 2–6 步看成映射 \(x\mapsto G(x)\)，\(x=(\psi_{\mathrm{pl}},\ \text{未知导体电流},\ FF')\)，用 Anderson 加速（Walker 和 Ni 2011，\(m=4\)，阻尼 0.5）迭代到不动点，\(FF'\) 在迭代内更新。初值由前两步线性外推，其中 \(FF'\) 取上一步不动点（锯齿钳制之前）的值：钳制只作用在提交的 \(u\) 上，外迭代反正会回到未钳制的不动点，从钳制后的值出发要多走一两轮。被接受的一轮若只差 Newton 精度，补解时沿用这一轮的 mask、几何、剖面和扩散响应，只重跑 Newton。收敛判据是各块相对残差小于 `outer_tol`，并且相邻两次求值的 \(I_p\) 变化和磁轴位移在门限内。中间轮次的 Newton 最多 `outer_newton_iter` 次，被接受的一轮解到 `tol`。收敛后完整提交。未收敛但残差不超过 `outer_accept` 时照常提交，并在 `outer_conv` 列记为停滞；超过时先改用阻尼 Picard，仍不行就把这一毫秒拆成两半。每步输出 `n_outer`、`outer_conv`、`outer_res`、`picard` 和 `n_newton_tot`。
    `solver.outer: legacy` 保留旧行为：只走一遍，\(FF'\) 用上一个时间步的值，提交时等离子体磁通、电流元、未知导体电流和 \(FF'\) 都只混入新值的 `commit_mix`（25%）。这相当于给电路加了约 4 ms 的人为时间常数。
-8. 锯齿（`sawtooth.mode: clamp`）：扩散解的 \(q=\rho\Phi_b/(\pi|\partial u/\partial\rho|)\) 在最内半节点低于 `q_thr`（0.97）时，把 \(q<1\) 区内的梯度按 \(q/q_{\mathrm{after}}\) 缩放，再从混合半径向内重建 \(u\)。混合半径外的梯度不变，所以那里的包络电流和 \(I_p\) 不变，区内 \(q=1\)。`te_shape: ohmic` 时，混合半径内的 \(\chi_e\) 乘以 `chi_mix`，把 \(T_e\) 拉平。`off` 关闭；`kadomtsev`（螺旋通量守恒重联）尚未实现。
+8. 锯齿（`sawtooth.mode: clamp`）：扩散解的 \(q=\rho\Phi_b/(\pi|\partial u/\partial\rho|)\) 在最内半节点低于 `q_thr`（0.97）时，把 \(q<1\) 区内的梯度按 \(q/q_{\mathrm{after}}\) 缩放，再从混合半径向内重建 \(u\)。混合半径外的梯度不变，所以那里的包络电流和 \(I_p\) 不变，区内 \(q=1\)。`te_shape: ohmic` 时，混合半径内的 \(\chi_e\) 乘以 `chi_mix`，把 \(T_e\) 拉平。`off` 关闭。
+   `kadomtsev`（14795 的默认）：同样在 \(q_0<q_{\mathrm{thr}}\) 时触发；可选地还要求 \(q=1\) 面上的剪切 \(s_1=\rho\,\mathrm{d}q/\mathrm{d}\rho\ge s_{\mathrm{crit}}\)（Porcelli 型判据的最简形式），否则 \(q=1\) 半径很小，电流几乎每毫秒就重新峰化一次。崩塌时对 \(m=n=1\) 的螺旋通量 \(\chi=\psi-\Phi/2\pi\)（在 \(q=1\) 面取极大）做完全重联（Kadomtsev 1975）：\(q=1\) 面两侧 \(\chi\) 相等的两个磁面 \(\rho_a<\rho_1<\rho_b\) 合成一个磁面，保留它们的 \(\chi\)，并包住两者之间的环向通量，\(\rho_{\mathrm{new}}^2=\rho_b^2-\rho_a^2\)。混合半径是 \(\chi\) 回到轴上值的位置。混合半径外 \(u\) 不变，所以那里的包络电流、\(I_p\) 和边界值守恒；区内 \(\chi\) 单调，因而 \(q\ge1\)。\(T_e\)（`te_shape: ohmic`）和 \(n_e\) 的归一化形状在混合半径内拉平到体积平均（\(\int f\,\mathrm{d}V\) 守恒，边缘用 tanh 平滑），幅值仍由散射点锚定。之后 \(T_e\) 形状按 `te_shape_tau_ms` 回到欧姆形状，\(n_e\) 形状按 `ne_relax_ms` 回到 \((\alpha,\beta)\) 形状，形成锯齿的升温段。
 
 未知量是网格内点上的等离子体磁通（\(63\times127\)）、\(\lambda\)，以及未知导体电流。残差是三块：磁通与泊松解之差、二维等离子体电流与一维扩散电流之差、导体电流与电路右端之差。线性求解用雅可比向量积上的 GMRES，每个 Newton 步一个 40 维循环；每个 Newton 步只用 `jax.linearize` 线性化一次，GMRES 的每次乘积只算切映射，不再重算整份残差。线搜索和 Picard 回退都拒绝、状态没有更新时，本次 Newton 停止。整步仍不满足残差阈值时，先关掉时间外推再试一次，然后把这一毫秒拆成两个 0.5 ms。
 
@@ -155,6 +156,23 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 
 捕获份额用低环径比圆截面公式，系数和 \(Z_{\mathrm{eff}}=2.5\) 在 `configs/resistivity_sauter.yaml`。\(\sigma_{\mathrm{scale}}\) 在炮配置的 `transport.sigma_scale`，按时间线性插值，只在 `ip_fit: off` 时使用。它只乘电导，不改散射锚点和压强。
 
+### 解释模式与预测模式
+
+顶层 `mode` 选择两种用法：
+
+- `interpretive`（默认）：`ip_fit` 用实验 \(I_p\) 慢拟合一个标量（见下一节），用于离线标定和诊断。
+- `predictive`：完全不读实验 \(I_p\)。实验数据经 `NoIpExperiment` 包装后才进入时间步，任何读取 `Ip` 的代码都会抛出 `IpAccessError`（`tests/test_predictive.py` 检查这一点，并验证把实验 Ip 换成 NaN 后结果逐位不变）。标量由闭合模型 `closure.params` 给出，\(I_p\) 由电路和电流扩散自由演化。新炮预测和 RL 训练用这个模式。
+
+闭合模型（`cedes/closure.py`）是 \(k_\sigma=c_0+c_{\mathrm{ecrh}}P_{EC}(t)+c_{\mathrm{cd}}P_{CD}(t)+c_{n}(n_{e,ts}/10^{19}-n_{\mathrm{ref}})+c_T(T_{e,ts}/\mathrm{keV}-T_{\mathrm{ref}})\)，并限在上下限内。ECRH 输入是 \(P_{EC}(t)=\sum_{ch}P_{ch}\,\mathrm{on}_{ch}(t)\)：只有 ECRH0（额定 160 kW，发射角 10°）和 ECRH3（240 kW，30°）进入等离子体，开关由炮文件的 \(|U_K|>10\) kV 且 \(|U_A|>5\) kV 判定，再经因果一阶滞后。可选的 `eccd` 特征把各通道按 \(\sin\theta\) 加权，作为电流驱动效率随发射角变化的最简标度。ECRH 系数默认不加符号约束：散射点在磁轴附近，中心加热会抬高锚定的 \(T_e\)，等效电导修正可以是任一符号（`--nonneg-ecrh` 可打开约束）。可选的 `ec_heating` 把 \(P_{EC}\) 以高斯沉积计入欧姆形状的功率平衡。标定：
+
+```bash
+python -m cedes.run configs/14795.yaml --t-end 1200 --set ip_fit.scalar=sigma_corr --out runs/interp
+python -m cedes.calibrate runs/interp --window 800 1200 --features ecrh ne --out configs/closure_14795.yaml
+python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out runs/pred
+```
+
+`cedes.calibrate` 用岭回归（截距不惩罚，特征标准化），ECRH 系数约束为非负。可以给多个解释模式运行（多炮）合并标定；这时滞后时间和正则权重由留一炮交叉验证选出，单个运行时按四个连续时间块交叉验证。跨炮预测时，应当用留一炮交叉验证来决定保留哪些特征：14793、14795 上 ne 项会使留一炮误差变差（两炮的系数符号相反），ECRH 项与常数基本持平。特征按预测步完全相同的方式重建。`run` 会写出 `config_effective.json`，`compare` 和 `calibrate` 都读它。
+
 ### Ip 拟合
 
 `ip_fit` 打开时，一个随时间变化的标量慢拟合实验 \(I_p\)，替代手调的 \(\sigma_{\mathrm{scale}}\) 表（\(Z_{\mathrm{eff}}\) 仍固定为 2.5）。可选标量（`ip_fit.scalar`）：
@@ -187,6 +205,8 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `cedes/__init__.py` | 设定 JAX 使用 CPU 和 float64，并限制线程数 |
 | `cedes/run.py` | 从存点建立初值，按毫秒推进，写出摘要和检查点 |
 | `cedes/compare.py` | 把演化表与实验、EFIT 对照，计算指标并画诊断图 |
+| `cedes/closure.py` | 预测模式的闭合模型：ECRH 代理量、ne/Te 线性项、岭回归，参数存 YAML |
+| `cedes/calibrate.py` | 由解释模式的拟合标量标定闭合模型，写参数文件 |
 | `cedes/config.py` | 读取 YAML，对时间表做线性插值，并检查 α、β 的下限 |
 | `cedes/constants.py` | μ₀、元电荷和圆周率 |
 | `cedes/circuits.py` | 把物理电阻、电压按匝数换成单匝量 |
@@ -220,7 +240,7 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
 | `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni），以及高斯非感应源 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
-| `cde/sawtooth.py` | 锯齿 q₀ 钳制：q0 低于阈值时重排 q<1 区，保持混合半径处的包络电流 |
+| `cde/sawtooth.py` | 锯齿：q₀ 钳制，以及螺旋通量守恒的 Kadomtsev 完全重联和 Te、ne 形状的体积平均混合 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
 | `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
 

@@ -43,6 +43,7 @@ class State:
     yaml_text: str = ""
     table_hash: str = ""
     te_shape: np.ndarray | None = None
+    ne_shape: np.ndarray | None = None
     fit_x: float = float("nan")
     fit_err: float = 0.0
     rho_mix: float = 0.0
@@ -74,6 +75,7 @@ class State:
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
+            **({} if self.ne_shape is None else {"ne_shape": self.ne_shape}),
         )
         return path
 
@@ -96,6 +98,7 @@ class State:
             ip=float(z["ip"]) if "ip" in z.files else 0.0,
             yaml_text=str(z["yaml_text"]), table_hash=str(z["table_hash"]),
             te_shape=z["te_shape"] if "te_shape" in z.files else None,
+            ne_shape=z["ne_shape"] if "ne_shape" in z.files else None,
             fit_x=float(z["fit_x"]) if "fit_x" in z.files else float("nan"),
             fit_err=float(z["fit_err"]) if "fit_err" in z.files else 0.0,
             rho_mix=float(z["rho_mix"]) if "rho_mix" in z.files else 0.0,
