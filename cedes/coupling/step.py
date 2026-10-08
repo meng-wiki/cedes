@@ -245,9 +245,9 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         # FF' is lagged by one time step. Updating it inside the geometry loop
         # makes λ and the magnetic axis oscillate by centimetres.
         ff_for_gs = _on_geo(np.asarray(state.s_ff), np.asarray(state.ffprime), geo.s)
-        spec = make_profile(geo.s, kin["pprime"], ff_for_gs, _ip_scale(state), state.F_edge)
+        prof = make_profile(geo.s, kin["pprime"], ff_for_gs, _ip_scale(state), state.F_edge)
         out = solve_coupled(
-            tables, spec,
+            tables, prof,
             psi_pl=psi_guess, psi_pl_prev=psi_prev_g, lam=lam_guess,
             I_e=I_guess, I_known_next=I_known, V_e=V_e, R_e=R_e,
             Iy=iy_guess, Iy_prev=iy_prev_g,
