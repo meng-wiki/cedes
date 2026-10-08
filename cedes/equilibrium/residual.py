@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import jax.scipy.linalg as jla
 
 from cedes.constants import MU0
+from cedes.control.vs_pid import command
 from cedes.equilibrium.boundary import lcfs_and_mask
 from cedes.equilibrium.critical import axis_at_node, find_critical
 from cedes.equilibrium.profiles import ProfileSpec, evaluate
@@ -159,8 +160,14 @@ def make_coupled_eval(
     psi_s, dt, a0, a1, sign_ip,
     n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
+    vs=None,
 ):
-    """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b."""
+    """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b.
+
+    ``vs = (i_vs, turns, p)`` makes the voltage of conductor ``i_vs`` the VS
+    law ``control.vs_pid.command(Z_A, p)`` of this iterate's axis, so the
+    controller is implicit in the step instead of lagging the measurement.
+    """
     n_psi = nRi * nZi
     w = jnp.sqrt(float(n_psi))
     w_I = jnp.sqrt(float(n_psi) / float(max(n_U, 1)))
@@ -184,7 +191,7 @@ def make_coupled_eval(
             I_e = I_e.at[u].set(I_U)
         return I_e
 
-    def I_star(Iy):
+    def I_star(Iy, V_e):
         if n_U == 0:
             return I_U_n
         Iy = Iy.ravel()[:n_y]
@@ -222,11 +229,15 @@ def make_coupled_eval(
         Ip_1d = sign_ip * (a0 + a1 * u_b)
         Ip_ref = jnp.where(jnp.abs(spec.Ip_target) < 1.0, 1.0, spec.Ip_target)
         F_ip = w * (extras["Ip"] - Ip_1d) / jnp.abs(Ip_ref)
-        I_U_star = I_star(extras["Iy"])
+        extras = dict(extras)
+        V = V_e
+        if vs is not None:
+            extras["v_vs"] = command(extras["Z_A"], vs[2])
+            V = V_e.at[vs[0]].set(extras["v_vs"] / vs[1])
+        I_U_star = I_star(extras["Iy"], V)
         chunks = [F_psi.ravel(), jnp.array([F_ip])]
         if n_U:
             chunks.append(w_I * (I_U - I_U_star) / I_s)
-        extras = dict(extras)
         extras["psi_ext"] = psi_ext
         extras["I_e"] = I_e
         extras["I_U"] = I_U

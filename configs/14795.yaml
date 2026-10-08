@@ -38,6 +38,9 @@ vs_pid:
   kd: 30000
   vmax: 150
   deadband_m: 0.001
+  # soft：误差从死区边缘量起（e - clip(e, ±死区)），电压在死区边缘连续。hard 在 1 mm 处
+  # 跳 kp·1 mm + 微分项（约 25 V），这一步若停在边缘附近就没有不动点，隐式 Newton 和外迭代都会停滞。
+  deadband_mode: soft
   # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
   # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
   # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false
@@ -47,8 +50,9 @@ vs_pid:
   sign: 1
   z_ref_m: 0.0
   init: reset
-  # solver.outer: anderson 时在外迭代内用当前迭代的 Z_A 计算电压（隐式，无 1 ms 测量延迟）。
-  # 去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
+  # solver.outer: anderson 时电压在耦合 Newton 内由当前迭代的 Z_A 计算（隐式，无 1 ms 测量延迟），
+  # 电路和控制律在每一轮外迭代里一起解到收敛。去掉 25% 混合后垂直模的增长时间只有几 ms，
+  # 显式 PID 在约 1090 ms 后失稳。
   implicit: true
 solver:
   newton_max_iter: 24
