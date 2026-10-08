@@ -199,15 +199,22 @@ def run_loop(state, bundle, t_end_ms: float, out_dir: Path, checkpoint_at: list[
     rows = []
     t_wall = []
     every = float(cfg.get("time", "snapshot_every_ms", default=10.0))
+    from cedes.coupling import fast_forward
+    sched = fast_forward.Scheduler(cfg) if fast_forward.enabled(cfg) else None
     while state.t_ms < t_end_ms - 1e-9:
         step_dt = min(dt, t_end_ms - state.t_ms)
         t1 = time.perf_counter()
         try:
-            state, rec = advance(
-                state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
-                cfg, bundle["R_phys"], step_dt,
-            )
+            if sched is None:
+                state, rec = advance(
+                    state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
+                    cfg, bundle["R_phys"], step_dt,
+                )
+            else:
+                state, rec = _ff_step(sched, state, bundle, cfg, step_dt)
         except StepError as exc:
+            if sched is not None:
+                sched.drop()
             print(f"step at {state.t_ms:.1f} failed ({exc}); retrying as two half steps")
             try:
                 state, rec1 = advance(
@@ -226,7 +233,7 @@ def run_loop(state, bundle, t_end_ms: float, out_dir: Path, checkpoint_at: list[
         t_wall.append(wall)
         rows.append(rec)
         print(f"t={rec.t_ms:.1f} Ip={rec.Ip/1e3:.2f}kA R={rec.R_A:.4f} Z={rec.Z_A*1e3:.2f}mm "
-              f"lam={rec.lam:.4f} geo={rec.n_geo} {wall:.2f}s")
+              f"lam={rec.lam:.4f} geo={rec.n_geo} {wall:.2f}s" + (" lin" if rec.fast else ""))
         if checkpoint_at and any(abs(state.t_ms - c) < 0.2 for c in checkpoint_at):
             state.save(out_dir / f"checkpoint_{int(round(state.t_ms))}ms")
         if every > 0 and abs(state.t_ms / every - round(state.t_ms / every)) < 0.2 / every:
@@ -236,13 +243,16 @@ def run_loop(state, bundle, t_end_ms: float, out_dir: Path, checkpoint_at: list[
                 snap / f"psi_t{int(round(state.t_ms)):04d}.npz",
                 t_ms=state.t_ms, psi_pl=state.psi_pl, I_e=state.I_e, ip=state.ip,
             )
-    _write_summary(out_dir / "evolution_summary.csv", rows)
-    (out_dir / "timing.json").write_text(json.dumps({
+    _write_summary(out_dir / "evolution_summary.csv", rows, extra=() if sched is None else ("fast",))
+    timing = {
         "n_steps": len(rows),
         "wall_s": t_wall,
         "wall_mean_s": float(np.mean(t_wall)) if t_wall else 0.0,
         "wall_total_s": float(np.sum(t_wall)),
-    }, indent=2))
+    }
+    if sched is not None:
+        timing["fast_forward"] = sched.summary()
+    (out_dir / "timing.json").write_text(json.dumps(timing, indent=2))
     state.save(out_dir / f"checkpoint_{int(round(state.t_ms))}ms")
     return state, rows
 
@@ -304,9 +314,27 @@ def main(argv: list[str] | None = None) -> None:
     run_loop(state, bundle, t_end, out, args.checkpoint_at_ms)
 
 
-def _write_summary(path: Path, rows) -> None:
+def _ff_step(sched, state, bundle, cfg, step_dt):
+    """One step under ``solver.fast_forward``: linearised if allowed, otherwise (or on rejection) full."""
+    from cedes.coupling.step import FastReject, advance_fast
+    args = (bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"], cfg, bundle["R_phys"], step_dt)
+    if sched.wants_fast(state.t_ms, step_dt):
+        try:
+            new, rec = advance_fast(state, sched.ref, *args, lim=sched.lim)
+            sched.n_fast += 1
+            return new, rec
+        except FastReject as exc:
+            sched.rejected(str(exc))
+    ref = {}
+    new, rec = advance(state, *args, ref_out=ref)
+    sched.n_full += 1
+    sched.set_reference(ref["pre"], rec, state.Phi_b, step_dt)
+    return new, rec
+
+
+def _write_summary(path: Path, rows, extra=()) -> None:
     from cedes.io.writer import write_summary
-    write_summary(path, rows)
+    write_summary(path, rows, extra)
 
 
 if __name__ == "__main__":

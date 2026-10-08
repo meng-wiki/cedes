@@ -50,6 +50,10 @@ JAX 编译结果默认缓存在 `~/.cache/cedes/jax_cache`，第二次启动时�
    `solver.outer: legacy` 保留旧行为：只走一遍，\(FF'\) 用上一个时间步的值，提交时等离子体磁通、电流元、未知导体电流和 \(FF'\) 都只混入新值的 `commit_mix`（25%）。这相当于给电路加了约 4 ms 的人为时间常数。
 8. 锯齿（`sawtooth.mode: clamp`）：扩散解的 \(q=\rho\Phi_b/(\pi|\partial u/\partial\rho|)\) 在最内半节点低于 `q_thr`（0.97）时，把 \(q<1\) 区内的梯度按 \(q/q_{\mathrm{after}}\) 缩放，再从混合半径向内重建 \(u\)。混合半径外的梯度不变，所以那里的包络电流和 \(I_p\) 不变，区内 \(q=1\)。`te_shape: ohmic` 时，混合半径内的 \(\chi_e\) 乘以 `chi_mix`，把 \(T_e\) 拉平。`off` 关闭；`kadomtsev`（螺旋通量守恒重联）尚未实现。
 
+**平顶快进**（`solver.fast_forward: on`，参数在 `solver.fast_forward_opts`，默认值见 `coupling/fast_forward.py`）：以最近一次完整非线性步为参考，后续步不做外迭代。预测步把 mask、磁轴节点和磁面几何冻结在参考值，\(\Phi_b\) 按参考步的变化率外推，剖面、\(\sigma\)、电流扩散响应和 VS 控制律在这套几何上重算，然后从时间外推的状态出发，用 `jax.linearize` 的雅可比做一次 Newton 步。耦合残差对上一步状态（导体电流、等离子体电流元、\(u\)）和输入（线圈电流、VS 电压）是仿射的，所以这一步就是 \(\delta x_{k+1}=A\,\delta x_k+B\,\delta u_{k+1}\)，只是 \(A\)、\(B\) 不显式组装，而是通过 Krylov 求解作用。校正步（`corrector` 次）在预测的平衡上重算一次几何，\(\Phi_b\) 向新几何松弛一半，再解到严格残差。每 `every_ms` 做一次完整步；以下任一情况也改做完整步：残差不达标、磁轴位移、垂直位移、\(I_p\) 或 \(\lambda\) 变化超限、VS 电压过大、锯齿钳制状态改变、mask 与解不一致，以及 ECRH 通道开关前后 `event_window_ms`（开关时刻从实验 CSV 的 `ECRH*` 列自动识别，也可以在 `events_ms` 里手工给）。被拒的快进步一律用完整步重做。`off` 时与不带此功能的版本逐位一致。
+
+14795 上的实测结论是收益有限，所以默认关闭。按 1 ms 步长，平顶段的磁面几何不算慢变量：线圈电流驱动下 \(I_p\) 每毫秒变 0.2–0.7%，\(\Phi_b\) 每毫秒变约 0.5%。几何完全冻结时，单步 \(I_p\) 误差达到 1%。加上校正步，误差压到 0.05%，但快进步本身要做 2–3 次 Newton 求解，耗时接近完整步的 70%；再算上被拒步的重算，总体只有 0.9–1.2 倍。几何冻结还会改变垂直响应，阈值放宽时会在 1170 ms 前后诱发 VDE。真正的加速需要把整步映射（含几何和剖面闭合）写成纯 JAX，才能对它做 `jacfwd` 得到降阶线性模型。
+
 未知量是网格内点上的等离子体磁通（\(63\times127\)）、\(\lambda\)，以及未知导体电流。残差是三块：磁通与泊松解之差、二维等离子体电流与一维扩散电流之差、导体电流与电路右端之差。线性求解用雅可比向量积上的 GMRES，每个 Newton 步一个 40 维循环；每个 Newton 步只用 `jax.linearize` 线性化一次，GMRES 的每次乘积只算切映射，不再重算整份残差。线搜索和 Picard 回退都拒绝、状态没有更新时，本次 Newton 停止。整步仍不满足残差阈值时，先关掉时间外推再试一次，然后把这一毫秒拆成两个 0.5 ms。
 
 ## 平衡
@@ -219,6 +223,7 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
 | `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni），以及高斯非感应源 |
+| `coupling/fast_forward.py` | 平顶快进的调度：参考步、事件窗口、拒绝统计 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
 | `cde/sawtooth.py` | 锯齿 q₀ 钳制：q0 低于阈值时重排 q<1 区，保持混合半径处的包络电流 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
@@ -268,3 +273,4 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 | `tests/test_surfaces.py` | 圆截面磁面积分的解析对照 |
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
+| `tests/test_fast_forward.py` | 平顶快进的配置检查、ECRH 开关识别和调度窗口 |
