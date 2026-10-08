@@ -432,6 +432,12 @@ def _outer_loop(ctx, state, extrapolate):
                     n += 1
                 return ev, n, True, res
             x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
+        if not ev_prev["strict"]:
+            # A stalled step may still be committed; its equilibrium must be solved to tolerance.
+            guess = {"psi_pl": ev_prev["out"].psi_pl, "Iy": ev_prev["out"].Iy, "lam": ev_prev["out"].lam}
+            ev, gx = run_eval(x, guess, None)
+            count[0] += int(ev["out"].n_newton)
+            return ev, max_it + 1, False, max(blocks(gx - x))
         return ev_prev, max_it, False, res
 
     # After full commits the trajectory is smooth, so a linear extrapolation in
@@ -542,7 +548,8 @@ def _finish(ctx, state, ev, outer, mix):
         fit_x=float("nan") if fit_st is None else fit_st.x,
         fit_err=0.0 if fit_st is None else fit_st.e_f,
         rho_mix=float(rho_mix),
-        x_prev=_pack_phys(state) if mix == 1.0 else None,
+        # A reconnection makes u and FF' jump, so the next step must not extrapolate across it.
+        x_prev=_pack_phys(state) if (mix == 1.0 and not (saw_hit and ctx.saw["mode"] == "kadomtsev")) else None,
         dt_prev=float(dt_ms),
     )
     rec = StepRecord(
