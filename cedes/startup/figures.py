@@ -115,6 +115,35 @@ def pickup_overview(outs, path: Path, t_range_exp=(-500.0, 30.0)):
     plt.close(fig)
 
 
+def vessel_figure(curves: list[dict], path: Path):
+    """IP_EXP against the pickup with table and calibrated vessel, one panel per shot.
+
+    ``curves``: dicts with shot, t_exp, ip, base, cal, r2_base, r2_cal, holdout.
+    """
+    plt = _style()
+    n = len(curves)
+    ncol = 2
+    nrow = int(np.ceil(n / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(14, 3.0 * nrow), sharex=True)
+    axes = np.atleast_1d(axes).ravel()
+    for ax, c in zip(axes, curves):
+        ax.plot(c["t_exp"], c["ip"] / 1e3, color="k", lw=2, label="IP_EXP")
+        ax.plot(c["t_exp"], c["base"] / 1e3, color="tab:gray", lw=1.5, ls="--", label="table R, k fit")
+        ax.plot(c["t_exp"], c["cal"] / 1e3, color="tab:red", lw=1.8, label="calibrated (S2)")
+        tag = "hold-out" if c["holdout"] else "dev"
+        ax.set_title(f"#{c['shot']} ({tag})  R² {c['r2_base']:.3f} → {c['r2_cal']:.3f}")
+        ax.grid(alpha=0.3)
+        ax.set_ylabel("kA")
+    for ax in axes[n:]:
+        ax.axis("off")
+    axes[0].legend(loc="lower left", fontsize=12)
+    for ax in axes[max(n - ncol, 0):n]:
+        ax.set_xlabel("t_exp [ms]")
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def write_figures(out, directory: Path) -> list[Path]:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)

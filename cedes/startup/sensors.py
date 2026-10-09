@@ -174,7 +174,8 @@ def calibrate(result, experiment, passives=None, sensor_cfg: dict | None = None,
 
     ``sensor_cfg``: ``{"mask": {"indices"|"names"|"groups"|"contour": ...}}``
     selects an enclosure mask (used at unit weight; the free-fit scale is only
-    reported). Without a mask the global k is fitted on the pre-breakdown
+    reported). ``{"material": {"k_in": .., "k_out": ..}}`` uses one weight per
+    vessel material (``material: fit`` fits them here). Without either the global k is fitted on the pre-breakdown
     window. Shots whose Ip was offset-cleaned are refused: their t_exp < 0
     samples carry no pickup information.
     """
@@ -193,6 +194,22 @@ def calibrate(result, experiment, passives=None, sensor_cfg: dict | None = None,
     if passives is not None:
         groups = passive_groups(passives)
         report["group_scan"] = scan_group_masks(groups, I_pass[w], ip[w])[:8]
+    mat = sensor_cfg.get("material")
+    if mat and not mcfg:
+        from cedes.startup.vessel import fit_weights, group_sums, material_groups, material_sensor
+        if passives is None:
+            raise ValueError("the material sensor needs the passive conductors")
+        mg = material_groups(passives)
+        X = group_sums(I_pass[w], mg)
+        if isinstance(mat, dict) and "k_in" in mat:
+            k = np.array([float(mat["k_in"]), float(mat["k_out"])])
+        else:
+            k, _ = fit_weights([X], [ip[w]])
+        sensor = material_sensor(mg, *k)
+        report["sensor"] = "material"
+        report["material"] = {"k_in": float(k[0]), "k_out": float(k[1]), "r2": r_squared(ip[w], X @ k),
+                              "fitted": not (isinstance(mat, dict) and "k_in" in mat)}
+        return sensor, report
     if not mcfg:
         sensor = global_k_sensor(I_pass.shape[1], k)
         report["sensor"] = "global_k"
