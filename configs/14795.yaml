@@ -90,12 +90,27 @@ rampup:
       # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
       ip_range_kA: [5, 800]
       lam_tol: 0.5
+      # 爬升段外迭代残差在 1–2e-2 停住的步较多（14793 约 531 ms）；平顶段仍是 8 次、1e-2。
+      outer_max_iter: 16
+      outer_accept: 0.03
     vs_pid:
       # 558 ms 之前 VS 用测量电流，与相 A/B 一致。
       measured_before_start: true
     transport:
       te_shape: analytic
     ip_fit: off
+    # 非感应电流（cedes/transport/ni_current.py）：ECCD（ζ 取文献值，按入射角 sin θ/sin 30° 缩放）
+    # 加高能电子 0D 储能模型；k_ee 是唯一的标定量（S6 在 14795 上定）。
+    ni_current:
+      enabled: true
+      zeta: 0.2
+      eta_abs: 0.5
+      E_fast_eV: 5.0e4
+      k_ee: 0.0
+      channels:
+        # 28 GHz 一次谐波、50 GHz 二次谐波，F≈0.6 T·m 时分别在 R≈0.60、0.67 m。
+        - {index: 0, freq_ghz: 28, power_kw: 160, theta_deg: 10, harmonic: 1}
+        - {index: 3, freq_ghz: 50, power_kw: 240, theta_deg: 30, harmonic: 2}
 circuits:
   known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
   voltage_driven: [12]
