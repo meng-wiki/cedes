@@ -207,6 +207,15 @@ python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg run
 
 180 个被动导体按表中电阻反算的电阻率分成 Inconel（中心柱，74 个，1.29 μΩ·m）和 316L（106 个，0.79 μΩ·m）。每种材料一个电阻倍率 \(s_{Inc}\)、\(s_{SS}\)（0.5–1.5），传感器每种材料一个权重：\(I_p^{synth}=I_p+k_{in}\sum_{Inc}I_j+k_{out}\sum_{SS}I_j\)。给定倍率时权重由非负最小二乘求出；倍率在 14793/4/5 的击穿前窗口上对拾取残差做网格搜索加 L-BFGS-B 细化，并对 CS 上升段 \(\Sigma I_{ves}\) 峰值加 120±25 kA 的软约束。结果 \(s_{Inc}=0.809\)、\(s_{SS}=0.822\)、\(k_{in}=0.0717\)、\(k_{out}=0.1542\)，写在各炮配置的 `startup.vessel` 和 `startup.sensor.material` 中；开发炮拾取 R² 0.975–0.978，留出炮（14488、14636、14642、15723）0.915–0.981，单炮各自标定的离散度 <10%。来源与数值见 `data/exl50u/machine/SOURCES.md`。
 
+### 相 B：种子电流与 0D（S3，解释模式）
+
+配置里有 `startup.phase_b` 时，`python -m cedes.startup` 在相 A 之后接着算相 B，写 `phase_b.csv`。
+
+- **击穿时刻**：取 ECRH 打开（ECR 击穿）。ECRH 单独维持的 200 ms 内 IP_EXP − 拾取已有 5–13 kA（开放场电流），所以等离子体从这时起进入电路，不等 CS 下摆。
+- **种子电流**（`seed_current.py`）：限制器内的高斯环电流，\(\sigma\)=0.12 m，中心在 RP/Z_EXP 有效（0.45<RP<0.9 m、\(|Z|\)<0.15 m，连续 3 ms）后取测量值，此前取 (0.6, 0) m。与导体的互感 \(M_{ep}=M_{ey}w\)，电路右端加 \(-\Delta(M_{ep}I_p)\)。
+- **电流**：\(I_p\) = IP_EXP − 拾取；拾取用本次运行（含等离子体感应）的被动电流，与电路迭代到不动点（3–5 次，变化 <1 A）。等离子体使 520 ms 的被动电流和减小 5–11 kA。
+- **0D**（`zerod.py`）：\(n_e\)、\(T_e\)、中性原子 \(n_0\) 三个量，Voronov 电离率、NRL Spitzer 电阻、IPB98(y,2) \(\tau_E\)、固定 \(\tau_p\) 和再循环系数，BDF 积分对数变量。解释模式下不反馈到 \(I_p\)，只给 \(n_e\)、\(T_e\) 的量级。预充气压没有测量，取 0.3、1、3 mPa 三档；520 ms 时 3 mPa 一档的 \(n_e\) 在三炮上为 TS 的 1.05–1.69 倍，\(T_e\) 偏高 2.1–2.4 倍（0D 是体平均，没有补气）。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -274,6 +283,8 @@ python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg run
 | `startup/sensors.py` | 合成 Ip：被动导体包围掩码（索引、名称、几何分组、路径轮廓）、全局 k 后备、击穿前窗口标定 |
 | `startup/breakdown.py` | Townsend、Lloyd 和 ECR 判据，ECRH 打开与 CS 下摆两个数据事件 |
 | `startup/__main__.py` | `python -m cedes.startup`：跑相 A，写 `phase_a.csv`、`summary.json` 和图 |
+| `startup/seed_current.py` | 固定形状的高斯种子电流：网格电流、与导体的互感、自由边界下的磁通、自感；RP/Z 有效性与种子中心 |
+| `startup/zerod.py` | 相 B：种子电流进电路（Ip 与拾取自洽迭代），0D 的 ne、Te、n0（Voronov、Spitzer、IPB98） |
 | `startup/vessel.py` | S2：真空室材料分组、两组电阻倍率与两组传感器权重的多炮标定、留出炮检验 |
 | `startup/figures.py` | 拾取对比图、真空场图、真空室标定图（SVG，字号 ≥13 pt） |
 
@@ -323,5 +334,6 @@ python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg run
 | `tests/test_surfaces.py` | 圆截面磁面积分的解析对照 |
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
+| `tests/test_phase_b.py` | Spitzer、Voronov、IPB98 指数；无源时 0D 粒子与能量守恒；种子自感与中心；电路退化为相 A 且对 Ip 线性；三炮相 B 回归（Ip、拾取自洽、ne 对 TS） |
 | `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
