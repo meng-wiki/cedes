@@ -240,12 +240,13 @@ def switch1_figure(run_dirs: list[Path], path: Path, t_range=(500.0, 532.0)):
     plt.close(fig)
 
 
-def rampup_figure(runs: dict, path: Path, efit: dict | None = None, dina: dict | None = None,
-                  t_range=(500.0, 820.0), show_ni: bool = True):
+def rampup_figure(runs: dict, path: Path, efit: dict | None = None, ref: dict | None = None,
+                  t_range=(500.0, 820.0), show_ni: bool = True, ref_label: str = "reference"):
     """Ramp-up per shot: Ip (top) and R_in / R_out (bottom).
 
     ``runs`` maps shot → {label: run directory}; ``efit`` maps shot → (t_ms, Rmin, Rmax);
-    ``dina`` maps shot → DataFrame of ``key_quantities_<shot>.csv``.
+    ``ref`` maps shot → DataFrame of a reference simulation (``key_quantities_<shot>.csv``:
+    t_exp_s, ip_sim_kA, rmin_sim_m, rmax_sim_m), drawn dashed with ``ref_label``.
     """
     import pandas as pd
     plt = _style()
@@ -271,12 +272,12 @@ def rampup_figure(runs: dict, path: Path, efit: dict | None = None, dina: dict |
                     ax.plot(r.t_ms, ni, color=c, lw=1.2, ls=":", label=f"I_NI, {label}")
             bx.plot(r.t_ms, r.R_in, color=c, lw=1.8, label=label)
             bx.plot(r.t_ms, r.R_out, color=c, lw=1.8)
-        if dina is not None and shot in dina:
-            q = dina[shot]
+        if ref is not None and shot in ref:
+            q = ref[shot]
             t = q.t_exp_s * 1e3 + 500.0
             m = (t >= t_range[0]) & (t <= t_range[1])
-            ax.plot(t[m], q.ip_sim_kA[m], color="tab:gray", lw=1.6, ls="--", label="DINA")
-            bx.plot(t[m], q.rmin_sim_m[m], color="tab:gray", lw=1.6, ls="--", label="DINA")
+            ax.plot(t[m], q.ip_sim_kA[m], color="tab:gray", lw=1.6, ls="--", label=ref_label)
+            bx.plot(t[m], q.rmin_sim_m[m], color="tab:gray", lw=1.6, ls="--", label=ref_label)
             bx.plot(t[m], q.rmax_sim_m[m], color="tab:gray", lw=1.6, ls="--")
         if efit is not None and shot in efit:
             te, rmin, rmax = efit[shot]
