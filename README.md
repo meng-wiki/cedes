@@ -216,6 +216,19 @@ python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg run
 - **电流**：\(I_p\) = IP_EXP − 拾取；拾取用本次运行（含等离子体感应）的被动电流，与电路迭代到不动点（3–5 次，变化 <1 A）。等离子体使 520 ms 的被动电流和减小 5–11 kA。
 - **0D**（`zerod.py`）：\(n_e\)、\(T_e\)、中性原子 \(n_0\) 三个量，Voronov 电离率、NRL Spitzer 电阻、IPB98(y,2) \(\tau_E\)、固定 \(\tau_p\) 和再循环系数，BDF 积分对数变量。解释模式下不反馈到 \(I_p\)，只给 \(n_e\)、\(T_e\) 的量级。预充气压没有测量，取 0.3、1、3 mPa 三档；520 ms 时 3 mPa 一档的 \(n_e\) 在三炮上为 TS 的 1.05–1.69 倍，\(T_e\) 偏高 2.1–2.4 倍（0D 是体平均，没有补气）。
 
+### 初始平衡与开关 1（S4）
+
+```bash
+python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-end 530
+```
+
+驱动依次做相 A/B（Δt 0.5 ms，`rampup.ab_dt_ms`）、开关 1 探测、C0 交接，然后用平顶段的 `coupling.step.advance` 往后推进；爬升段只在配置上不同：`rampup.step` 合并进本炮配置后作为步配置（λ 容差 0.5、Ip 范围 5–800 kA、558 ms 前 VS 用测量电流），步长按 2% Ip 变化自适应（0.25–1 ms，不收敛减半）。
+
+- **C0**（`initial_eq.py`）：\(p'=c_p(1-s^2)\)、\(FF'\propto(1-\psi_N^2)^\gamma\)。从种子电流的磁通出发，在 40 kA（或临界电流）处求静态自由边界解，再按 1.12 倍的电流阶梯延拓到目标；\(c_p\) 每次最多放大 3 倍，直到轴上压强等于 TS 的 \(n_eT_e(1+T_i/T_e)\)（14795 上约 29 Pa）；\(\gamma\) 用割线法调到电流质心等于 RP。
+- **开关 1 判据**（`switching.py`，在 14795 上定后冻结）：\(I_p\ge\max(I_{crit},30\,\mathrm{kA})\)，闭合面积 ≥0.3 m²，磁轴离限制器 ≥10 cm，Newton ≤15 次，\(0.2\le\lambda\le5\)，±5% \(I_p\) 扰动仍有解且磁轴移动 <10 cm，RP 有效且电流质心与 RP 相差 <10 cm。静态解只在约 2 ms 宽的电流窗口内存在（EXL-50U 外加垂直场弱，\(I_{crit}\approx\)28–40 kA；约 50 kA 以上解支向外长满真空室、Newton 停滞），所以方案里的 \(3I_{crit}\)、5 cm、±10% 和连续两次都无法触发；这里改为 ±5% 扰动代替连续两次（探测间隔 0.5 ms）。最迟 IP_EXP 起 20 ms 或 120 kA 强制切换；切换后 5 ms 内失败则把电流和面积门限乘 1.25 倍并后退 2 ms 重试，最多 3 次。
+- **交接**：被动导体电流原样接过（逐位相同），平衡 Ip 与种子 Ip 相对差 <1e-12，`rampup_summary.json` 写守恒表与每次探测。三炮都由判据触发：14795 在 513.0 ms（43 kA，电流质心 0.626 m，RP 0.553 m），14793 在 510.0 ms（37 kA），14794 在 511.0 ms（42 kA）；之后到 530 ms 每步收敛。
+- 改动对平顶段没有影响：`solver.lam_tol`、`solver.ip_range_kA`、`vs_pid.measured_before_start` 默认值与原来相同，800 ms 续跑 20 步结果逐位相同。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -286,7 +299,11 @@ python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg run
 | `startup/seed_current.py` | 固定形状的高斯种子电流：网格电流、与导体的互感、自由边界下的磁通、自感；RP/Z 有效性与种子中心 |
 | `startup/zerod.py` | 相 B：种子电流进电路（Ip 与拾取自洽迭代），0D 的 ne、Te、n0（Voronov、Spitzer、IPB98） |
 | `startup/vessel.py` | S2：真空室材料分组、两组电阻倍率与两组传感器权重的多炮标定、留出炮检验 |
-| `startup/figures.py` | 拾取对比图、真空场图、真空室标定图（SVG，字号 ≥13 pt） |
+| `startup/initial_eq.py` | S4：C0 初始平衡（种子磁通起步、电流延拓、压强与位置调整、临界电流） |
+| `startup/switching.py` | 开关 1 探测与判据、保持计数；开关 2 判据 |
+| `startup/handover.py` | 静态平衡 → `State`（电流剖面、压强、TS 的 Te/ne） |
+| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）→ 爬升推进，写 `rampup.csv`、`rampup_summary.json` |
+| `startup/figures.py` | 拾取对比图、真空场图、真空室标定图、相 B 图、开关 1 图（SVG，字号 ≥13 pt） |
 
 ### `cedes/io/`、`machine/`
 
@@ -335,5 +352,6 @@ python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg run
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
 | `tests/test_phase_b.py` | Spitzer、Voronov、IPB98 指数；无源时 0D 粒子与能量守恒；种子自感与中心；电路退化为相 A 且对 Ip 线性；三炮相 B 回归（Ip、拾取自洽、ne 对 TS） |
+| `tests/test_rampup_s4.py` | 延拓阶梯与剖面归一、保持计数、开关 1 参数与回退、开关 2 判据、自适应步长、步配置合并；14795 开关 1 由判据触发、交接守恒与第一步 |
 | `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
