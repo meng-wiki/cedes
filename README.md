@@ -185,6 +185,20 @@ python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out 
 
 诊断图是 2×3：\(I_p\)、\(R_{\mathrm{in}}/R_{\mathrm{out}}\)、\(Z_A\)、拉长比、\(T_{e0}\)、\(\sigma_{\mathrm{scale}}\)。\(I_p\) 和 \(Z_A\) 对照实验，\(R\) 和拉长比对照 EFIT，\(T_{e0}\) 旁边的点是散射测量。
 
+## 启动段：相 A（线圈充磁）
+
+CEDES 时间 = 实验时间 \(t_{exp}\) + 500 ms。相 A 从 CEDES 0 ms 算起，那时没有等离子体，被动电流取 0。
+
+```bash
+python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/startup_14795/svg
+```
+
+- **电路**：线圈 1–11 和 VS（回路 12，`VS_IEXP`×4 匝）用测量电流；回路 13（PF13/14，短接）和 180 个被动导体解 \(M_{uu}\dot I_u+R_uI_u=-M_{uk}\dot I_k\)。隐式欧拉，dt=1 ms，\(M_{uu}+\Delta tR_u\) 只分解一次，`lax.scan` 推进；520 步约 0.2 s。`startup.r_scale` 是被动电阻倍率。
+- **合成 Ip**：CEDES 的 \(I_p\) 只指等离子体电流。IP_EXP 很可能是真空室内 Rogowski 的读数，含被它包围的导体中的涡流，所以比较时用 \(I_p^{synth}=I_p+\sum_jw_jI_{pass,j}\)。路径已知时 \(w\) 是 0/1 包围掩码（被路径切开的导体取包围的丝比例），由 `startup.sensor.mask` 给出（`indices`、`names`、`groups` 或 `contour`）；不给时退回全局 \(k\)，只在击穿前窗口（\(t_{exp}\) −500 → −192 ms，\(I_p=0\)）拟合。PF11/12、PF13/14 反向串联，净电流为零，不进传感器。`summary.json` 同时列出按几何分组（内柱、内角、上下板、外角、外壁）的掩码在单位权重下的 R²，供判断路径。解释模式的驱动量 `ip_plasma` = IP_EXP − 拾取，预测模式下读不到。
+- **数据清洗**：`experiment.ip_cleaning` 取 `none`（默认）、`zero_pre`（\(t_{exp}<0\) 置零）、`subtract`（全程减去击穿前均值）或 `auto`（看放电结束后 Ip 回到偏置还是回到 0）。只用于 \(t_{exp}<0\) 有装置启动偏置的炮；清洗过的炮不能用来标定拾取。
+- **真空场诊断**：\(|B_p|\) 最小值和位置、限制器内中位数，中平面 \(B_z\) 和衰减指数，探测点的环电压、\(E_\phi\)、\(E B_\phi/B_p\)，以及沿磁力线到限制器的连接长度 \(L_c\)（RK4 追踪）。EC 共振层按 \(B=F/R\) 计算，ECRH0 取 28 GHz、ECRH3 取 50 GHz（`startup.ecrh.freq_ghz`）。
+- **0D 击穿判据**：ECR（有 EC 功率，且已开通道的一次或二次共振层落在限制器内）；欧姆（某个预充气压下 Townsend \(\alpha L_c\ge1\)，并且 Lloyd 条件 \(E B_\phi/B_p\ge1\) kV/m）。CS 爬升段的环电压在 3 mPa 下能满足 Townsend，但 \(E B_\phi/B_p\) 只有 50–100 V/m，所以只看 Townsend 会误判。数据事件：ECRH 打开（相 A→B1），以及 CS 平台最大值之后电流下降快于 100 kA/s（B1→B2）。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -244,11 +258,21 @@ python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out 
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
 | `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
 
+### `cedes/startup/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `startup/vacuum.py` | 相 A 电路（隐式欧拉、`lax.scan`）、真空极向场、连接长度、EC 共振层和真空场诊断 |
+| `startup/sensors.py` | 合成 Ip：被动导体包围掩码（索引、名称、几何分组、路径轮廓）、全局 k 后备、击穿前窗口标定 |
+| `startup/breakdown.py` | Townsend、Lloyd 和 ECR 判据，ECRH 打开与 CS 下摆两个数据事件 |
+| `startup/__main__.py` | `python -m cedes.startup`：跑相 A，写 `phase_a.csv`、`summary.json` 和图 |
+| `startup/figures.py` | 拾取对比图、真空场图（SVG，字号 ≥13 pt） |
+
 ### `cedes/io/`、`machine/`
 
 | 文件 | 作用 |
 | --- | --- |
-| `io/experiment.py` | 读取实验线圈电流、Ip、Z 和 EFIT 的 R、拉长比 |
+| `io/experiment.py` | 读取实验线圈电流、VS 电流、电源电压、Ip、IP_REF、Z 和 EFIT 的 R、拉长比；Ip 启动偏置清洗 |
 | `io/writer.py` | 把每步记录写成 `evolution_summary.csv` |
 | `io/adapters/equil_txt.py` | 平衡存点读取入口 |
 | `io/adapters/dina_equil.py` | 解析 equil 文本，并用 `units.json` 换成 SI |
@@ -288,3 +312,4 @@ python -m cedes.run configs/14795.yaml --t-end 1200 --set mode=predictive --out 
 | `tests/test_surfaces.py` | 圆截面磁面积分的解析对照 |
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
+| `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
