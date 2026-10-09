@@ -1,0 +1,7 @@
+ [BC-DIAG] tpl=   61.000000000000000       omega=   0.0000000000000000     
+ [BC-DIAG] rmag=   80.000000000000000       zmag=   0.0000000000000000     
+ [BC-DIAG] te0(1)=   430.74945497044354       eu=   30.000000000000000     
+ [BC-DIAG] k_ener=           1  elong=   1.0000000000000000     
+ [BC-DIAG] brad=   0.0000000000000000       bvert=   0.0000000000000000     
+ [BC-DIAG] kzref=           0  krref=           0
+ [BC-DIAG] key_equil=           0
