@@ -34,6 +34,7 @@ from cedes.transport.bootstrap import (
     MODELS as BS_MODELS, bootstrap_jb_jit, control_volume_source, enclosed_current,
 )
 from cedes.io.experiment import without_ip
+from cedes.transport.ni_current import enclosed as ni_enclosed, parse_sources, source as ni_source
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
@@ -262,6 +263,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         known=np.arange(0, n_known, dtype=np.int32), unknown=np.arange(n_known, I_e.size, dtype=np.int32),
         ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
+        ni_src=parse_sources(cfg.get("ni_source", default=None)),
         bootstrap=_bootstrap_cfg(cfg), bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
@@ -310,6 +312,9 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     ni_enc = None
     if ctx.i_ni != 0.0:
         ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    for c in ctx.ni_src:
+        e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
+        ni_enc = e if ni_enc is None else ni_enc + e
     if ctx.bootstrap is not None:
         # Only the inductive current heats; the shape uses the bootstrap of the incoming profiles.
         I_bs0 = _bootstrap_enclosed(ctx, geo, kin)
@@ -335,6 +340,8 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     s_src = np.zeros_like(u_old)
     if ctx.i_ni != 0.0:
         s_src = gaussian_source(geo.rho, geo.F, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    for c in ctx.ni_src:
+        s_src = s_src + ni_source(geo.rho, geo.F, c["I_A"], c["kind"], c["rho0"], c["width"])
     I_bs = None
     if ctx.bootstrap is not None:
         I_bs = _bootstrap_enclosed(ctx, geo, kin)
@@ -667,7 +674,7 @@ def _finish(ctx, state, ev, outer, mix):
         tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm), p_ec=float(ctx.p_ec_w),
         fit=float("nan") if fit_st is None else fit_st.x,
         fit_err=float("nan") if fit_st is None else fit_st.e_f,
-        sigma_scale=float(knobs["sigma_scale"]), i_ni=float(ctx.i_ni),
+        sigma_scale=float(knobs["sigma_scale"]), i_ni=float(ctx.i_ni) + sum(c["I_A"] for c in ctx.ni_src),
         i_bs=float(ev.get("i_bs", 0.0)), f_bs=float(ev.get("i_bs", 0.0)) / max(abs(float(out.Ip)), 1.0),
         n_outer=int(outer["n_outer"]), outer_conv=bool(outer["outer_conv"]),
         outer_res=float(outer["outer_res"]), picard=bool(outer["picard"]),
