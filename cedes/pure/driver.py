@@ -31,6 +31,9 @@ def _check(cfg):
         raise ValueError("solver.engine: pure needs transport.te_shape: ohmic")
     if bool((cfg.get("ec_heating", default=None) or {}).get("enabled", False)):
         raise ValueError("solver.engine: pure does not support ec_heating")
+    bs = cfg.get("cde", "bootstrap", default=False)
+    if bs not in (None, False) and not (isinstance(bs, str) and bs.lower() in ("false", "off", "none")):
+        raise ValueError("solver.engine: pure does not support cde.bootstrap yet; use solver.engine: host")
     for k in ("te0_override", "ne0_override"):
         if cfg.get("transport", k, default=None) not in (None, "null"):
             raise ValueError(f"solver.engine: pure does not support transport.{k}")

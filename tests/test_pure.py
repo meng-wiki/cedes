@@ -102,3 +102,16 @@ def test_pure_step_matches_host_step():
     assert abs(float(rec["R_A"][0]) - hr.R_A) < 1e-9 and abs(float(rec["Z_A"][0]) - hr.Z_A) < 1e-9
     assert abs(float(rec["q0"][0]) - hr.q0) < 1e-9 and abs(float(rec["lam"][0]) - hr.lam) < 1e-9
     assert np.allclose(np.asarray(ps2.psi_pl), host.psi_pl, rtol=0, atol=1e-10 * np.max(np.abs(host.psi_pl)))
+
+
+def test_pure_engine_refuses_bootstrap():
+    import pytest
+    from pathlib import Path
+    from cedes.config import Config
+    from cedes.pure.driver import _check
+    root = Path(__file__).resolve().parents[1]
+    base = ["ip_fit.scalar=chi_shape"]
+    _check(Config.load(root / "configs/14795.yaml", base + ["cde.bootstrap=false"]))
+    for v in ("sauter", "redl", "true"):
+        with pytest.raises(ValueError, match="bootstrap"):
+            _check(Config.load(root / "configs/14795.yaml", base + [f"cde.bootstrap={v}"]))
