@@ -290,9 +290,45 @@ def rampup_figure(runs: dict, path: Path, efit: dict | None = None, ref: dict | 
         bx.set_xlabel("CEDES t [ms]")
         bx.set_ylim(0.15, 1.5)
         if k == 0:
-            ax.legend(loc="upper left", fontsize=12)
-            bx.legend(loc="center right", fontsize=12)
+            ax.legend(loc="upper left", fontsize=13)
+            bx.legend(loc="center right", fontsize=13)
     for a in axes.ravel():
+        a.grid(alpha=0.3)
+        a.set_xlim(*t_range)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def fit_ni_figure(runs: dict, path: Path, t_range=(510.0, 860.0), marks: dict | None = None):
+    """σ correction of the Ip fit (top) and I_NI = ECCD + energetic electrons with plasma Ip (bottom).
+
+    ``runs`` maps label → run directory; ``marks`` maps label → switch-2 time [ms].
+    """
+    import pandas as pd
+    plt = _style()
+    fig, (ax, bx) = plt.subplots(2, 1, figsize=(9.0, 8.5), sharex=True)
+    colors = ["tab:red", "tab:blue", "tab:green", "tab:orange", "tab:purple", "tab:brown"]
+    for (label, d), c in zip(runs.items(), colors):
+        f = Path(d) / "rampup.csv"
+        if not f.exists():
+            continue
+        r = pd.read_csv(f)
+        r = r[(r.t_ms >= t_range[0]) & (r.t_ms <= t_range[1])]
+        ax.plot(r.t_ms, r.fit, color=c, lw=1.8, label=label)
+        bx.plot(r.t_ms, r.Ip / 1e3, color=c, lw=1.0, alpha=0.6)
+        bx.plot(r.t_ms, (r.I_eccd + r.I_ee) / 1e3, color=c, lw=1.8, label=f"I_NI, {label}")
+        bx.plot(r.t_ms, r.I_eccd / 1e3, color=c, lw=1.4, ls=":")
+        if marks and marks.get(label):
+            for a in (ax, bx):
+                a.axvline(marks[label], color=c, ls="--", lw=1.0)
+    ax.axhline(1.0, color="k", lw=1.0)
+    ax.set_ylabel("σ correction")
+    ax.legend(loc="upper right", fontsize=13)
+    bx.set_ylabel("kA (thin: plasma Ip; dotted: ECCD)")
+    bx.set_xlabel("CEDES t [ms]")
+    bx.legend(loc="upper left", fontsize=13)
+    for a in (ax, bx):
         a.grid(alpha=0.3)
         a.set_xlim(*t_range)
     fig.tight_layout()

@@ -160,28 +160,90 @@ def _sensor_pickup(ctx, I_e) -> float:
     return float(ctx["sensor"].pickup(np.asarray(I_e)[13:]))
 
 
-def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25):
-    """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved)."""
+def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
+                  rescue_min_ms: float | None = None):
+    """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
+
+    Rescue (``halved`` is then ``"rescued"``): a step that still fails at ``dt_min`` keeps
+    halving down to ``rescue_min_ms``, and the last one is retried with ``solver.outer_accept``
+    raised to ``rescue_accept``.
+    """
     dt = float(dt_ms)
     halved = False
+    floor = dt_min if rescue_min_ms is None else min(dt_min, float(rescue_min_ms))
     while True:
         try:
             st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"], scfg,
                               ctx["R_phys"], dt)
             return st, [rec], halved
         except StepError as exc:
-            if dt / 2.0 < dt_min - 1e-9:
+            if dt / 2.0 < floor - 1e-9:
+                if rescue_accept is not None:
+                    raw = _merge(scfg.raw, {"solver": {"outer_accept": float(rescue_accept)}})
+                    try:
+                        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt)
+                        return st, [rec], "rescued"
+                    except StepError:
+                        pass
                 raise StepError(f"failed at dt={dt:.3f} ms: {exc}") from exc
             dt /= 2.0
-            halved = True
+            halved = "rescued" if dt < dt_min - 1e-9 else True
+
+
+class PlasmaIpTarget:
+    """Experiment view whose ``Ip`` is IP_EXP − pickup, so that ``ip_fit`` tracks the synthetic Ip.
+
+    ``offset`` is the sensor pickup of the current passive currents; the host sets it before each step.
+    """
+
+    def __init__(self, experiment):
+        self._exp = experiment
+        self.offset = 0.0
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_exp"], name)
+
+    def scalar(self, name: str, t_ms: float) -> float:
+        v = self._exp.scalar(name, t_ms)
+        return v - self.offset if name == "Ip" else v
+
+
+def blend_config(a: dict, b: dict, w: float) -> dict:
+    """(1 − w)·a + w·b on numeric leaves (ints rounded, equal-length numeric lists element-wise); others switch at w = ½."""
+    w = float(np.clip(w, 0.0, 1.0))
+
+    def num(x):
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+    def rec(x, y):
+        if isinstance(x, dict) and isinstance(y, dict):
+            out = {}
+            for k in list(x) + [k for k in y if k not in x]:
+                if k in x and k in y:
+                    out[k] = rec(x[k], y[k])
+                elif k in (y if w >= 0.5 else x):
+                    out[k] = copy.deepcopy((y if w >= 0.5 else x)[k])
+            return out
+        if num(x) and num(y):
+            v = (1.0 - w) * x + w * y
+            return int(round(v)) if isinstance(x, int) and isinstance(y, int) else v
+        if (isinstance(x, list) and isinstance(y, list) and len(x) == len(y)
+                and all(num(u) for u in x + y)):
+            return [rec(u, v) for u, v in zip(x, y)]
+        return copy.deepcopy(y if w >= 0.5 else x)
+
+    return rec(a, b)
 
 
 class Stepper:
     """One ramp-up step: the I_NI model (one step lag) → ``ni_source`` → ``advance`` with halving → W_EE update."""
 
-    def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None):
-        self.ctx, self.scfg, self.ni, self.rec = ctx, scfg, ni, rec0
+    def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None, target: PlasmaIpTarget | None = None):
+        self.ctx, self.scfg, self.ni, self.rec, self.target = ctx, scfg, ni, rec0, target
         self.rows, self.synth, self.halved, self.ni_log = [], [], [], []
+        self.rescue_accept = None
+        self.rescue_min_ms = None
 
     def shapes(self, t_ms: float) -> dict:
         c = self.scfg
@@ -193,7 +255,12 @@ class Stepper:
         if self.ni is not None and self.rec is not None:
             comps = self.ni.components(state.t_ms, self.rec, state.F_edge, **self.shapes(state.t_ms))
         cfg_i = self.scfg if not comps else Config(raw={**self.scfg.raw, "ni_source": comps}, root=self.scfg.root)
-        st, recs, halved = step_adaptive(state, self.ctx, cfg_i, dt_ms, dt_min)
+        ctx = self.ctx
+        if self.target is not None:
+            self.target.offset = _sensor_pickup(self.ctx, state.I_e)
+            ctx = {**self.ctx, "experiment": self.target}
+        st, recs, halved = step_adaptive(state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
+                                         self.rescue_min_ms)
         r = recs[-1]
         if self.ni is not None:
             sh = self.shapes(st.t_ms)
@@ -279,7 +346,14 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
         reason = ""
         t_sw = state.t_ms
         rec0 = handover_record(state, pr.result)
-        stp = Stepper(ctx, scfg, ni_model(scfg, ctx, rec0, t_sw), rec0)
+        target = None
+        if str(ru.get("ip_target", "synthetic")) == "synthetic":
+            target = PlasmaIpTarget(ctx["experiment"])
+        stp = Stepper(ctx, scfg, ni_model(scfg, ctx, rec0, t_sw), rec0, target)
+        ra = dt_cfg.get("rescue_accept")
+        stp.rescue_accept = None if ra in (None, False) else float(ra)
+        rm = dt_cfg.get("rescue_min_ms")
+        stp.rescue_min_ms = None if rm in (None, False) else float(rm)
         try:
             while state.t_ms < t_sw + sw1.watch_ms - 1e-9:
                 state, r = stp.step(state, adaptive_dt(stp.rows, dt_max, dt_min, frac), dt_min)
@@ -311,25 +385,112 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
 
 def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, dt_min: float, frac: float,
          verbose: bool = True) -> dict:
-    """Ramp-up steps from the handover to ``t_end_ms`` with the adaptive step."""
+    """Ramp-up steps from the handover to ``t_end_ms``: adaptive step, switch 2, then the blend to flat-top settings."""
     ctx = out["ctx"]
     state = out["state"]
     stp = out["stepper"]
-    walls = []
+    ru = cfg.get("rampup", default={}) or {}
+    sw2 = sw.Switch2Params.from_cfg(ru.get("switch2"))
+    newton_ref = float((ru.get("switch2") or {}).get("newton_ref", 2.0))
+    # Insensitivity tests only: switch at this CEDES time regardless of the criteria.
+    force_ms = (ru.get("switch2") or {}).get("force_ms")
+    force_ms = None if force_ms is None else float(force_ms)
+    fcfg_raw = _merge(scfg.raw, ru.get("flattop", {}) or {})
+    dt_flat = float((ru.get("dt") or {}).get("flattop_ms", 1.0))
+    I_flat, t_plateau = sw.ip_flat(ctx["experiment"])
+    t_latest = t_plateau + sw2.latest_after_plateau_ms
+    hist, walls = [], []
+    t_true = None
+    s2 = {"t_ms": None, "trigger": None, "conditions": None}
     while state.t_ms < t_end_ms - 1e-9:
-        dt = min(adaptive_dt(stp.rows, dt_max, dt_min, frac), t_end_ms - state.t_ms)
+        if s2["t_ms"] is None:
+            dt = adaptive_dt(stp.rows, dt_max, dt_min, frac)
+        else:
+            w = (state.t_ms - s2["t_ms"]) / max(sw2.blend_ms, 1e-9)
+            stp.scfg = Config(raw=blend_config(scfg.raw, fcfg_raw, w), root=scfg.root)
+            dt = dt_flat
+        dt = min(dt, t_end_ms - state.t_ms)
         tic = time.perf_counter()
         t_prev = state.t_ms
-        state, r = stp.step(state, dt, dt_min)
+        try:
+            state, r = stp.step(state, dt, dt_min)
+        except StepError as exc:
+            out["failed"] = {"t_ms": float(state.t_ms), "reason": str(exc)}
+            if verbose:
+                print(f"step failed at {state.t_ms:.2f} ms: {exc}", flush=True)
+            break
         walls.append(time.perf_counter() - tic)
+        hist.append({"t_ms": r.t_ms, "Ip": r.Ip, "li": r.li1, "q95": r.q95, "n_newton": r.n_newton,
+                     "lam": r.lam, "halved": stp.halved[-1]})
+        if s2["t_ms"] is None:
+            c = sw.switch2_conditions(hist, r.t_ms, I_flat, sw2, newton_ref)
+            t_true = (t_true if t_true is not None else r.t_ms) if c["all"] else None
+            if force_ms is not None:
+                if r.t_ms >= force_ms - 1e-9:
+                    s2 = {"t_ms": r.t_ms, "trigger": "forced_cfg", "conditions": c}
+            elif t_true is not None and r.t_ms - t_true >= sw2.hold_ms - 1e-9:
+                s2 = {"t_ms": r.t_ms, "trigger": "criteria", "conditions": c}
+            elif r.t_ms >= t_latest:
+                s2 = {"t_ms": r.t_ms, "trigger": "forced_time", "conditions": c}
+            if s2["t_ms"] is not None and verbose:
+                print(f"switch 2 at {r.t_ms:.1f} ms ({s2['trigger']}), Ip={r.Ip/1e3:.1f} kA")
         if verbose and (np.floor(r.t_ms / 10.0 + 1e-9) > np.floor(t_prev / 10.0 + 1e-9) or r.t_ms >= t_end_ms - 1e-9):
             ip_exp = float(np.interp(r.t_ms, ctx["experiment"].t_ms, ctx["experiment"].Ip))
             ni = stp.ni_log[-1]
             print(f"t={r.t_ms:.1f} Ip={r.Ip/1e3:.1f} synth={stp.synth[-1]/1e3:.1f} exp={ip_exp/1e3:.1f} kA "
-                  f"NI={ni['I_eccd']/1e3:.1f}+{ni['I_ee']/1e3:.1f} kA "
-                  f"R_in={r.R_in:.3f} R_out={r.R_out:.3f} Z={r.Z_A*1e3:.1f} mm dt={dt:.2f} {walls[-1]:.2f}s")
+                  f"NI={ni['I_eccd']/1e3:.1f}+{ni['I_ee']/1e3:.1f} kA fit={r.fit:.3f} "
+                  f"R_in={r.R_in:.3f} R_out={r.R_out:.3f} Z={r.Z_A*1e3:.1f} mm dt={dt:.2f} {walls[-1]:.2f}s", flush=True)
     out["state"] = state
     out["wall_loop_s"] = float(np.sum(walls))
+    out["switch2"] = {**s2, "I_flat_A": I_flat, "t_plateau_ms": t_plateau}
+    if state.t_ms >= 800.0 + 10.0 - 1e-6:
+        from cedes.compare import efit_for
+        out["acceptance"] = acceptance(table_of(out), ctx["experiment"], efit_for(ctx["experiment"], cfg))
+    return out
+
+
+def _efit_at(efit: dict | None, key: str, t_ms: float, max_gap_ms: float = 5.0) -> float:
+    """``efit[key]`` at the aligned EFIT time nearest ``t_ms`` (NaN beyond ``max_gap_ms``)."""
+    if not efit or len(efit.get("t_ms", ())) == 0:
+        return float("nan")
+    t = np.asarray(efit["t_ms"], dtype=np.float64)
+    j = int(np.argmin(np.abs(t - t_ms)))
+    return float(np.asarray(efit[key])[j]) if abs(t[j] - t_ms) <= max_gap_ms else float("nan")
+
+
+ACCEPT = {"ip_rel": 0.03, "rmin_m": 0.10, "rmax_m": 0.05}
+
+
+def acceptance(df, experiment, efit: dict | None, t_ms: float = 800.0, window_ms: float = 20.0,
+               times=(790.0, 800.0, 810.0), tol: dict = ACCEPT) -> dict:
+    """800 ms against the experiment: synthetic Ip (``window_ms`` average and instantaneous), R_in/R_out vs EFIT.
+
+    ``efit`` is the aligned table of ``compare.efit_for`` (t_ms, R_in, R_out, kappa).
+    """
+    tg = np.arange(t_ms - 0.5 * window_ms, t_ms + 0.5 * window_ms + 1e-9, 0.25)
+    sim = float(np.mean(np.interp(tg, df.t_ms, df.Ip_synth)))
+    exp = float(np.mean(np.interp(tg, experiment.t_ms, experiment.Ip)))
+    out = {"t_ms": t_ms, "window_ms": window_ms, "tol": dict(tol),
+           "ip_synth_avg_A": sim, "ip_exp_avg_A": exp, "ip_rel_avg": sim / exp - 1.0,
+           "ip_synth_A": float(np.interp(t_ms, df.t_ms, df.Ip_synth)),
+           "ip_exp_A": float(np.interp(t_ms, experiment.t_ms, experiment.Ip)),
+           "ip_plasma_A": float(np.interp(t_ms, df.t_ms, df.Ip))}
+    out["ip_rel"] = out["ip_synth_A"] / out["ip_exp_A"] - 1.0
+    rows = []
+    for t in times:
+        rows.append({"t_ms": t, "R_in": float(np.interp(t, df.t_ms, df.R_in)),
+                     "R_out": float(np.interp(t, df.t_ms, df.R_out)),
+                     "kappa": float(np.interp(t, df.t_ms, df.kappa)),
+                     "efit_Rmin": _efit_at(efit, "R_in", t), "efit_Rmax": _efit_at(efit, "R_out", t),
+                     "efit_kappa": _efit_at(efit, "kappa", t)})
+        rows[-1]["dRmin"] = rows[-1]["R_in"] - rows[-1]["efit_Rmin"]
+        rows[-1]["dRmax"] = rows[-1]["R_out"] - rows[-1]["efit_Rmax"]
+    out["shape"] = rows
+    at = next(r for r in rows if abs(r["t_ms"] - t_ms) < 1e-9)
+    out["pass"] = {"ip": bool(abs(out["ip_rel_avg"]) < tol["ip_rel"]),
+                   "rmin": bool(abs(at["dRmin"]) < tol["rmin_m"]),
+                   "rmax": bool(abs(at["dRmax"]) < tol["rmax_m"])}
+    out["pass"]["all"] = all(out["pass"].values())
     return out
 
 
@@ -366,7 +527,8 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
                    "loop": out.get("wall_loop_s", 0.0), "total": out.get("wall_total_s", 0.0)},
         "n_steps": int(len(df)),
     }
-    for k in ("switch2", "acceptance"):
+    summary["n_rescued"] = int(sum(1 for h in out["stepper"].halved if h == "rescued"))
+    for k in ("switch2", "acceptance", "failed"):
         if k in out:
             summary[k] = out[k]
     (od / "rampup_summary.json").write_text(json.dumps(_jsonable(summary), indent=2, ensure_ascii=False))
