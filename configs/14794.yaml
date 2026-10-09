@@ -106,6 +106,8 @@ cde:
   resistivity: sauter
   # 系数和固定的 Zeff 在这个文件里，--set 改不了 Zeff。
   coefficients: configs/resistivity_sauter.yaml
+  # 自举电流：false | sauter（Sauter 1999 + 2002 勘误）| redl（Redl 2021）。用平衡给出的精确 f_t，
+  # 作为非感应源进电流扩散；欧姆加热只计感应部分。bootstrap_scale 是乘子（默认 1）。
   bootstrap: false
 transport:
   ts:

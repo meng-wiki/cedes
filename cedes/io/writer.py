@@ -11,7 +11,7 @@ COLUMNS = [
     "vloop", "p_ohm", "v_vs", "i_vs", "i13", "i_ves", "Phi_b",
     "n_newton", "n_gmres", "n_geo", "converged",
     "chi_c", "chi0", "te_peak", "tau_e_ms", "p_oh_shape", "p_ec",
-    "fit", "fit_err", "sigma_scale", "i_ni",
+    "fit", "fit_err", "sigma_scale", "i_ni", "i_bs", "f_bs",
     "n_outer", "outer_conv", "outer_res", "picard", "n_newton_tot", "saw", "rho_mix", "rho_q1", "s1",
 ]
 
