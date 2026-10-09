@@ -231,6 +231,15 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-en
 - **交接**：被动导体电流原样接过（逐位相同），平衡 Ip 与种子 Ip 相对差 <1e-12，`rampup_summary.json` 写守恒表与每次探测。三炮都由判据触发：14795 在 513.0 ms（43 kA，电流质心 0.626 m，RP 0.553 m），14793 在 510.0 ms（37 kA），14794 在 511.0 ms（42 kA）；之后到 530 ms 每步收敛。
 - 改动对平顶段没有影响：`solver.lam_tol`、`solver.ip_range_kA`、`vs_pid.measured_before_start` 默认值与原来相同，800 ms 续跑 20 步结果逐位相同。
 
+### 非感应电流 I_NI（S5）
+
+`cedes/transport/ni_current.py`，在配置的 `rampup.step.ni_current` 中打开（只用于爬升段）。爬升驱动每步按上一步的记录算出各分量，以 `ni_source`（总电流加剖面：高斯或 \(j\propto1-\rho^2\)）交给 `coupling.step`。step 把它和自举电流一样加进电流扩散的源项，并从焦耳加热里扣掉；没有 `ni_source` 时平顶段结果逐位不变。
+
+- **ECCD**：\(I=\zeta_{ch}T_{e,keV}\eta_{abs}P_{ch}/(32.7\,n_{20}R)\)，\(\zeta\)=0.2（文献值，不拟合），按入射角缩放为 \(\zeta\sin\theta/\sin30^\circ\)（ECRH0 28 GHz、160 kW、10°，一次谐波；ECRH3 50 GHz、240 kW、30°，二次谐波），\(\eta_{abs}\)=0.5。沉积在共振层 \(B=F/R\) 的 \(\rho\) 处（中平面映射），宽 0.25；共振层不在等离子体内时该通道为零。
+- **高能电子**：\(dW/dt=f_{conf}\eta_{abs}P_{EC}-W/\tau_{sd}\)，\(\tau_{sd}=2\pi\varepsilon_0^2m_e^2v^3/(n_ee^4\ln\Lambda)\)（50 keV、2×10¹⁸ m⁻³ 时 41 ms），\(f_{conf}=1-\rho_p/a\)（极向回旋半径），\(I_{EE}=k_{EE}(W/\bar E)ev/(2\pi R)\)，剖面 \(1-\rho^2\)。\(k_{EE}\) 是唯一的标定量（S6）。开关 1 时 W 取源与慢化平衡值；C0 平衡里没有这些剖面，所以开关 1 后 5 ms 内线性引入。
+- **自举**：PR #11 的 Sauter/Redl（`cde.bootstrap`），本栈中 cherry-pick 进来，默认关闭。
+- 自由运行（不拟合 Ip）到 560 ms：\(k_{EE}\)=0.005 时 14795、14794 的合成 Ip 在 545 ms 前与实验相差 <10%，14793 在 520 ms 前后等离子体离开内限制器而失败；\(k_{EE}\)=0 时 14794 到 560 ms，14795、14793 失败。自由模式对 I_NI 剖面很敏感，所以 S6 的主方案用合成 Ip 拟合。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -281,6 +290,7 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-en
 | `cde/solver.py` | 集总质量电流扩散、a₀/a₁ 响应，以及由电流恢复 FF′ |
 | `transport/prescribed.py` | 解析 Te、ne 剖面，散射点反解中心值，并给出 p′ |
 | `transport/ohmic_shape.py` | 由欧姆功率平衡求 Te 形状 Θ(ρ)，散射点定 χ 幅值，并给出 τ_E 诊断 |
+| `transport/ni_current.py` | S5：ECCD、高能电子 0D 储能、`ni_source` 剖面（高斯、抛物） |
 | `transport/bootstrap.py` | 自举电流（Sauter 1999 / Redl 2021，精确 f_t）及其在电流扩散中的控制体源项 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
@@ -355,6 +365,7 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-en
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
 | `tests/test_phase_b.py` | Spitzer、Voronov、IPB98 指数；无源时 0D 粒子与能量守恒；种子自感与中心；电路退化为相 A 且对 Ip 线性；三炮相 B 回归（Ip、拾取自洽、ne 对 TS） |
+| `tests/test_ni_current.py` | ECCD 手算值、慢化时间与密度标度、约束份额、共振层映射与谐波选择、剖面守恒、W 的平衡与衰减、通道与符号、800 ms 存点上 `ni_source` 开关对比 |
 | `tests/test_rampup_s4.py` | 延拓阶梯与剖面归一、保持计数、开关 1 参数与回退、开关 2 判据、自适应步长、步配置合并；14795 开关 1 由判据触发、交接守恒与第一步 |
 | `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
