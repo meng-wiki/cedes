@@ -110,11 +110,11 @@ def test_step_adaptive_halves_then_rescues(monkeypatch):
     assert calls[-1] == (0.25, 0.1) and cfg.get("solver", "outer_accept") == 0.03
 
 
-def test_dina_at_window_average():
-    from cedes.startup.report import dina_at
+def test_reference_at_window_average():
+    from cedes.startup.report import reference_at
     t = np.arange(780.0, 821.0, 1.0)
     df = pd.DataFrame({"t_ms": t, "ip_sim_kA": 480.0 + 10.0 * np.sin(2 * np.pi * t / 20.0),
                        "rmin_sim_m": np.full_like(t, 0.274), "rmax_sim_m": np.linspace(1.2, 1.3, t.size)})
-    d = dina_at(df, 800.0)
+    d = reference_at(df, 800.0)
     assert d["ip_avg_A"] == pytest.approx(4.8e5, rel=2e-3)
     assert d["rmin_m"] == pytest.approx(0.274) and d["rmax_m"] == pytest.approx(1.25)
