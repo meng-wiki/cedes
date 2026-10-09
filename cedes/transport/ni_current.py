@@ -21,7 +21,8 @@ with the poloidal gyroradius ρ_p = γ m_e v̄ / (e B_p), B_p = μ0 I_p / (2π a
 √((1+κ²)/2)). k_EE combines the fast-electron share of the absorbed power and
 the current asymmetry; it is the only calibrated quantity, so W is the stored
 energy for η_EE = 1 (an upper bound, ~10 kJ, against ~0.1–1 kJ thermal at
-switch 1). The profile is broad, j ∝ 1 − ρ².
+switch 1). The profile is broad, j ∝ 1 − ρ². With ``ee_frac_max`` I_EE is
+smoothly limited to that fraction of the plasma Ip (``ee_capped``).
 
 The C0 equilibrium at switch 1 does not contain these profiles, so the sources
 are ramped in over ``ramp_ms`` after it. The model sits in the host loop (one step lag): ``NIModel.components`` gives the
@@ -174,6 +175,7 @@ class NIParams:
     E_fast_eV: float = 50.0e3
     k_ee: float = 0.0
     W_max_J: float = 2.0e4
+    ee_frac_max: float = 0.0
     ee_kind: str = "parabolic"
     eccd: bool = True
     channels: list = field(default_factory=lambda: [Channel(0, 28.0, 160.0, 10.0), Channel(3, 50.0, 240.0, 30.0)])
@@ -272,13 +274,26 @@ class NIModel:
         if not self.par.enabled:
             return []
         comps = self.eccd(t_ms, rec, F, **shape)
-        I_ee = self.ee_current(rec) * np.sign(rec.Ip or 1.0)
+        I_ee = ee_capped(self.ee_current(rec), rec.Ip, self.par.ee_frac_max) * np.sign(rec.Ip or 1.0)
         if I_ee != 0.0:
             comps.append({"I_A": I_ee, "kind": self.par.ee_kind, "rho0": 0.0, "width": 1.0, "channel": "ee"})
         f = 1.0 if self.par.ramp_ms <= 0.0 else float(np.clip((t_ms - self.t_start) / self.par.ramp_ms, 0.0, 1.0))
         for c in comps:
             c["I_A"] *= f
         return comps
+
+
+def ee_capped(I_ee: float, Ip: float, frac_max: float, p: float = 4.0) -> float:
+    """Smooth min(I_ee, frac_max·|Ip|); ``frac_max`` ≤ 0 leaves I_ee unchanged.
+
+    The fast electrons carry part of Ip, so I_EE cannot exceed it; without the
+    cap the steady-state W at switch 1 gives I_EE > Ip at 40–70 kA and a
+    negative ohmic current that the step does not survive.
+    """
+    if frac_max <= 0.0 or I_ee <= 0.0:
+        return float(I_ee)
+    cap = frac_max * max(abs(float(Ip)), 1.0)
+    return float(I_ee * (1.0 + (I_ee / cap) ** p) ** (-1.0 / p))
 
 
 def shape_average(alpha: float, beta: float) -> float:
