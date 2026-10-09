@@ -197,6 +197,26 @@ def _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B):
     return vmap(one)(jnp.arange(n_rho))
 
 
+def _inner_fix(surf, s, R_A, g: int = 6, frac: float = 0.3):
+    """Inner surfaces whose traced contour collapsed onto the axis take near-axis scalings from surface ``g``.
+
+    A surface k < g is collapsed when L_k / s_k < ``frac`` · L_g / s_g. Near the axis q, ⟨1/R²⟩ and ⟨B²⟩
+    are constant, V, D, G and ⟨B_p²⟩ scale with s², L, ε and the minor radius with s, f_t with √s.
+    """
+    L = surf["L"]
+    k = jnp.arange(L.size)
+    ref = L[g] / s[g]
+    bad = (k >= 1) & (k < g) & (L / jnp.maximum(s, 1e-12) < frac * ref)
+    r1 = s / s[g]
+    scal = {"q": 0, "inv_r2": 0, "B2": 0, "A": 0, "V": 2, "D": 2, "G": 2, "Bp2": 2, "L": 1, "eps": 1, "f_t": 0.5}
+    out = dict(surf)
+    for key, pw in scal.items():
+        out[key] = jnp.where(bad, surf[key][g] * r1 ** pw, surf[key])
+    for key in ("R_in", "R_out"):
+        out[key] = jnp.where(bad, R_A + (surf[key][g] - R_A) * r1, surf[key])
+    return out
+
+
 def _axis_fix(surf, s, F_edge, R_A):
     x = s ** 2
     keys_even = ("q", "inv_r2", "B2", "eps", "Bp2")
@@ -228,6 +248,7 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
     F_grid = jnp.sign(spec.F_edge) * jnp.sqrt(jnp.maximum(F2, 0.0))
     F = jnp.interp(psiN, grid, F_grid)
     surf = _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B)
+    surf = _inner_fix(surf, s, R_A)
     surf = _axis_fix(surf, s, spec.F_edge, R_A)
     F = F.at[0].set(_lagrange0(F[1], F[2], F[3], s[1] ** 2, s[2] ** 2, s[3] ** 2))
     dpsi_abs = jnp.abs(psi_B - psi_A)
