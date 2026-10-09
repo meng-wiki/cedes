@@ -30,6 +30,9 @@ from cedes.cde.sawtooth import (
     q_half as saw_q_half, shear_at_q1,
 )
 from cedes.closure import ec_power, load_closure
+from cedes.transport.bootstrap import (
+    MODELS as BS_MODELS, bootstrap_jb_jit, control_volume_source, enclosed_current,
+)
 from cedes.io.experiment import without_ip
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
@@ -87,6 +90,8 @@ class StepRecord:
     fit_err: float = float("nan")
     sigma_scale: float = 1.0
     i_ni: float = 0.0
+    i_bs: float = 0.0
+    f_bs: float = 0.0
     n_outer: int = 1
     outer_conv: bool = True
     outer_res: float = float("nan")
@@ -257,6 +262,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         known=np.arange(0, n_known, dtype=np.int32), unknown=np.arange(n_known, I_e.size, dtype=np.int32),
         ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
+        bootstrap=_bootstrap_cfg(cfg), bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
@@ -304,6 +310,10 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     ni_enc = None
     if ctx.i_ni != 0.0:
         ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    if ctx.bootstrap is not None:
+        # Only the inductive current heats; the shape uses the bootstrap of the incoming profiles.
+        I_bs0 = _bootstrap_enclosed(ctx, geo, kin)
+        ni_enc = I_bs0 if ni_enc is None else ni_enc + I_bs0
     p_aux = None
     if ctx.p_ec_w > 0.0:
         ec = ctx.ec_heat
@@ -325,6 +335,10 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     s_src = np.zeros_like(u_old)
     if ctx.i_ni != 0.0:
         s_src = gaussian_source(geo.rho, geo.F, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    I_bs = None
+    if ctx.bootstrap is not None:
+        I_bs = _bootstrap_enclosed(ctx, geo, kin)
+        s_src = s_src + np.asarray(control_volume_source(geo.rho, I_bs, geo.F))
     a0, a1, w0, w1, mass, a_conv = linear_response_jit(
         jnp.asarray(C), jnp.asarray(geo.K_half), float(geo.F[-1]),
         jnp.asarray(geo.rho), jnp.asarray(u_old), float(dt_ms * 1e-3),
@@ -337,7 +351,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                 mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
                 geo=geo, kin=kin, ohm=ohm,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
-                u_old=u_old, s_src=s_src, prof=prof)
+                u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]))
 
 
 def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
@@ -394,7 +408,8 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     return {
         "out": out, "geo": geo, "kin": kin, "ohm": ohm, "mass": mass, "a_conv": a_conv,
         "s_src": s_src, "u_new": u_new, "ff_new": ff_new, "I_new": I_new,
-        "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok), "pre": pre,
+        "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok),
+        "i_bs": pre["i_bs"], "pre": pre,
     }
 
 
@@ -653,6 +668,7 @@ def _finish(ctx, state, ev, outer, mix):
         fit=float("nan") if fit_st is None else fit_st.x,
         fit_err=float("nan") if fit_st is None else fit_st.e_f,
         sigma_scale=float(knobs["sigma_scale"]), i_ni=float(ctx.i_ni),
+        i_bs=float(ev.get("i_bs", 0.0)), f_bs=float(ev.get("i_bs", 0.0)) / max(abs(float(out.Ip)), 1.0),
         n_outer=int(outer["n_outer"]), outer_conv=bool(outer["outer_conv"]),
         outer_res=float(outer["outer_res"]), picard=bool(outer["picard"]),
         n_newton_tot=int(outer["n_newton_tot"]), saw=bool(saw_hit),
@@ -707,6 +723,33 @@ def _vs_mode(vs_cfg, cfg) -> str:
 def vs_measured(vs_cfg, t_ms: float) -> bool:
     """``vs_pid.measured_before_start``: the VS coil follows its measured current until ``start_ms``."""
     return bool(vs_cfg.get("measured_before_start", False)) and float(t_ms) < float(vs_cfg.get("start_ms", 558.0))
+
+
+def _bootstrap_cfg(cfg):
+    """``cde.bootstrap``: false | sauter | redl (true means sauter). Returns the model or None."""
+    v = cfg.get("cde", "bootstrap", default=False)
+    if v in (None, False) or (isinstance(v, str) and v.lower() in ("false", "off", "none")):
+        return None
+    v = "sauter" if v is True else str(v).lower()
+    if v not in BS_MODELS:
+        raise ValueError(f"cde.bootstrap must be false, sauter or redl, got {v!r}")
+    return v
+
+
+def _bootstrap_enclosed(ctx, geo, kin) -> np.ndarray:
+    knobs = ctx.knobs
+    z, zeff = float(knobs["z_imp"]), float(knobs["zeff"])
+    n_main = (z - zeff) / (z - 1.0)
+    factor = pressure_factor(knobs["ti_over_te"], zeff, z)
+    jb = bootstrap_jb_jit(
+        jnp.asarray(geo.rho), jnp.asarray(geo.q), float(geo.Phi_b), jnp.asarray(geo.F),
+        jnp.asarray(geo.R_geo_s), jnp.asarray(geo.eps), jnp.asarray(geo.ft),
+        jnp.asarray(kin["ne"]), jnp.asarray(kin["Te"]), float(knobs["ti_over_te"]), zeff, n_main, factor,
+        model=ctx.bootstrap,
+    )
+    I = enclosed_current(jnp.asarray(geo.rho), jnp.asarray(geo.V), jb, jnp.asarray(geo.F),
+                         jnp.asarray(geo.inv_r2), jnp.asarray(geo.B2))
+    return ctx.bootstrap_scale * np.asarray(I)
 
 
 def _ec_heating_cfg(cfg) -> dict:
