@@ -42,6 +42,13 @@ class Experiment:
     # Gyrotron anode and cathode voltage channels ECRH0–3 [kV], shape (n_t, 4).
     ecrh_ua: np.ndarray | None = None
     ecrh_uk: np.ndarray | None = None
+    # VS coil current per turn [A] (median filtered), programmed Ip [A],
+    # supply output voltages of CS, PS1–10 [V], shape (n_t, 11).
+    vs_current: np.ndarray | None = None
+    ip_ref: np.ndarray | None = None
+    uout: np.ndarray | None = None
+    t_offset_ms: float = 500.0
+    ip_cleaning: str = "none"
 
     def coils_at(self, t_ms: float) -> np.ndarray:
         I = np.array([np.interp(t_ms, self.t_ms, self.I_coil[:, k]) for k in range(11)])
@@ -49,6 +56,16 @@ class Experiment:
         for circ in self.disconnected:
             I[int(circ) - 1] = 0.0
         return I
+
+    def coils_series(self, include_vs: bool = True) -> np.ndarray:
+        """Turn-weighted currents of circuits 1–11 (and 12, the VS coil) on the shot clock."""
+        I = self.I_coil[:, :11] * self.turns[None, :11]
+        for circ in self.disconnected:
+            I[:, int(circ) - 1] = 0.0
+        if not include_vs:
+            return I
+        vs = np.zeros(self.t_ms.size) if self.vs_current is None else self.vs_current
+        return np.column_stack([I, vs * self.turns[11]])
 
     def scalar(self, name: str, t_ms: float) -> float:
         return float(np.interp(t_ms, self.t_ms, getattr(self, name)))
@@ -60,7 +77,8 @@ class Experiment:
 
 
 def load_experiment(csv_path: Path, turns: np.ndarray, t_offset_ms: float = 500.0,
-                    disconnected: tuple[int, ...] = (4, 5)) -> Experiment:
+                    disconnected: tuple[int, ...] = (4, 5), ip_cleaning: str = "none") -> Experiment:
+    """``ip_cleaning``: see ``clean_ip``. Shots without a start-up offset keep ``none``."""
     df = pd.read_csv(csv_path)
     t_ms = df["time"].to_numpy(dtype=np.float64) * 1.0e3 + float(t_offset_ms)
     coils = np.column_stack([
@@ -70,15 +88,72 @@ def load_experiment(csv_path: Path, turns: np.ndarray, t_offset_ms: float = 500.
         if name not in df.columns:
             return np.zeros_like(t_ms)
         return df[name].to_numpy(dtype=np.float64) * scale
+    t_exp = t_ms - float(t_offset_ms)
+    ip, mode = clean_ip(t_exp, col("IP_EXP", 1.0e3), ip_cleaning)
     return Experiment(
         t_ms=t_ms, I_coil=coils,
-        Ip=col("IP_EXP", 1.0e3), Z=col("Z_EXP"), Rp=col("RP"), TF=col("TF_EXP"),
+        Ip=ip, Z=col("Z_EXP"), Rp=col("RP"), TF=col("TF_EXP"),
         efit_Rmax=col("EFIT_RMAX"), efit_Rmin=col("EFIT_RMIN"), efit_kappa=col("EFIT_KAPPA"),
         turns=np.asarray(turns, dtype=np.float64),
         disconnected=tuple(disconnected),
         ecrh_ua=np.column_stack([col(f"ECRH{k}_UA") for k in range(4)]),
         ecrh_uk=np.column_stack([col(f"ECRH{k}_UK") for k in range(4)]),
+        vs_current=_median_filter(col("VS_IEXP")),
+        ip_ref=col("IP_REF", 1.0e3),
+        uout=np.column_stack([col(c.replace("_EXP", "_UOUT")) for c in COIL_COLS]),
+        t_offset_ms=float(t_offset_ms),
+        ip_cleaning=mode,
     )
+
+
+def ip_offset_check(t_exp_ms: np.ndarray, ip: np.ndarray, pre_window_ms=(-600.0, -10.0),
+                    tail_ms: float = 200.0, off_level: float = 5.0e3) -> dict:
+    """Mean Ip before breakdown and after the discharge has ended.
+
+    The discharge end is the last sample above ``off_level`` plus a 100 ms
+    margin; the tail mean is taken over the following ``tail_ms``. If the tail
+    returns to the pre-breakdown level the offset spans the whole record
+    (``subtract``); if it returns to zero only t_exp < 0 is affected
+    (``zero_pre``).
+    """
+    t = np.asarray(t_exp_ms, dtype=np.float64)
+    y = np.asarray(ip, dtype=np.float64)
+    pre_m = (t >= pre_window_ms[0]) & (t <= pre_window_ms[1])
+    pre = float(np.mean(y[pre_m])) if np.any(pre_m) else 0.0
+    above = np.nonzero((t > 0.0) & (np.abs(y) > max(off_level, 2.0 * abs(pre))))[0]
+    if above.size == 0:
+        return {"pre": pre, "tail": float("nan"), "mode": "zero_pre"}
+    t_end = t[above[-1]] + 100.0
+    tail_m = (t >= t_end) & (t <= t_end + tail_ms)
+    tail = float(np.mean(y[tail_m])) if np.any(tail_m) else float("nan")
+    if not np.isfinite(tail):
+        mode = "zero_pre"
+    else:
+        mode = "subtract" if abs(tail - pre) < 0.5 * abs(pre) else "zero_pre"
+    return {"pre": pre, "tail": tail, "mode": mode}
+
+
+def clean_ip(t_exp_ms: np.ndarray, ip: np.ndarray, mode: str = "none") -> tuple[np.ndarray, str]:
+    """Remove a start-up offset from the measured Ip.
+
+    ``none``: unchanged. ``zero_pre``: Ip set to 0 for t_exp < 0.
+    ``subtract``: the pre-breakdown mean is removed from the whole record.
+    ``auto``: ``ip_offset_check`` picks one of the two. Returns (Ip, mode used).
+    """
+    y = np.asarray(ip, dtype=np.float64).copy()
+    t = np.asarray(t_exp_ms, dtype=np.float64)
+    mode = str(mode or "none").lower()
+    if mode == "auto":
+        mode = ip_offset_check(t, y)["mode"]
+    if mode == "none":
+        return y, mode
+    if mode == "zero_pre":
+        y[t < 0.0] = 0.0
+        return y, mode
+    if mode == "subtract":
+        y -= ip_offset_check(t, y)["pre"]
+        return y, mode
+    raise ValueError(f"ip cleaning must be none, zero_pre, subtract or auto, got {mode!r}")
 
 
 class IpAccessError(RuntimeError):

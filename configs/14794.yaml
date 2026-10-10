@@ -28,6 +28,10 @@ experiment:
   csv: data/exl50u/exp/14794.csv
   t_offset_ms: 500
   disconnected_circuits: [4, 5]
+  # 启动偏置清洗：none | zero_pre（t_exp<0 置零）| subtract（全程减偏置）| auto。
+  # 只用于 14079、14379、14385、14386 这类 t_exp<0 有 10–28 kA 偏置的炮；这三炮的
+  # t_exp<0 读数是涡流拾取，要保留来标定合成 Ip。
+  ip_cleaning: none
   # 炮文件的 time 列不是反演时刻。非零的 Rmin/Rmax/kappa 按出现顺序放到下面的网格上。
   # EFIT 时间轴取自 DINA-IMAS 的 14794 配置（只用其配置数据）：600–1370 ms 每 10 ms，
   # 缺 760、910、1340、1350、1360 → 73 点。
@@ -36,6 +40,26 @@ experiment:
     t_end_ms: 1370
     dt_ms: 10
     skip_ms: [760, 910, 1340, 1350, 1360]
+startup:
+  # 相 A（python -m cedes.startup）：CEDES 0 ms 起，线圈 1–11 和 VS 用测量电流，回路 13 与
+  # 180 个被动导体由电路方程解出，被动电流初值为 0。
+  t0_ms: 0
+  t1_ms: 520
+  dt_ms: 1.0
+  # 被动导体电阻倍率（标量或 180 个），S2 标定前取表值。
+  r_scale: 1.0
+  sensor:
+    # 合成 Ip = Ip + Σ_j w_j I_pass,j，只在击穿前窗口（Ip=0）标定。传感器路径已知时给
+    # mask（indices / names / groups / contour 之一，被包围的导体取 1，被路径切开的取分数）；
+    # 不给则退回全局 k。PF11/12、PF13/14 反向串联，净电流为零，不进传感器。
+    fit_window_exp_ms: [-500, -192]
+    # mask: {groups: [outer_wall]}
+  ecrh:
+    # ECRH0 28 GHz，ECRH3 50 GHz（Meng 2026-10-09）；S1 只用于共振层诊断，S5 用于沉积位置。
+    freq_ghz: {0: 28, 3: 50}
+  breakdown:
+    pressures_pa: [3.0e-4, 1.0e-3, 3.0e-3]
+    R_probe_m: 0.6
 circuits:
   known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
   voltage_driven: [12]
