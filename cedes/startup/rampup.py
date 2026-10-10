@@ -254,7 +254,8 @@ class Stepper:
         comps = []
         if self.ni is not None and self.rec is not None:
             comps = self.ni.components(state.t_ms, self.rec, state.F_edge, **self.shapes(state.t_ms))
-        cfg_i = self.scfg if not comps else Config(raw={**self.scfg.raw, "ni_source": comps}, root=self.scfg.root)
+        applied = comps if (self.ni is None or self.ni.par.apply) else []
+        cfg_i = self.scfg if not applied else Config(raw={**self.scfg.raw, "ni_source": applied}, root=self.scfg.root)
         ctx = self.ctx
         if self.target is not None:
             self.target.offset = _sensor_pickup(self.ctx, state.I_e)
@@ -439,6 +440,7 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
             ni = stp.ni_log[-1]
             print(f"t={r.t_ms:.1f} Ip={r.Ip/1e3:.1f} synth={stp.synth[-1]/1e3:.1f} exp={ip_exp/1e3:.1f} kA "
                   f"NI={ni['I_eccd']/1e3:.1f}+{ni['I_ee']/1e3:.1f} kA fit={r.fit:.3f} "
+                  f"I_ni={r.i_ni/1e3:.1f} kA j_ni={r.i_ni/max(r.s_pol, 1e-6)/1e3:.0f} kA/m² "
                   f"R_in={r.R_in:.3f} R_out={r.R_out:.3f} Z={r.Z_A*1e3:.1f} mm dt={dt:.2f} {walls[-1]:.2f}s", flush=True)
     out["state"] = state
     out["wall_loop_s"] = float(np.sum(walls))
@@ -503,6 +505,7 @@ def table_of(out: dict):
     df["Ip_synth"] = stp.synth
     df["ip_exp"] = np.interp(df.t_ms, exp.t_ms, exp.Ip)
     df["halved"] = stp.halved
+    df["j_ni"] = df.i_ni / df.s_pol.where(df.s_pol > 0)
     for k in ("I_eccd", "I_ee", "W_ee", "rho_eccd"):
         df[k] = [x[k] for x in stp.ni_log]
     return df

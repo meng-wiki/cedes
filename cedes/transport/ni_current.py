@@ -167,6 +167,8 @@ class Channel:
 @dataclass
 class NIParams:
     enabled: bool = True
+    # False: the components are computed and logged but not put into the current diffusion.
+    apply: bool = True
     zeta: float = 0.2
     theta_ref_deg: float = 30.0
     eta_abs: float = 0.5
