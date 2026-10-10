@@ -57,6 +57,7 @@ def build_initial_state(cfg: Config, t_end_override: float | None = None):
         t_offset_ms=float(cfg.get("experiment", "t_offset_ms", default=500.0)),
         disconnected=tuple(cfg.get("experiment", "disconnected_circuits", default=[4, 5])),
     )
+    exp = _mode_view(cfg, exp)
     ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot)
     units = UnitScale.from_json(cfg.path(cfg.get("machine", "units")))
     ck = load_equil_txt(cfg.path(cfg.get("resume_from")), units)
@@ -184,6 +185,7 @@ def resume_bundle(cfg: Config, path: Path, t_end_override: float | None = None):
         t_offset_ms=float(cfg.get("experiment", "t_offset_ms", default=500.0)),
         disconnected=tuple(cfg.get("experiment", "disconnected_circuits", default=[4, 5])),
     )
+    exp = _mode_view(cfg, exp)
     ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot)
     return state, {
         "cfg": cfg, "tables": tables_j, "solver": solver_for(tables_j),
@@ -209,19 +211,26 @@ def run_loop(state, bundle, t_end_ms: float, out_dir: Path, checkpoint_at: list[
             )
         except StepError as exc:
             print(f"step at {state.t_ms:.1f} failed ({exc}); retrying as two half steps")
-            try:
-                state, rec1 = advance(
-                    state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
-                    cfg, bundle["R_phys"], step_dt / 2.0,
-                )
-                state, rec = advance(
-                    state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
-                    cfg, bundle["R_phys"], step_dt / 2.0,
-                )
-                rows.append(rec1)
-            except StepError as exc2:
-                _dump_failure(out_dir, state, exc2)
-                raise SystemExit(2) from exc2
+            start = state
+            sub = None
+            for n_sub in (2, 4):
+                try:
+                    state, sub = start, []
+                    for _ in range(n_sub):
+                        state, r = advance(
+                            state, bundle["tables"], bundle["solver"], bundle["exp"], bundle["ts"],
+                            cfg, bundle["R_phys"], step_dt / n_sub,
+                        )
+                        sub.append(r)
+                    break
+                except StepError as exc2:
+                    sub = None
+                    if n_sub == 4:
+                        _dump_failure(out_dir, start, exc2)
+                        raise SystemExit(2) from exc2
+                    print(f"half steps at {start.t_ms:.1f} failed ({exc2}); retrying as four quarter steps")
+            rows.extend(sub[:-1])
+            rec = sub[-1]
         wall = time.perf_counter() - t1
         t_wall.append(wall)
         rows.append(rec)
@@ -245,6 +254,13 @@ def run_loop(state, bundle, t_end_ms: float, out_dir: Path, checkpoint_at: list[
     }, indent=2))
     state.save(out_dir / f"checkpoint_{int(round(state.t_ms))}ms")
     return state, rows
+
+
+def _mode_view(cfg, exp):
+    """Predictive runs only ever see the shot file without its measured Ip."""
+    from cedes.coupling.step import run_mode
+    from cedes.io.experiment import without_ip
+    return without_ip(exp) if run_mode(cfg) == "predictive" else exp
 
 
 def _dump_failure(out_dir: Path, state, exc: BaseException) -> None:
@@ -282,6 +298,9 @@ def main(argv: list[str] | None = None) -> None:
     resume = Path(cfg.raw["resume_from"])
     if not resume.is_absolute():
         resume = cfg.root / resume
+    if not resume.exists():
+        raise SystemExit(f"checkpoint {resume} not found. Put the 800 ms equil.txt there "
+                         "(same format as data/exl50u/checkpoints/14795_v01_800ms/equil.txt).")
     if resume.is_dir() or resume.name == "state.npz":
         state, bundle = resume_bundle(cfg, resume, args.t_end)
     else:
@@ -300,6 +319,9 @@ def main(argv: list[str] | None = None) -> None:
             "te0": state.te0, "ne0": state.ne0, "r0": state.r0,
             "table_hash": state.table_hash,
         }, indent=2))
+    out.mkdir(parents=True, exist_ok=True)
+    # The configuration after --set, so cedes.compare and cedes.calibrate see what actually ran.
+    (out / "config_effective.json").write_text(json.dumps({"root": str(cfg.root), "raw": cfg.raw}, indent=2))
     t_end = float(state.t_ms) + float(args.duration_ms) if args.duration_ms is not None else cfg.t_end_ms
     run_loop(state, bundle, t_end, out, args.checkpoint_at_ms)
 

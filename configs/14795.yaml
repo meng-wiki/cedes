@@ -1,4 +1,11 @@
 shot: 14795
+# interpretive：ip_fit 用实验 Ip 拟合标量（解释模式）。predictive：完全不读实验 Ip，
+# 标量由 closure.params 里的闭合模型给出，Ip 由电路和电流扩散自由演化（预测、RL 训练用）。
+mode: interpretive
+closure:
+  # python -m cedes.calibrate 生成。predictive 时 σ 基准取 sigma_base。
+  params: configs/closure_14795.yaml
+  sigma_base: 1.0
 time:
   t_start_ms: 800
   t_end_ms: 900
@@ -80,11 +87,20 @@ solver:
   picard_beta: 0.3
   commit_mix: 0.25
 sawtooth:
-  # off | clamp（q0 低于 q_thr 时把 q<1 区重排到 q_after，保持混合半径处包络电流）| kadomtsev（未实现）
-  mode: clamp
+  # off | clamp（q0 低于 q_thr 时把 q<1 区重排到 q_after，保持混合半径处包络电流）
+  # | kadomtsev（螺旋通量和环向通量守恒的完全重联，Te、ne 形状在混合半径内按体积平均拉平）
+  mode: kadomtsev
   q_thr: 0.97
+  # kadomtsev：另要求 q=1 面上的剪切 s1 = ρ dq/dρ 不小于 s_crit（Porcelli 型的最简条件）。
+  # 0 时只看 q_thr，q=1 半径只有约 0.075，几乎每 1 ms 崩塌一次；0.15 给出约 5 ms 周期。
+  s_crit: 0.15
+  # q=1 半径小于它时不崩塌（避免网格噪声触发）。
+  rho1_min: 0.03
+  # 崩塌后 ne 形状回到 (α, β) 形状的时间常数；Te 形状按 te_shape_tau_ms 回到欧姆形状。
+  ne_relax_ms: 10
+  # clamp 专用。
   q_after: 1.0
-  # te_shape: ohmic 时混合半径内 χ 乘以这个因子，把 Te 形状拉平。
+  # clamp 且 te_shape: ohmic 时，混合半径内 χ 乘以这个因子，把 Te 形状拉平。
   chi_mix: 5.0
 cde:
   n_nodes: 65
@@ -142,6 +158,14 @@ transport:
 # 则回到 sigma_scale 表。scalar 可选 chi_shape（拟合 transport.chi_shape_c，
 # 需要 te_shape: ohmic）、sigma_corr（电导修正因子）、i_ni（高斯非感应电流）。
 # 拟合值写进 evolution_summary.csv 的 fit 列，作为“缺失物理”的诊断量。
+# EC 加热计入 Te 形状的功率平衡（只在 te_shape: ohmic 时生效）。只知道 ECRH0（160 kW）和
+# ECRH3（240 kW）的开关和额定功率，吸收份额取 absorption，沉积为 ρ 上的高斯（rho_dep、width）。
+# 14793、14795 上试过 rho_dep = 0.1 和 0.4，留一炮交叉验证都没有改善，所以默认关闭。
+ec_heating:
+  enabled: false
+  rho_dep: 0.1
+  width: 0.1
+  absorption: 1.0
 ip_fit:
   scalar: chi_shape
   tau_ms: 10

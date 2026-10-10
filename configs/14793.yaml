@@ -1,0 +1,173 @@
+shot: 14793
+# interpretive：ip_fit 用实验 Ip 拟合标量（解释模式）。predictive：完全不读实验 Ip，
+# 标量由 closure.params 里的闭合模型给出，Ip 由电路和电流扩散自由演化（预测、RL 训练用）。
+mode: interpretive
+closure:
+  # python -m cedes.calibrate 生成。predictive 时 σ 基准取 sigma_base。
+  # 14793 用自己标定的闭合参数（样本内）。
+  params: configs/closure_14793.yaml
+  sigma_base: 1.0
+time:
+  t_start_ms: 800
+  t_end_ms: 1200
+  dt_ms: 1.0
+  snapshot_every_ms: 10
+# 801 ms 平衡存点：Meng 的 DINA 运行输出（只用输出数据）。线圈电流与本炮实验 CSV 的最大相对差为 0.31%。
+resume_from: data/exl50u/checkpoints/14793_v01_800ms/equil.txt
+machine:
+  config: data/exl50u/machine/tokamak_config.dat
+  gridrange: data/exl50u/machine/gridrange.flat
+  pf_turns: data/exl50u/machine/pf_turns.dat
+  units: data/exl50u/calibration/units.json
+  n_tf_turns: 24
+  tables_cache: data/exl50u/tables_cache
+experiment:
+  # 实验数据从 ref_simulator/DINA-IMAS/machines/exl-50U/14793.csv 原样复制。
+  csv: data/exl50u/exp/14793.csv
+  t_offset_ms: 500
+  disconnected_circuits: [4, 5]
+  # 炮文件的 time 列不是反演时刻。非零的 Rmin/Rmax/kappa 按出现顺序放到下面的网格上。
+  # EFIT 时间轴取自 DINA-IMAS 的 14793 配置（只用其配置数据）：600–1620 ms 每 10 ms，
+  # 缺 720、1400、1420–1610 → 81 点。
+  efit:
+    t_start_ms: 600
+    t_end_ms: 1620
+    dt_ms: 10
+    skip_ms: [720, 1400, 1420, 1430, 1440, 1450, 1460, 1470, 1480, 1490, 1500, 1510, 1520, 1530, 1540, 1550, 1560, 1570, 1580, 1590, 1600, 1610]
+circuits:
+  known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  voltage_driven: [12]
+  shorted: [13]
+vs_pid:
+  # 误差 e = z_ref - Z_A，单位 m。短窗试探：Z 在 0 以下时 sign=+1 给出正电压，
+  # 磁轴从约 -7 mm 被拉向 0。kp=500 时 7 mm 只有约 4 V，拉不住后来的上漂。
+  # kp 单位 V/m（10 V/mm）。ki 单位 V/(m·s)，用来消掉过零后的残余偏移。
+  # 微分按 (Δe)/Δt_ms 计算，kd=30000 时 1 mm/ms 约对应 30 V，再经 deriv_tau_s 低通。
+  # 限幅仍是物理电压 ±150 V，再除以 4 匝送进回路。续跑后第一步不限斜率。
+  kp: 10000
+  ki: 200000
+  kd: 30000
+  vmax: 150
+  deadband_m: 0.001
+  # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
+  # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
+  # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false
+  deriv_tau_s: 0.001
+  slew_v_per_ms: 100
+  start_ms: 558
+  sign: 1
+  z_ref_m: 0.0
+  init: reset
+  # solver.outer: anderson 时在外迭代内用当前迭代的 Z_A 计算电压（隐式，无 1 ms 测量延迟）。
+  # 去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
+  implicit: true
+solver:
+  newton_max_iter: 24
+  tol: 1.0e-8
+  gmres_restart: 40
+  # 单步外迭代。anderson：把 mask/几何 → 剖面 → σ → 电流扩散 → Newton 整体迭代到
+  # 不动点 (ψ_pl, 未知导体电流, FF')，FF' 在迭代内更新，收敛后完整提交。
+  # legacy：只走一遍，FF' 滞后一步，提交时只混入 commit_mix（旧行为，用于 A/B）。
+  outer: anderson
+  outer_max_iter: 8
+  # 收敛：各块相对残差 < outer_tol，且相邻两次求值的 Ip 相对变化、磁轴位移在门限内。
+  outer_tol: 1.0e-3
+  outer_ip_tol: 2.0e-4
+  outer_axis_tol_m: 1.0e-4
+  # 未收敛但残差不超过它时照常提交并在 outer_conv 列记为停滞；超过时先改用阻尼 Picard，
+  # 仍不行再拆成半步。
+  outer_accept: 1.0e-2
+  # 中间轮次的 Newton 迭代上限（不精确求值）；最后被接受的那一轮总是解到 tol。0 表示不限。
+  outer_newton_iter: 2
+  anderson_m: 4
+  anderson_beta: 0.5
+  picard_beta: 0.3
+  commit_mix: 0.25
+sawtooth:
+  # off | clamp（q0 低于 q_thr 时把 q<1 区重排到 q_after，保持混合半径处包络电流）
+  # | kadomtsev（螺旋通量和环向通量守恒的完全重联，Te、ne 形状在混合半径内按体积平均拉平）
+  mode: kadomtsev
+  q_thr: 0.97
+  # kadomtsev：另要求 q=1 面上的剪切 s1 = ρ dq/dρ 不小于 s_crit（Porcelli 型的最简条件）。
+  # 0 时只看 q_thr，q=1 半径只有约 0.075，几乎每 1 ms 崩塌一次；0.15 给出约 5 ms 周期。
+  s_crit: 0.15
+  # q=1 半径小于它时不崩塌（避免网格噪声触发）。
+  rho1_min: 0.03
+  # 崩塌后 ne 形状回到 (α, β) 形状的时间常数；Te 形状按 te_shape_tau_ms 回到欧姆形状。
+  ne_relax_ms: 10
+  # clamp 专用。
+  q_after: 1.0
+  # clamp 且 te_shape: ohmic 时，混合半径内 χ 乘以这个因子，把 Te 形状拉平。
+  chi_mix: 5.0
+cde:
+  n_nodes: 65
+  resistivity: sauter
+  # 系数和固定的 Zeff 在这个文件里，--set 改不了 Zeff。
+  coefficients: configs/resistivity_sauter.yaml
+  bootstrap: false
+transport:
+  ts:
+    csv: data/exl50u/exp/TSTE_times_te_ne.csv
+    R_m: 0.800
+    Z_m: -0.020
+    mode: kernel
+    tau_ms: 12
+    te_rel_err: 0.10
+    ne_rel_err: 0.15
+  shape_init: checkpoint
+  blend_ms: 5
+  te_scale: 1.0
+  te_offset_eV: 0.0
+  ne_scale: 1.0
+  ne_offset: 0.0
+  te0_override: null
+  ne0_override: null
+  # Te 形状：ohmic 由欧姆功率平衡求形状，TS 点只定幅值；analytic 用下面的 α、β。
+  te_shape: ohmic
+  # χ_e ∝ 1 + c ρ²。c 越大越峰化。c<0 让芯部 χ 偏大，暂时代替缺失的锯齿混合。
+  chi_shape_c: -0.6
+  # 辐射份额，只改变 χ 幅值和 τ_E 诊断，不改变形状。
+  f_rad: 0.3
+  # 形状的一阶松弛时间，量级取 τ_E。
+  te_shape_tau_ms: 10
+  # te_shape: analytic 时演化使用这里的 α、β；ohmic 时只用作第一步的初始形状。
+  # 单个数全程不变，写成 [[t_ms, 值], ...] 则按时间插值。
+  alpha_te: 2. # 大于等于 2，否则 p′ 在磁轴发散
+  beta_te: 1. # 大于等于 1
+  te_edge_eV: 20
+  alpha_ne: 2.0
+  beta_ne: 1.0
+  ne_edge_frac: 0.4
+  ti_over_te: 0.6
+  # Zeff 固定为 2.5，只写在 configs/resistivity_sauter.yaml，这里不设旋钮。
+  impurity_z: 5
+  # 平行电导乘子，只在 ip_fit: off 时使用（ip_fit 打开时用 ip_fit.sigma_base）。
+  # [[t_ms, 值], ...] 按时间线性插值，区间外保持端点。下面的表是按
+  # 14795、te_shape: analytic、α=2、β=1 手调的（这一炮没有单独调过），用来代偿 ECRH、自举电流和形状误差。
+  sigma_scale:
+    - [800, 0.9]
+    # - [900, 1.]
+    # - [901, 1.0]
+    - [950, 0.7]
+    # - [1001, 1.]
+    - [1200, 1.5]
+# 用一个随时间变化的标量慢拟合实验 Ip（PI，闭环时间约 tau_ms）。写成 ip_fit: off
+# 则回到 sigma_scale 表。scalar 可选 chi_shape（拟合 transport.chi_shape_c，
+# 需要 te_shape: ohmic）、sigma_corr（电导修正因子）、i_ni（高斯非感应电流）。
+# 拟合值写进 evolution_summary.csv 的 fit 列，作为“缺失物理”的诊断量。
+# EC 加热计入 Te 形状的功率平衡（只在 te_shape: ohmic 时生效）。只知道 ECRH0（160 kW）和
+# ECRH3（240 kW）的开关和额定功率，吸收份额取 absorption，沉积为 ρ 上的高斯（rho_dep、width）。
+# 14793、14795 上试过 rho_dep = 0.1 和 0.4，留一炮交叉验证都没有改善，所以默认关闭。
+ec_heating:
+  enabled: false
+  rho_dep: 0.1
+  width: 0.1
+  absorption: 1.0
+ip_fit:
+  scalar: chi_shape
+  tau_ms: 10
+  sigma_base: 1.0
+output:
+  dir: runs/14793_800_1200
+  # DINA 参考演化表在 data/exl50u/reference/14793_v01_800_805/，只到 805 ms，所以这里不设 reference：
+  # compare 改用 EFIT 的 R、κ 对照，依赖参考的门槛记为 null。

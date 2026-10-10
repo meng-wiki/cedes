@@ -1,0 +1,47 @@
+scalar: sigma_corr
+model: linear_v1
+const: 1.0491086648187142
+coef:
+  ecrh: -0.2290134262076409
+  eccd: 0.0
+  ne: 0.0
+  te: 0.0
+ecrh:
+  channels:
+  - 0
+  - 3
+  power_mw:
+  - 0.16
+  - 0.24
+  theta_deg:
+  - 10.0
+  - 30.0
+  threshold_kv: 10.0
+  ua_threshold_kv: 5.0
+  tau_ms: 10.0
+ne_ref: 1.1447608613333686
+te_ref: 0.9158614342919561
+bounds:
+- 0.3
+- 3.0
+calibration:
+  shots:
+  - 14793
+  - 14795
+  runs:
+  - runs/14793_interp_sigma (mode interpretive, ip_fit.scalar sigma_corr, 800–1200 ms)
+  - runs/14795_interp_sigma (mode interpretive, ip_fit.scalar sigma_corr, 800–1200 ms)
+  window_ms:
+  - 850.0
+  - 1200.0
+  n: 705
+  features:
+  - ecrh
+  lambda: 1.0
+  cv: leave-one-shot-out
+  nonneg: []
+  rms: 0.18799220317969825
+  r2: 0.0711638136153504
+  cv_rms: 0.2082307502623933
+  target_mean: 0.9882454815779483
+  target_std: 0.19506092272866093
