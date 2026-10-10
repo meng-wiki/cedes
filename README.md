@@ -148,6 +148,8 @@ f_p=1+\frac{T_i}{T_e}\left(\frac{n_i}{n_e}+\frac{n_Z}{n_e}\right)=1.42,
 
 其中 \(e\) 是元电荷，\(T_e\) 用 eV，\(n_e\) 用 \(\mathrm{m}^{-3}\)，因此 \(p\) 的单位是 Pa。再换成对极向磁通的导数 \(p'=\mathrm{d}p/\mathrm{d}\psi\)。存点里的 \(p'\) 在前 5 ms 过渡到这个动理学值。\(\lambda\) 不乘 \(p'\)。
 
+自举电流（`cde.bootstrap: sauter | redl`，默认 false）作为非感应源进入电流扩散：\(\langle j_{bs}\cdot B\rangle=-Fp_e[L_{31}(p/p_e)\,\mathrm{d}\ln p/\mathrm{d}\psi+L_{32}\,\mathrm{d}\ln T_e/\mathrm{d}\psi+L_{34}\alpha(1-R_{pe})/R_{pe}\,\mathrm{d}\ln T_i/\mathrm{d}\psi]\)，系数取 Sauter 等（1999，α 按 2002 勘误）或 Redl 等（2021），捕获份额用平衡的精确磁面平均 \(f_t\)。环向电流 \(I_{bs}=(1/2\pi)\int\langle j_{bs}\cdot B\rangle F\langle R^{-2}\rangle/\langle B^2\rangle\,\mathrm{d}V\)，按控制体写成 \(s_j=\Delta I_j/F_j\)；欧姆加热只计感应电流。每步输出 `i_bs`、`f_bs`。
+
 平行电导用 Sauter、Angioni 和 Lin-Liu（1999）：
 
 \[
@@ -249,6 +251,7 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 | `cde/solver.py` | 集总质量电流扩散、a₀/a₁ 响应，以及由电流恢复 FF′ |
 | `transport/prescribed.py` | 解析 Te、ne 剖面，散射点反解中心值，并给出 p′ |
 | `transport/ohmic_shape.py` | 由欧姆功率平衡求 Te 形状 Θ(ρ)，散射点定 χ 幅值，并给出 τ_E 诊断 |
+| `transport/bootstrap.py` | 自举电流（Sauter 1999 / Redl 2021，精确 f_t）及其在电流扩散中的控制体源项 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
