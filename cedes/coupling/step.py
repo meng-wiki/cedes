@@ -885,7 +885,9 @@ def _knobs(cfg, t_ms):
         return cfg.at("transport", name, t_ms=t_ms, default=default)
     te0 = cfg.get("transport", "te0_override", default=None)
     ne0 = cfg.get("transport", "ne0_override", default=None)
+    ts_table = ts_profile_table(cfg)
     return {
+        "ts_table": ts_table,
         "te_scale": g("te_scale", 1.0),
         "te_offset": g("te_offset_eV", 0.0),
         "ne_scale": g("ne_scale", 1.0),
@@ -903,11 +905,31 @@ def _knobs(cfg, t_ms):
         "blend_ms": float(cfg.get("transport", "blend_ms", default=5.0)),
         "alpha_te": g("alpha_te", 2.0),
         "beta_te": g("beta_te", 1.5),
-        "te_shape": str(cfg.get("transport", "te_shape", default="analytic")),
+        "te_shape": "ts_fit" if ts_table is not None else str(cfg.get("transport", "te_shape", default="analytic")),
         "chi_c": g("chi_shape_c", 3.0),
         "f_rad": g("f_rad", 0.3),
         "te_shape_tau_ms": float(cfg.get("transport", "te_shape_tau_ms", default=10.0)),
     }
+
+
+_TS_TABLES: dict = {}
+
+PROFILE_MODES = ("point", "ts_fit")
+
+
+def ts_profile_table(cfg):
+    """``transport.profiles``: point (one Thomson point fixes the amplitudes of the configured shapes, the
+    default) or ts_fit (Te, ne shape and amplitude from ``transport.ts_profile.table``, see ts_fit)."""
+    mode = str(cfg.get("transport", "profiles", default="point"))
+    if mode not in PROFILE_MODES:
+        raise ValueError(f"transport.profiles must be one of {PROFILE_MODES}, got {mode!r}")
+    if mode == "point":
+        return None
+    path = str(cfg.path(cfg.get("transport", "ts_profile", "table")))
+    if path not in _TS_TABLES:
+        from cedes.transport.ts_profile import load_table
+        _TS_TABLES[path] = load_table(path)
+    return _TS_TABLES[path]
 
 
 def ts_channels(cfg):

@@ -235,6 +235,12 @@ transport:
     te_drop_ms: [530, 570]
     te_rel_err: 0.10
     ne_rel_err: 0.15
+  # 剖面模式：point 为旧方案（单点 TS 定幅值，形状取 te_shape/α/β 与 ne 的 α/β/ne_edge_frac）；
+  # ts_fit 为 15 道 TS 剖面拟合（python -m cedes.transport.ts_fit），Te、ne 的形状和幅值都按时间取自
+  # ts_profile.table，te_shape、alpha_*、beta_*、ne_edge_frac 不再使用。
+  profiles: point
+  ts_profile:
+    table: data/exl50u/exp/ts_profiles/ts_fit_14795.csv
   shape_init: checkpoint
   blend_ms: 5
   te_scale: 1.0
