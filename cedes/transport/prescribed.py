@@ -167,9 +167,49 @@ def _kinetic_ts_fit(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticS
     }
 
 
+def _kinetic_ts_interp(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticState, pprime_ck, rho_ts):
+    """``transport.profiles: ts_interp``: piecewise-linear Te and ne from the Thomson chord.
+
+    The mathematical profile is 0 at ρ = 1. Sauter conductivity is unusable at Te = 0, so the
+    solver then holds Te at ``te_edge`` and ne at 10¹⁷ m⁻³ and zeroes the derivative there.
+    """
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    chord = knobs["ts_chord"]
+    Te, dTe = chord.on_rho("te", t_ms, rho)
+    ne, dne = chord.on_rho("ne", t_ms, rho)
+    Te = knobs["te_scale"] * Te + knobs["te_offset"]
+    dTe = knobs["te_scale"] * dTe
+    ne = knobs["ne_scale"] * ne + knobs["ne_offset"]
+    dne = knobs["ne_scale"] * dne
+    te_floor = float(knobs["te_edge"])
+    ne_floor = 1.0e17
+    dTe = np.where(Te > te_floor, dTe, 0.0)
+    dne = np.where(ne > ne_floor, dne, 0.0)
+    Te = np.maximum(Te, te_floor)
+    ne = np.maximum(ne, ne_floor)
+    factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
+    dp = E_CHARGE * factor * (dne * Te + ne * dTe)
+    pprime, p_kin, w = _gs_pprime(dp, rho, s_nodes, t_ms, geo, sign_ip, state, knobs, pprime_ck)
+    te0, ne0 = float(Te[0]), float(ne[0])
+    state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
+                         True, True, None, state.ne_shape)
+    te_at = float(np.interp(rho_ts, rho, Te))
+    ne_at = float(np.interp(rho_ts, rho, ne))
+    return {
+        "Te": Te, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
+        "te0": te0, "ne0": ne0, "rho_ts": rho_ts, "Te_ts": te_at, "ne_ts": ne_at,
+        "te_target": knobs["te_scale"] * ts["Te_eV"] + knobs["te_offset"],
+        "ne_target": knobs["ne_scale"] * ts["ne"] + knobs["ne_offset"],
+        "state": state, "blend": w,
+        "p_avg_proxy": float(np.mean(E_CHARGE * factor * ne * Te)),
+    }
+
+
 def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state: KineticState,
                pprime_ck, mask_contains_ts: bool, rho_ts: float):
     """Profiles at one time. Returns dict with Te, ne, pprime for the GS table."""
+    if knobs.get("ts_chord") is not None:
+        return _kinetic_ts_interp(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state, pprime_ck, rho_ts)
     if knobs.get("ts_table") is not None:
         return _kinetic_ts_fit(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state, pprime_ck, rho_ts)
     te_edge = knobs["te_edge"]

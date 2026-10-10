@@ -214,8 +214,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
-        if spec.ecrh_channels and not _ecrh_on(experiment, t_next, spec.ecrh_channels):
-            spec = replace(spec, lo=0.0, hi=0.0, rate_per_ms=1.0e3)
+        spec = _ecrh_gate(spec, experiment, t_next)
         fit_st = fit_update(spec, prev, err, dt_ms)
         knobs["sigma_scale"] = spec.sigma_base
         if spec.scalar == "chi_shape":
@@ -707,6 +706,13 @@ def _finish(ctx, state, ev, outer, mix):
     return new, rec
 
 
+def _ecrh_gate(spec, experiment, t_ms: float):
+    """ECCD is held at 0 while every listed gyrotron is off. The gate does not apply to k_σ."""
+    if spec.scalar == "eccd" and spec.ecrh_channels and not _ecrh_on(experiment, t_ms, spec.ecrh_channels):
+        return replace(spec, lo=0.0, hi=0.0, rate_per_ms=1.0e3)
+    return spec
+
+
 def _ecrh_on(experiment, t_ms: float, channels, threshold_kv: float = 10.0, ua_threshold_kv: float = 5.0) -> bool:
     """Any of ``channels`` on at ``t_ms`` (|UK| and |UA| above threshold, nearest shot-file sample)."""
     t = np.asarray(experiment.t_ms, dtype=np.float64)
@@ -886,8 +892,16 @@ def _knobs(cfg, t_ms):
     te0 = cfg.get("transport", "te0_override", default=None)
     ne0 = cfg.get("transport", "ne0_override", default=None)
     ts_table = ts_profile_table(cfg)
+    chord = ts_chord(cfg)
+    if chord is not None:
+        te_shape = "ts_interp"
+    elif ts_table is not None:
+        te_shape = "ts_fit"
+    else:
+        te_shape = str(cfg.get("transport", "te_shape", default="analytic"))
     return {
         "ts_table": ts_table,
+        "ts_chord": chord,
         "te_scale": g("te_scale", 1.0),
         "te_offset": g("te_offset_eV", 0.0),
         "ne_scale": g("ne_scale", 1.0),
@@ -905,7 +919,7 @@ def _knobs(cfg, t_ms):
         "blend_ms": float(cfg.get("transport", "blend_ms", default=5.0)),
         "alpha_te": g("alpha_te", 2.0),
         "beta_te": g("beta_te", 1.5),
-        "te_shape": "ts_fit" if ts_table is not None else str(cfg.get("transport", "te_shape", default="analytic")),
+        "te_shape": te_shape,
         "chi_c": g("chi_shape_c", 3.0),
         "f_rad": g("f_rad", 0.3),
         "te_shape_tau_ms": float(cfg.get("transport", "te_shape_tau_ms", default=10.0)),
@@ -913,23 +927,44 @@ def _knobs(cfg, t_ms):
 
 
 _TS_TABLES: dict = {}
+_TS_CHORDS: dict = {}
 
-PROFILE_MODES = ("point", "ts_fit")
+PROFILE_MODES = ("point", "ts_fit", "ts_interp")
+
+
+def _profile_mode(cfg) -> str:
+    mode = str(cfg.get("transport", "profiles", default="point"))
+    if mode not in PROFILE_MODES:
+        raise ValueError(f"transport.profiles must be one of {PROFILE_MODES}, got {mode!r}")
+    return mode
 
 
 def ts_profile_table(cfg):
     """``transport.profiles``: point (one Thomson point fixes the amplitudes of the configured shapes, the
-    default) or ts_fit (Te, ne shape and amplitude from ``transport.ts_profile.table``, see ts_fit)."""
-    mode = str(cfg.get("transport", "profiles", default="point"))
-    if mode not in PROFILE_MODES:
-        raise ValueError(f"transport.profiles must be one of {PROFILE_MODES}, got {mode!r}")
-    if mode == "point":
+    default), ts_fit (Te, ne from ``transport.ts_profile.table``) or ts_interp (linear in ρ, see ts_chord)."""
+    if _profile_mode(cfg) != "ts_fit":
         return None
     path = str(cfg.path(cfg.get("transport", "ts_profile", "table")))
     if path not in _TS_TABLES:
         from cedes.transport.ts_profile import load_table
         _TS_TABLES[path] = load_table(path)
     return _TS_TABLES[path]
+
+
+def ts_chord(cfg):
+    """``transport.profiles: ts_interp``. Raw chord plus the shot's CEDES ρ map; ρ = 1 is the edge value."""
+    if _profile_mode(cfg) != "ts_interp":
+        return None
+    block = cfg.get("transport", "ts_profile", default={}) or {}
+    raw = str(cfg.path(block["raw"]))
+    rho = str(cfg.path(block["rho"]))
+    edge_te = float(block.get("edge_te_eV", 0.0))
+    edge_ne = float(block.get("edge_ne", 0.0))
+    key = (raw, rho, edge_te, edge_ne)
+    if key not in _TS_CHORDS:
+        from cedes.transport.ts_interp import load_chord
+        _TS_CHORDS[key] = load_chord(raw, rho, edge_te, edge_ne)
+    return _TS_CHORDS[key]
 
 
 def ts_channels(cfg):

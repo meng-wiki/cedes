@@ -51,7 +51,8 @@ def test_fit_spec_eccd_defaults():
 
 def test_ecrh_gate():
     from types import SimpleNamespace
-    from cedes.coupling.step import _ecrh_on
+    from cedes.coupling.ip_fit import fit_spec
+    from cedes.coupling.step import _ecrh_gate, _ecrh_on
     t = np.arange(0.0, 100.0, 1.0)
     uk = np.zeros((t.size, 4))
     ua = np.zeros((t.size, 4))
@@ -59,6 +60,11 @@ def test_ecrh_gate():
     ua[20:60, 3] = 20.0
     e = SimpleNamespace(t_ms=t, ecrh_uk=uk, ecrh_ua=ua)
     assert _ecrh_on(e, 30.0, (0, 3)) and not _ecrh_on(e, 70.0, (0, 3)) and not _ecrh_on(e, 30.0, (0,))
+    eccd = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "ecrh_channels": [0, 3]}}, root=Path(".")), 0.0)
+    sig = fit_spec(Config(raw={"ip_fit": {"scalar": "sigma_corr", "ecrh_channels": [0, 3]}}, root=Path(".")), 0.0)
+    assert _ecrh_gate(eccd, e, 70.0).hi == 0.0
+    held = _ecrh_gate(sig, e, 70.0)
+    assert held.lo == sig.lo and held.hi == sig.hi and held.scalar == "sigma_corr"
 
 
 def test_ts_drop_window_bridges_linearly(tmp_path):
