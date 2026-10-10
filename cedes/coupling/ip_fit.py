@@ -13,6 +13,12 @@ Scalars
     sigma_corr  k_σ(t) multiplying the neoclassical conductivity.
     i_ni        I_NI(t)/|Ip_exp|, a Gaussian non-inductive current in the
                 current diffusion source.
+    eccd        I_ECCD(t)/|Ip_exp| with a uniform toroidal current density
+                over the plasma cross-section, j_ECCD = I_ECCD / S_pol: a
+                spatially constant current density in the flux-diffusion
+                source whose amplitude is a function of time (the form used
+                by the EXL-50U reference simulations, where it is a hand-set
+                table); here the amplitude is fitted. Co-current only (x ≥ 0).
 """
 
 from __future__ import annotations
@@ -21,13 +27,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-SCALARS = ("chi_shape", "sigma_corr", "i_ni")
+SCALARS = ("chi_shape", "sigma_corr", "i_ni", "eccd")
 
 # Plant gain S [1/s per unit scalar] and its sign, bounds, rate limit per ms.
 _DEFAULTS = {
     "chi_shape": dict(gain_per_s=2.0, sign=-1.0, lo=-0.9, hi=6.0, rate_per_ms=0.05),
     "sigma_corr": dict(gain_per_s=7.0, sign=1.0, lo=0.3, hi=3.0, rate_per_ms=0.02),
     "i_ni": dict(gain_per_s=2.0, sign=1.0, lo=0.0, hi=0.4, rate_per_ms=0.01),
+    "eccd": dict(gain_per_s=2.0, sign=1.0, lo=0.0, hi=1.0, rate_per_ms=0.02),
 }
 
 
@@ -79,6 +86,7 @@ def fit_spec(cfg, t_ms: float) -> FitSpec | None:
         "chi_shape": cfg.at("transport", "chi_shape_c", t_ms=t_ms, default=0.0),
         "sigma_corr": 1.0,
         "i_ni": 0.0,
+        "eccd": 0.0,
     }[scalar]
     return FitSpec(
         scalar=scalar,
@@ -138,3 +146,36 @@ def enclosed_ni(rho, i_ni: float, rho0: float, width: float) -> np.ndarray:
     dens = np.exp(-0.5 * ((fine - rho0) / max(width, 1e-3)) ** 2)
     cum = np.concatenate([[0.0], np.cumsum(0.5 * (dens[1:] + dens[:-1]) * np.diff(fine))])
     return float(i_ni) * np.interp(rho, fine, cum / max(cum[-1], 1e-300))
+
+
+def area_fraction(V, R_geo, rho_out=None, rho=None) -> np.ndarray:
+    """S(ρ)/S(1): poloidal area enclosed by each surface, normalised.
+
+    S(ρ) = V(ρ) / (2π R_c(ρ)) with the surface's geometric centre for the area
+    centroid (Pappus). Evaluated at ``rho_out`` by interpolation when given.
+    """
+    V = np.asarray(V, dtype=np.float64)
+    R = np.maximum(np.asarray(R_geo, dtype=np.float64), 1e-6)
+    S = np.maximum.accumulate(np.maximum(V / (2.0 * np.pi * R), 0.0))
+    f = S / max(float(S[-1]), 1e-30)
+    if rho_out is None:
+        return f
+    return np.interp(np.asarray(rho_out, dtype=np.float64), np.asarray(rho, dtype=np.float64), f)
+
+
+def poloidal_area(V, R_geo) -> float:
+    return float(np.asarray(V)[-1] / (2.0 * np.pi * max(float(np.asarray(R_geo)[-1]), 1e-6)))
+
+
+def uniform_enclosed(rho, V, R_geo, I: float) -> np.ndarray:
+    """I_ECCD enclosed by each node for a uniform current density over the cross-section."""
+    return float(I) * area_fraction(V, R_geo)
+
+
+def uniform_source(rho, F, V, R_geo, I: float) -> np.ndarray:
+    """s_j = ΔI_j / F_j on the control volumes for the uniform current density."""
+    rho = np.asarray(rho, dtype=np.float64)
+    edges = np.concatenate([[0.0], 0.5 * (rho[1:] + rho[:-1]), [1.0]])
+    dI = float(I) * np.diff(area_fraction(V, R_geo, edges, rho))
+    F = np.asarray(F, dtype=np.float64)
+    return dI / np.where(np.abs(F) > 1e-8, F, 1e-8)

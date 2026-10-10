@@ -22,7 +22,8 @@ from cedes.equilibrium.static import solve_coupled
 from cedes.equilibrium.interp import sample_psi
 from cedes.transport.neoclassical import coeff_from_cfg, sauter_sigma, zeff_of
 from cedes.coupling.ip_fit import (
-    FitState, enclosed_ni, fit_spec, fit_update, gaussian_source, relative_error,
+    FitState, enclosed_ni, fit_spec, fit_update, gaussian_source, poloidal_area, relative_error,
+    uniform_enclosed, uniform_source,
 )
 from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
 from cedes.cde.sawtooth import (
@@ -102,6 +103,7 @@ class StepRecord:
     rho_mix: float = 0.0
     rho_q1: float = 0.0
     s1: float = 0.0
+    s_pol: float = 0.0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -310,7 +312,9 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     )
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
     ni_enc = None
-    if ctx.i_ni != 0.0:
+    if ctx.i_ni != 0.0 and ctx.spec.scalar == "eccd":
+        ni_enc = uniform_enclosed(geo.rho, geo.V, geo.R_geo_s, ctx.i_ni)
+    elif ctx.i_ni != 0.0:
         ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
     for c in ctx.ni_src:
         e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
@@ -338,7 +342,9 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
     u_old = np.asarray(state.u, dtype=np.float64)
     s_src = np.zeros_like(u_old)
-    if ctx.i_ni != 0.0:
+    if ctx.i_ni != 0.0 and ctx.spec.scalar == "eccd":
+        s_src = uniform_source(geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni)
+    elif ctx.i_ni != 0.0:
         s_src = gaussian_source(geo.rho, geo.F, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
     for c in ctx.ni_src:
         s_src = s_src + ni_source(geo.rho, geo.F, c["I_A"], c["kind"], c["rho0"], c["width"])
@@ -680,6 +686,7 @@ def _finish(ctx, state, ev, outer, mix):
         outer_res=float(outer["outer_res"]), picard=bool(outer["picard"]),
         n_newton_tot=int(outer["n_newton_tot"]), saw=bool(saw_hit),
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
+        s_pol=float(poloidal_area(geo.V, geo.R_geo_s)),
     )
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     if not (lo <= abs(out.Ip) <= hi):
