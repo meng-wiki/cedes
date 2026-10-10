@@ -307,9 +307,11 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                              mask, geo, cfg)
     s_ch = _s_channels(psi, tables, float(psi_A), float(psi_B), ctx.ts_channels)
+    # The chord reads this step's √ψ_N. A copy keeps the stored map available for the next call.
+    kin_knobs = knobs if s_ch is None or knobs.get("ts_chord") is None else {**knobs, "s_ch": s_ch}
     kin_in = ctx.kin_state
     kin = kinetic_at(
-        geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+        geo.rho, geo.s, ctx.t_next, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
         kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
     )
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
@@ -336,7 +338,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         f_new = relax(ctx.f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
         kin_in = replace(kin_in, te_shape=f_new)
         kin = kinetic_at(
-            geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+            geo.rho, geo.s, ctx.t_next, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
             kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
         sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
@@ -952,7 +954,11 @@ def ts_profile_table(cfg):
 
 
 def ts_chord(cfg):
-    """``transport.profiles: ts_interp``. Raw chord plus the shot's CEDES ρ map; ρ = 1 is the edge value."""
+    """``transport.profiles: ts_interp``. Raw chord; ρ = 1 is the edge value.
+
+    After switch 1 the step passes the current √ψ_N. ``rho_<shot>.npz`` is the fallback
+    used when that √ψ_N is absent.
+    """
     if _profile_mode(cfg) != "ts_interp":
         return None
     block = cfg.get("transport", "ts_profile", default={}) or {}

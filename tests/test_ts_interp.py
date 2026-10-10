@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from cedes.transport.ts_interp import load_chord
+from cedes.transport.ts_interp import load_chord, rho_from_s
 
 
 def _rho_map(path: Path, n_ch: int, s_ch: np.ndarray) -> None:
@@ -134,3 +134,50 @@ def test_outlier_beyond_neighbours_is_removed(tmp_path):
     ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"))
     _, ky = ch.knots("te", 600.0)
     assert np.max(ky) < 600.0
+
+
+def test_live_rho_puts_the_axis_channel_on_axis(tmp_path):
+    # Stored map holds Te = 0.78 keV from the axis out to ρ = 0.46.
+    # The live map puts that same channel on the magnetic axis.
+    s_ch = np.array([0.46, 0.70, 0.85])
+    _rho_map(tmp_path / "rho.npz", 3, s_ch)
+    te = {0.0: [0.78, 0.40, 0.20], 0.2: [0.78, 0.40, 0.20]}
+    ne = {0.0: [0.4, 0.3, 0.2], 0.2: [0.4, 0.3, 0.2]}
+    _frame([0.0, 0.2], 3, te, ne).to_csv(tmp_path / "ts.csv", index=False)
+    ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"))
+    y_old, _ = ch.on_rho("te", 600.0, np.array([0.0, 0.20]))
+    assert y_old == pytest.approx([780.0, 780.0])
+    s_nodes = np.linspace(0.0, 1.0, 11)
+    rho_ch = rho_from_s(np.array([0.0, 0.40, 0.70]), s_nodes, s_nodes)
+    kr, ky = ch.knots("te", 600.0, rho_ch=rho_ch)
+    assert kr[0] == pytest.approx(0.0)
+    assert ky[0] == pytest.approx(780.0)
+    y_new, _ = ch.on_rho("te", 600.0, np.array([0.0, 0.20]), rho_ch=rho_ch)
+    assert y_new[0] == pytest.approx(780.0)
+    assert y_new[1] == pytest.approx(780.0 + (400.0 - 780.0) * (0.20 / 0.40))
+
+
+def test_live_rho_ignores_the_stored_hollow_rewrite(tmp_path):
+    s_ch = np.array([0.05, 0.15, 0.25, 0.55, 0.70, 0.85])
+    _rho_map(tmp_path / "rho.npz", 6, s_ch)
+    hollow = [0.10, 0.12, 0.11, 0.80, 0.70, 0.60]
+    peaked = [0.90, 0.80, 0.70, 0.40, 0.30, 0.20]
+    te = {0.02: hollow, 0.10: peaked}
+    ne = {0.02: [0.2] * 6, 0.10: [0.4] * 6}
+    _frame([0.02, 0.10], 6, te, ne).to_csv(tmp_path / "ts.csv", index=False)
+    ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"))
+    assert ch.hollow_times_ms() == [520.0]
+    kr, ky = ch.knots("te", 520.0)
+    assert np.all(ky[:-1] == pytest.approx(ky[0]))
+    # Live ρ reverses the chord: the 0.60 keV channel sits at ρ = 0.05, so the core is that point.
+    rho_live = np.array([0.85, 0.70, 0.55, 0.25, 0.15, 0.05])
+    y, _ = ch.on_rho("te", 520.0, np.array([0.0]), rho_ch=rho_live)
+    assert y[0] == pytest.approx(600.0)
+
+
+def test_sqrt_psi_above_one_is_outside(tmp_path):
+    s = np.linspace(0.0, 1.0, 5)
+    rho = rho_from_s(np.array([0.0, 0.5, 1.2]), s, s)
+    assert rho[0] == pytest.approx(0.0)
+    assert rho[1] == pytest.approx(0.5)
+    assert np.isnan(rho[2])
