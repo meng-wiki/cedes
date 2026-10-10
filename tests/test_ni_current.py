@@ -146,3 +146,12 @@ def test_step_ni_source_raises_current_from_checkpoint():
     assert ip["on"].i_ni == pytest.approx(5e3) and ip["off"].i_ni == 0.0
     assert ip["on"].Ip > ip["off"].Ip
     assert ip["on"].vloop < ip["off"].vloop
+
+
+def test_ee_capped_smooth_limit():
+    from cedes.transport.ni_current import ee_capped
+    assert ee_capped(1.0e5, 5.0e4, 0.0) == 1.0e5
+    assert ee_capped(1.0e3, 4.0e5, 0.5) == pytest.approx(1.0e3, rel=1e-9)
+    assert ee_capped(1.0e6, 5.0e4, 0.5) == pytest.approx(2.5e4, rel=1e-3)
+    x = [ee_capped(i, 5.0e4, 0.5) for i in np.linspace(0.0, 2.0e5, 50)]
+    assert np.all(np.diff(x) >= 0.0) and max(x) < 2.5e4

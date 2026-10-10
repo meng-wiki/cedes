@@ -80,11 +80,20 @@ startup:
 # 爬升段（python -m cedes.startup.rampup，S4 起）：相 A/B 电路 → 开关 1（种子电流 → 自由边界平衡 C0）
 # → coupling.step.advance。rampup.step 合并进本文件后作为爬升段的步配置（平顶段配置不变）。
 rampup:
-  t_end_ms: 800
+  # 开关 2 在 14795 上由“平台后 50 ms”强制（约 844 ms），跑到 860 ms 才包含过渡段。
+  t_end_ms: 860
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
   c0: {}
-  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02}
+  # 救援：在 min_ms 仍失败的步继续减半到 rescue_min_ms，最后一次把 outer_accept 放宽到 rescue_accept（记为 rescued）。
+  # 14793 在开关 1 后（510–515 ms）和 560–600 ms 等离子体被压向内侧时需要。
+  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625}
+  ip_target: synthetic
+  # 开关 2（方案 5.7 节）：Ip ≥ 0.95 I_flat（IP_REF 平台）、40 ms 爬升率 < 2/s、li 与 q95 稳定、GS 健康，
+  # 连续 20 ms；平台后 50 ms 强制。之后 20 ms 内把 rampup.step 线性过渡到 rampup.flattop，步长固定 1 ms。
+  switch2: {newton_ref: 2}
+  flattop:
+    solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 8, outer_accept: 0.01}
   step:
     solver:
       # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
@@ -98,15 +107,30 @@ rampup:
       measured_before_start: true
     transport:
       te_shape: analytic
-    ip_fit: off
+      # β=2 比 β=1 更峰化，li 由 0.82 升到 0.87，14795 的 800 ms R_out 由 1.255 m 变为 1.298 m（EFIT 1.296 m）。
+      beta_te: 2.0
+    # 解释模式：σ 修正跟踪合成 Ip（IP_EXP − 拾取，rampup.ip_target）；拟合值是“缺失物理”的诊断量。
+    # 自由运行用 --set rampup.step.ip_fit=off。
+    # 爬升初期 Ip 每毫秒变 5–10%，平顶的 10 ms、0.02/ms 跟不上（14795 在 545–560 ms 落后 30%）。
+    # rate_per_ms 0.2/0.3/0.5 在 k_ee=0.02 下结果相同（限速不起作用）；k_ee=0 时 0.5 会失稳。
+    ip_fit:
+      scalar: sigma_corr
+      tau_ms: 5
+      rate_per_ms: 0.3
+      max: 10
+      sigma_base: 1.0
     # 非感应电流（cedes/transport/ni_current.py）：ECCD（ζ 取文献值，按入射角 sin θ/sin 30° 缩放）
-    # 加高能电子 0D 储能模型；k_ee 是唯一的标定量（S6 在 14795 上定）。
+    # 加高能电子 0D 储能模型；k_ee 是唯一的标定量，S6 在 14795 上定为 0.03 并冻结。
+    # 不设上限时 k_ee ≥ 0.025 在开关 1 后 I_EE > Ip、步失败；ee_frac_max 把 I_EE 平滑地限制在 0.5 Ip。
+    # 在 β=2、上限 0.5 下 14795 的 k_ee 扫描：0.01、0.05 分别在 576、600 ms 失败；0.02 与 0.03 都通过验收，
+    # 600–800 ms R_out 对 EFIT 的均方根相同（9 cm，主要来自 600–660 ms），0.03 的平均 σ 修正较小（3.5 对 3.7）。
     ni_current:
       enabled: true
       zeta: 0.2
       eta_abs: 0.5
       E_fast_eV: 5.0e4
-      k_ee: 0.0
+      k_ee: 0.03
+      ee_frac_max: 0.5
       channels:
         # 28 GHz 一次谐波、50 GHz 二次谐波，F≈0.6 T·m 时分别在 R≈0.60、0.67 m。
         - {index: 0, freq_ghz: 28, power_kw: 160, theta_deg: 10, harmonic: 1}

@@ -240,6 +240,29 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-en
 - **自举**：PR #11 的 Sauter/Redl（`cde.bootstrap`），本栈中 cherry-pick 进来，默认关闭。
 - 自由运行（不拟合 Ip）到 560 ms：\(k_{EE}\)=0.005 时 14795、14794 的合成 Ip 在 545 ms 前与实验相差 <10%，14793 在 520 ms 前后等离子体离开内限制器而失败；\(k_{EE}\)=0 时 14794 到 560 ms，14795、14793 失败。自由模式对 I_NI 剖面很敏感，所以 S6 的主方案用合成 Ip 拟合。
 
+### 爬升整合、开关 2 与 800 ms 验收（S6）
+
+```bash
+python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795      # 0 → 860 ms，约 4–7 min
+python -m cedes.startup.report --run 14795=runs/rampup_14795 --ref data/dina_reference --ref-label DINA \
+    --json runs/report.json --figure runs/figures
+```
+
+- **解释模式**（主方案）：`rampup.step.ip_fit` 用 σ 修正（τ 5 ms、限速 0.3/ms、上限 10）跟踪合成 Ip。目标是 IP_EXP − 拾取（`PlasmaIpTarget`，拾取取每步开始时的被动电流），所以合成 Ip = 等离子体 Ip + 拾取直接对 IP_EXP。拟合值是缺失物理的诊断量。
+- **冻结设置**（在 14795 上定，原样用于 14793/14794）：\(k_{EE}\)=0.03，`ee_frac_max` 0.5（I_EE 平滑限制在 0.5 Ip；不限时开关 1 后 I_EE > Ip、步失败）；爬升段 Te 用解析形状 α=2、β=2（β=1 时 li 约 0.82，800 ms 的 R_out 偏小 4 cm）；dt 0.25–1 ms，在 0.25 ms 仍失败的步继续减半到 0.0625 ms，最后一次把外迭代接受门限放宽到 0.1（`rampup.dt.rescue_*`，三炮共 1 步）。
+- **开关 2**（`switching.switch2_conditions`，方案 5.7 节的门限不变）：三炮都是平台后 50 ms 强制（约 844 ms）。Ip、爬升率、q95 和 GS 健康都已满足，只有 li 在 20 ms 内仍变化 0.02–0.03（电流扩散未完成）。之后 20 ms 内把 `rampup.step` 线性过渡到 `rampup.flattop`（`blend_config`），步长固定 1 ms。`rampup.switch2.force_ms` 只用于不敏感性测试。
+- **800 ms 验收**（`rampup.acceptance`，EFIT 用 `compare.efit_for` 的 10 ms 对齐表）：
+
+| 炮 | 合成 Ip（20 ms 平均）/ 实验 | R_in − EFIT | R_out − EFIT | κ / EFIT | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| 14795 | 498.3 / 494.7 kA（+0.74%） | +0.003 m | +0.001 m | 1.66 / 1.60 | 通过 |
+| 14793 | 509.3 / 497.6 kA（+2.37%） | +0.002 m | −0.054 m | 1.62 / 1.56 | R_out 超 4 mm |
+| 14794 | 508.8 / 498.3 kA（+2.10%） | +0.002 m | −0.039 m | 1.63 / 1.58 | 通过 |
+
+  DINA 同一时刻：Ip −2.8%、+0.4%、+3.4%，R_out −0.011、−0.049、−0.006 m。
+- 自由模式（`--set rampup.step.ip_fit=off`，σ 固定为 14795 的平均修正 3.5）在 14795 上能跑到 860 ms，但 800 ms Ip +7%、R_out 贴外壁（+0.054 m），不能作验收方案。
+- `surfaces._inner_fix`：爬升初期近轴磁面会塌缩（q≈1e-11），这些面改用近轴标度（q、⟨1/R²⟩ 不变，V ∝ s²，L ∝ s）；平顶段结果逐位不变。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -315,8 +338,9 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-en
 | `startup/initial_eq.py` | S4：C0 初始平衡（种子磁通起步、电流延拓、压强与位置调整、临界电流） |
 | `startup/switching.py` | 开关 1 探测与判据、保持计数；开关 2 判据 |
 | `startup/handover.py` | 静态平衡 → `State`（电流剖面、压强、TS 的 Te/ne） |
-| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）→ 爬升推进，写 `rampup.csv`、`rampup_summary.json` |
-| `startup/figures.py` | 拾取对比图、真空场图、真空室标定图、相 B 图、开关 1 图（SVG，字号 ≥13 pt） |
+| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）→ 爬升推进（合成 Ip 目标、步救援）→ 开关 2 与设置过渡，写 `rampup.csv`、`rampup_summary.json` 和 800 ms 验收 |
+| `startup/report.py` | `python -m cedes.startup.report`：由运行目录算 800 ms 验收表、参考模拟对照，并画爬升图 |
+| `startup/figures.py` | 拾取对比图、真空场图、真空室标定图、相 B 图、开关 1 图、爬升图、σ 修正与 I_NI 图（SVG，字号 ≥13 pt） |
 
 ### `cedes/io/`、`machine/`
 
@@ -365,7 +389,8 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 --t-en
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
 | `tests/test_phase_b.py` | Spitzer、Voronov、IPB98 指数；无源时 0D 粒子与能量守恒；种子自感与中心；电路退化为相 A 且对 Ip 线性；三炮相 B 回归（Ip、拾取自洽、ne 对 TS） |
-| `tests/test_ni_current.py` | ECCD 手算值、慢化时间与密度标度、约束份额、共振层映射与谐波选择、剖面守恒、W 的平衡与衰减、通道与符号、800 ms 存点上 `ni_source` 开关对比 |
+| `tests/test_ni_current.py` | ECCD 手算值、慢化时间与密度标度、约束份额、共振层映射与谐波选择、剖面守恒、W 的平衡与衰减、通道与符号、I_EE 平滑上限、800 ms 存点上 `ni_source` 开关对比 |
 | `tests/test_rampup_s4.py` | 延拓阶梯与剖面归一、保持计数、开关 1 参数与回退、开关 2 判据、自适应步长、步配置合并；14795 开关 1 由判据触发、交接守恒与第一步 |
+| `tests/test_rampup_s6.py` | 设置过渡的插值与切换、合成 Ip 目标、800 ms 验收表（20 ms 平均、EFIT 对齐与缺测）、步减半与救援、参考模拟的窗口平均、近轴磁面修补 |
 | `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
