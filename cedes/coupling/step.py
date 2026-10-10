@@ -214,7 +214,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
-        if spec.ecrh_channels and not _ecrh_on(experiment, t_next, spec.ecrh_channels):
+        if spec.scalar == "eccd" and spec.ecrh_channels and not _ecrh_on(experiment, t_next, spec.ecrh_channels):
             spec = replace(spec, lo=0.0, hi=0.0, rate_per_ms=1.0e3)
         fit_st = fit_update(spec, prev, err, dt_ms)
         knobs["sigma_scale"] = spec.sigma_base
