@@ -59,7 +59,8 @@ def prepare(cfg: Config, t1_ms: float) -> dict:
     ab = run_ab(c)
     tables = ab["tables"]
     tj = tables.to_jax()
-    ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot)
+    ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot,
+                 cfg.get("transport", "ts", "te_drop_ms", default=None))
     R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
     from cedes.startup.__main__ import vessel_r_scale
     r = vessel_r_scale(cfg.get("startup", default={}) or {}, ab["machine"].passives)
@@ -242,6 +243,8 @@ class Stepper:
     def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None, target: PlasmaIpTarget | None = None):
         self.ctx, self.scfg, self.ni, self.rec, self.target = ctx, scfg, ni, rec0, target
         self.rows, self.synth, self.halved, self.ni_log = [], [], [], []
+        # (t_ms, I_ni, {rho, S, I_enc}) about every 10 ms, for the deposition-profile figure.
+        self.profiles = []
         self.rescue_accept = None
         self.rescue_min_ms = None
 
@@ -254,7 +257,8 @@ class Stepper:
         comps = []
         if self.ni is not None and self.rec is not None:
             comps = self.ni.components(state.t_ms, self.rec, state.F_edge, **self.shapes(state.t_ms))
-        cfg_i = self.scfg if not comps else Config(raw={**self.scfg.raw, "ni_source": comps}, root=self.scfg.root)
+        applied = comps if (self.ni is None or self.ni.par.apply) else []
+        cfg_i = self.scfg if not applied else Config(raw={**self.scfg.raw, "ni_source": applied}, root=self.scfg.root)
         ctx = self.ctx
         if self.target is not None:
             self.target.offset = _sensor_pickup(self.ctx, state.I_e)
@@ -267,6 +271,10 @@ class Stepper:
             self.ni.update(state.t_ms, st.t_ms, r, sh["alpha_ne"], sh["beta_ne"])
         self.rec = r
         self.rows.extend(recs)
+        for x in recs:
+            p = getattr(x, "profile", None)
+            if p is not None and (not self.profiles or np.floor(x.t_ms / 10.0 + 1e-9) > np.floor(self.profiles[-1][0] / 10.0 + 1e-9)):
+                self.profiles.append((float(x.t_ms), float(x.i_ni), p))
         self.synth.extend([x.Ip + _sensor_pickup(self.ctx, st.I_e) for x in recs])
         self.halved.extend([halved] * len(recs))
         ec = [c for c in comps if c.get("channel") != "ee"]
@@ -439,6 +447,7 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
             ni = stp.ni_log[-1]
             print(f"t={r.t_ms:.1f} Ip={r.Ip/1e3:.1f} synth={stp.synth[-1]/1e3:.1f} exp={ip_exp/1e3:.1f} kA "
                   f"NI={ni['I_eccd']/1e3:.1f}+{ni['I_ee']/1e3:.1f} kA fit={r.fit:.3f} "
+                  f"I_ni={r.i_ni/1e3:.1f} kA j_ni={r.i_ni/max(r.s_pol, 1e-6)/1e3:.0f} kA/m² "
                   f"R_in={r.R_in:.3f} R_out={r.R_out:.3f} Z={r.Z_A*1e3:.1f} mm dt={dt:.2f} {walls[-1]:.2f}s", flush=True)
     out["state"] = state
     out["wall_loop_s"] = float(np.sum(walls))
@@ -503,6 +512,7 @@ def table_of(out: dict):
     df["Ip_synth"] = stp.synth
     df["ip_exp"] = np.interp(df.t_ms, exp.t_ms, exp.Ip)
     df["halved"] = stp.halved
+    df["j_ni"] = df.i_ni / df.s_pol.where(df.s_pol > 0)
     for k in ("I_eccd", "I_ee", "W_ee", "rho_eccd"):
         df[k] = [x[k] for x in stp.ni_log]
     return df
@@ -532,6 +542,11 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         if k in out:
             summary[k] = out[k]
     (od / "rampup_summary.json").write_text(json.dumps(_jsonable(summary), indent=2, ensure_ascii=False))
+    pr = out["stepper"].profiles
+    if pr:
+        np.savez(od / "profiles.npz", t_ms=np.array([p[0] for p in pr]), i_ni=np.array([p[1] for p in pr]),
+                 rho=np.stack([p[2]["rho"] for p in pr]), S=np.stack([p[2]["S"] for p in pr]),
+                 I_enc=np.stack([p[2]["I_enc"] for p in pr]))
     out["state"].save(od / f"checkpoint_{int(round(out['state'].t_ms))}ms")
 
 

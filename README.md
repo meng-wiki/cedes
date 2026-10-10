@@ -263,6 +263,22 @@ python -m cedes.startup.report --run 14795=runs/rampup_14795 --ref data/dina_ref
 - 自由模式（`--set rampup.step.ip_fit=off`，σ 固定为 14795 的平均修正 3.5）在 14795 上能跑到 860 ms，但 800 ms Ip +7%、R_out 贴外壁（+0.054 m），不能作验收方案。
 - `surfaces._inner_fix`：爬升初期近轴磁面会塌缩（q≈1e-11），这些面改用近轴标度（q、⟨1/R²⟩ 不变，V ∝ s²，L ∝ s）；平顶段结果逐位不变。
 
+### ECCD 形式的 Ip 拟合与全程放电
+
+```bash
+python -m cedes.startup.rampup configs/14795.yaml --out runs/full_14795        # 0 → 1220 ms，约 7 min
+python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --out media/full-discharge-14795 \
+    --ref data/dina_reference --ref-label DINA --ref-eccd data/exl50u/reference/eccd_14795.csv --json errors.json
+```
+
+- **取消 σ 修正**：`rampup.step.ip_fit.scalar: eccd`，`sigma_base` 1（Sauter 电导不乘因子）。
+- **模型形式**取 DINA-IMAS 的 EXL-50U 设置：ECCD 是电流扩散方程里的非感应源，环向电流密度在等离子体截面上均匀，\(j_{ECCD}=I_{ECCD}/S_{pol}\)，\(S(\rho)=V(\rho)/(2\pi R_c(\rho))\)（Pappus），幅值是时间函数。DINA 的幅值是手给的时间表，这里改为 PI 拟合 \(x=I_{ECCD}/|I_{p,exp}|\in[0,1]\)（τ 5 ms、限速 0.05/ms），只能同向（x ≥ 0）。`ecrh_channels: [0, 3]` 时两路回旋管都关的时刻 x 置 0。实现见 `coupling/ip_fit.py` 的 `uniform_enclosed`、`uniform_source`。
+- S5 的物理估计（ζ 模型 ECCD 与高能电子）改为只诊断（`ni_current.apply: false`），写进 `rampup.csv` 的 `I_eccd`、`I_ee`，不进电流扩散。
+- Te 形状回到默认 α=2、β=1（S6 的 β=2 是配 σ 修正为 R_out 选的）。14795 的 TS 在 540、560 ms 为 110、140 eV，580 ms 跳到 740 eV（Ip 不变），`transport.ts.te_drop_ms: [530, 570]` 让这两点不用，在两侧之间线性过渡（只对爬升驱动生效）。
+- 开关 2 后 20 ms 过渡到 `rampup.flattop` 的求解器设置，一直跑到 1220 ms（IP_REF 平顶结束）。`rampup.csv` 新增 `s_pol`、`j_ni`，`profiles.npz` 每 10 ms 存一组 ρ、S(ρ)、I_enc(ρ)。
+- 三炮 0 → 1220 ms 都一次跑通（无救援步，开关 1 在 510–513 ms，开关 2 在约 844 ms），墙钟 403–427 s。800 ms Ip（20 ms 平均）误差 +0.01%、+0.11%、+0.06%；R_out − EFIT 为 −0.080（14795）、−0.165（14793）、−0.156 m（14794），不满足 0.05 m 门限。
+- 拟合的 ECCD（14795）：560–600 ms 约 60 kA（DINA 表 50 kA），600–850 ms 90–120 kA（约 30% Ip，DINA 28–40 kA），900–1100 ms 约 0，1100–1200 ms 44 kA（DINA 65 kA）。600–850 ms 的量是 ζ 模型 ECCD 的约 10 倍，说明这一段缺的主要是欧姆电导，不是 ECCD。均匀 j 的 ECCD 把电流剖面拉平（800 ms li 0.75，S6 为 0.93），这是 R_out 偏小的主要原因。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -316,9 +332,9 @@ python -m cedes.startup.report --run 14795=runs/rampup_14795 --ref data/dina_ref
 | `transport/ni_current.py` | S5：ECCD、高能电子 0D 储能、`ni_source` 剖面（高斯、抛物） |
 | `transport/bootstrap.py` | 自举电流（Sauter 1999 / Redl 2021，精确 f_t）及其在电流扩散中的控制体源项 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
-| `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
+| `transport/ts.py` | 读取汤姆孙散射时间序列（可去掉一段 Te 点），并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
-| `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni），以及高斯非感应源 |
+| `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni / eccd），高斯非感应源和截面上均匀的 ECCD 源 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
 | `cde/sawtooth.py` | 锯齿：q₀ 钳制，以及螺旋通量守恒的 Kadomtsev 完全重联和 Te、ne 形状的体积平均混合 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
@@ -340,6 +356,7 @@ python -m cedes.startup.report --run 14795=runs/rampup_14795 --ref data/dina_ref
 | `startup/handover.py` | 静态平衡 → `State`（电流剖面、压强、TS 的 Te/ne） |
 | `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）→ 爬升推进（合成 Ip 目标、步救援）→ 开关 2 与设置过渡，写 `rampup.csv`、`rampup_summary.json` 和 800 ms 验收 |
 | `startup/report.py` | `python -m cedes.startup.report`：由运行目录算 800 ms 验收表、参考模拟对照，并画爬升图 |
+| `startup/discharge_figures.py` | `python -m cedes.startup.discharge_figures`：全程放电的 Ip、R_min、R_max、κ、Z、ECCD 图（各一个 SVG）和误差表 |
 | `startup/figures.py` | 拾取对比图、真空场图、真空室标定图、相 B 图、开关 1 图、爬升图、σ 修正与 I_NI 图（SVG，字号 ≥13 pt） |
 
 ### `cedes/io/`、`machine/`
@@ -372,6 +389,7 @@ python -m cedes.startup.report --run 14795=runs/rampup_14795 --ref data/dina_ref
 | `data/exl50u/machine/gridrange.flat` | 计算网格的 R、Z 范围和点数 |
 | `data/exl50u/machine/pf_turns.dat` | 各回路匝数 |
 | `data/exl50u/reference/14795_v01_800_900/evolution_summary.csv` | 800–900 ms 的参考演化，供指标对比 |
+| `data/exl50u/reference/eccd_14795.csv` | 参考模拟 14795 的 ECCD 幅值表（截面上均匀的 j，A/m²），供 ECCD 图叠加 |
 | `data/exl50u/tables_cache/tables_dc7ed3d485defa3e.npz` | 已算好的电感与格林函数表 |
 
 ### 测试
@@ -392,5 +410,6 @@ python -m cedes.startup.report --run 14795=runs/rampup_14795 --ref data/dina_ref
 | `tests/test_ni_current.py` | ECCD 手算值、慢化时间与密度标度、约束份额、共振层映射与谐波选择、剖面守恒、W 的平衡与衰减、通道与符号、I_EE 平滑上限、800 ms 存点上 `ni_source` 开关对比 |
 | `tests/test_rampup_s4.py` | 延拓阶梯与剖面归一、保持计数、开关 1 参数与回退、开关 2 判据、自适应步长、步配置合并；14795 开关 1 由判据触发、交接守恒与第一步 |
 | `tests/test_rampup_s6.py` | 设置过渡的插值与切换、合成 Ip 目标、800 ms 验收表（20 ms 平均、EFIT 对齐与缺测）、步减半与救援、参考模拟的窗口平均、近轴磁面修补 |
+| `tests/test_eccd_fit.py` | 均匀 ECCD 源的面积分数与电流守恒、`eccd` 拟合默认值、ECRH 开关门控、TS 去点后的线性过渡、NI 诊断开关 |
 | `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
