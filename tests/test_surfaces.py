@@ -37,6 +37,10 @@ def test_circular_integrals_and_trapped_fraction():
     assert np.max(np.abs(V - V_ref) / V_ref) < 0.005
     assert np.max(np.abs(inv - inv_ref) / inv_ref) < 0.005
     assert np.max(np.abs(D - D_ref) / D_ref) < 0.005
+    # ∮ R|∇ψ| dl with |∇ψ| = 2Δψ r/a² and ∮R dl = 2πR0 r.
+    G_ref = dpsi * 2.0 * r ** 2 / a ** 2 * TWOPI * R0
+    G = np.asarray(geo["G"])[m]
+    assert np.max(np.abs(G - G_ref) / G_ref) < 0.005
     # Edge inverse aspect ratio is a/R0 = 0.01. Collisionless circular limit ≈ 1.46 √ε.
     eps = float(np.asarray(geo["eps"])[-1])
     ft = float(np.asarray(geo["f_t"])[-1])

@@ -121,6 +121,7 @@ def _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B):
         W = jnp.maximum(jnp.sum(w), 1e-30)
         A = jnp.sum(dl / (r * gpsi))
         D = jnp.sum(gpsi / r * dl)
+        G = jnp.sum(r * gpsi * dl)
         V = PI * jnp.abs(jnp.sum(r ** 2 * dZ))
         q = F[k] * A / TWOPI
         B2 = jnp.sum(B ** 2 * w) / W
@@ -139,7 +140,7 @@ def _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B):
         integral = jnp.sum(wgt * vmap(integrand)(lam))
         f_t = 1.0 - 0.75 * B2 * integral
         return {
-            "q": q, "V": V, "D": D, "A": A,
+            "q": q, "V": V, "D": D, "G": G, "A": A,
             "inv_r2": jnp.sum(w / r ** 2) / W,
             "B2": B2, "f_t": f_t,
             "R_in": jnp.min(rs), "R_out": jnp.max(rs),
@@ -159,7 +160,7 @@ def _axis_fix(surf, s, F_edge, R_A):
     for key in keys_even:
         y0 = _lagrange0(surf[key][1], surf[key][2], surf[key][3], x[1], x[2], x[3])
         out[key] = surf[key].at[0].set(y0)
-    for key in ("V", "D", "A", "L"):
+    for key in ("V", "D", "G", "A", "L"):
         out[key] = surf[key].at[0].set(0.0)
     out["f_t"] = surf["f_t"].at[0].set(0.0)
     out["R_in"] = surf["R_in"].at[0].set(R_A)
@@ -208,7 +209,7 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
     mono = jnp.all(jnp.diff(rho) > 1e-8)
     return {
         "R_s": R_s, "Z_s": Z_s, "s": s, "psiN": psiN, "F": F, "q": q,
-        "V": surf["V"], "D": D, "K": K, "rho": rho, "Phi": Phi, "Phi_b": Phi_b,
+        "V": surf["V"], "D": D, "G": surf["G"], "K": K, "rho": rho, "Phi": Phi, "Phi_b": Phi_b,
         "inv_r2": surf["inv_r2"], "f_t": jnp.clip(surf["f_t"], 0.0, 0.99),
         "eps": surf["eps"], "R_in": surf["R_in"], "R_out": surf["R_out"],
         "Z_min": surf["Z_min"], "Z_max": surf["Z_max"],

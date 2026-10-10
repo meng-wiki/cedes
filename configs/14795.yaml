@@ -74,7 +74,16 @@ transport:
   ne_offset: 0.0
   te0_override: null
   ne0_override: null
-  # 演化使用这里的 α、β。单个数全程不变，写成 [[t_ms, 值], ...] 则按时间插值。
+  # Te 形状：ohmic 由欧姆功率平衡求形状，TS 点只定幅值；analytic 用下面的 α、β。
+  te_shape: ohmic
+  # χ_e ∝ 1 + c ρ²。c 越大越峰化。c<0 让芯部 χ 偏大，暂时代替缺失的锯齿混合。
+  chi_shape_c: -0.6
+  # 辐射份额，只改变 χ 幅值和 τ_E 诊断，不改变形状。
+  f_rad: 0.3
+  # 形状的一阶松弛时间，量级取 τ_E。
+  te_shape_tau_ms: 10
+  # te_shape: analytic 时演化使用这里的 α、β；ohmic 时只用作第一步的初始形状。
+  # 单个数全程不变，写成 [[t_ms, 值], ...] 则按时间插值。
   alpha_te: 2. # 大于等于 2，否则 p′ 在磁轴发散
   beta_te: 1. # 大于等于 1
   te_edge_eV: 20

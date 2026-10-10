@@ -9,7 +9,8 @@ COLUMNS = [
     "delta_u", "delta_l", "volume", "beta_p", "li1", "li2", "li3", "q0", "q95",
     "te0", "ne0", "rho_ts", "te_ts", "ne_ts", "te_target", "ne_target",
     "vloop", "p_ohm", "v_vs", "i_vs", "i13", "i_ves", "Phi_b",
-    "n_newton", "n_gmres", "n_geo",
+    "n_newton", "n_gmres", "n_geo", "converged",
+    "chi_c", "chi0", "te_peak", "tau_e_ms", "p_oh_shape",
 ]
 
 
