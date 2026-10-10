@@ -83,6 +83,25 @@ startup:
       E_iz_eV: 30
       f_rad: 0.3
       h_factor: 1.0
+# 爬升段（python -m cedes.startup.rampup，S4 起）：相 A/B 电路 → 开关 1（种子电流 → 自由边界平衡 C0）
+# → coupling.step.advance。rampup.step 合并进本文件后作为爬升段的步配置（平顶段配置不变）。
+rampup:
+  t_end_ms: 800
+  # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
+  switch1: {}
+  c0: {}
+  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02}
+  step:
+    solver:
+      # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
+      ip_range_kA: [5, 800]
+      lam_tol: 0.5
+    vs_pid:
+      # 558 ms 之前 VS 用测量电流，与相 A/B 一致。
+      measured_before_start: true
+    transport:
+      te_shape: analytic
+    ip_fit: off
 circuits:
   known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
   voltage_driven: [12]

@@ -189,6 +189,57 @@ def phase_b_figure(out, path: Path, ts=None, t_range=(280.0, 521.0)):
     plt.close(fig)
 
 
+def switch1_figure(run_dirs: list[Path], path: Path, t_range=(500.0, 532.0)):
+    """Switch 1 per shot: currents across the handover (top) and probe / model positions against RP (bottom)."""
+    import json
+
+    import pandas as pd
+    plt = _style()
+    fig, axes = plt.subplots(2, len(run_dirs), figsize=(5.2 * len(run_dirs), 8.5), sharex=True, squeeze=False)
+    for k, d in enumerate(map(Path, run_dirs)):
+        s = json.loads((d / "rampup_summary.json").read_text())
+        b = pd.read_csv(d / "phase_b_tail.csv")
+        r = pd.read_csv(d / "rampup.csv")
+        b = b[b.t_ms >= t_range[0]]
+        r = r[r.t_ms <= t_range[1]]
+        ts = s["t_switch1_ms"]
+        ax = axes[0, k]
+        ax.plot(np.r_[b.t_ms, r.t_ms], np.r_[b.ip_exp, r.ip_exp] / 1e3, "k", lw=2, label="IP_EXP")
+        ax.plot(b.t_ms, b.Ip / 1e3, color="tab:blue", lw=2, ls=":", label="seed Ip (phase B)")
+        ax.plot(r.t_ms, r.Ip / 1e3, color="tab:blue", lw=2, label="plasma Ip (GS)")
+        ax.plot(r.t_ms, r.Ip_synth / 1e3, color="tab:red", lw=1.8, ls="--", label="synthetic")
+        pr = [p for p in s["probes"] if np.isfinite(p.get("I_crit", np.nan))]
+        ax.plot([p["t_ms"] for p in pr], [p["I_crit"] / 1e3 for p in pr], "v", color="tab:gray", ms=6,
+                label="I_crit (ladder)")
+        ax.axvline(ts, color="tab:green", lw=1.5)
+        ax.set_title(f"#{s['shot']} switch 1 at {ts:.1f} ms")
+        ax.set_ylabel("kA")
+        if k == 0:
+            ax.legend(loc="upper left", fontsize=12)
+        ax = axes[1, k]
+        ax.plot(b.t_ms, b.rp_exp, "k", lw=2, label="RP (exp)")
+        ax.plot(b.t_ms, b.R0, color="tab:blue", lw=1.5, ls=":", label="seed centre")
+        sol = [p for p in s["probes"] if p.get("solved")]
+        for ok in (True, False):
+            q = [p for p in sol if bool(p["ok"]) == ok]
+            ax.plot([p["t_ms"] for p in q], [p["R_cur"] for p in q], "o", ms=8, color="tab:red",
+                    mfc="tab:red" if ok else "none", label="probe R_cur (" + ("pass" if ok else "fail") + ")")
+        ax.plot(r.t_ms, r.R_in, color="tab:purple", lw=1.8, label="R_in / R_out (GS)")
+        ax.plot(r.t_ms, r.R_out, color="tab:purple", lw=1.8)
+        ax.axvline(ts, color="tab:green", lw=1.5)
+        ax.set_ylim(0.2, 1.95)
+        ax.set_xlabel("CEDES t [ms]")
+        ax.set_ylabel("R [m]")
+        if k == 0:
+            ax.legend(loc="upper left", fontsize=12, ncol=2)
+    for ax in axes.ravel():
+        ax.grid(alpha=0.3)
+        ax.set_xlim(*t_range)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def write_figures(out, directory: Path) -> list[Path]:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)

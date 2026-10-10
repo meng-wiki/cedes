@@ -241,13 +241,20 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         ne_shape = relax(ne_shape, target, dt_ms, saw["ne_relax_ms"])
         if float(np.max(np.abs(ne_shape - target))) < 1e-4:
             ne_shape = None
+    I_known = experiment.coils_at(t_next)
+    n_known = 11
+    if vs_measured(vs_cfg, t_next):
+        # Before the controller starts the VS coil current is the measured one.
+        n_known = 12
+        I_known = np.append(I_known, float(np.interp(t_next, experiment.t_ms, experiment.vs_current)) * float(turns[11]))
+        vs_mode, vs_newton = "off", None
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
-        v_phys=v_phys, pid=pid, I_known=experiment.coils_at(t_next), V_e=V_e,
+        v_phys=v_phys, pid=pid, I_known=I_known, V_e=V_e,
         vs_cfg=vs_cfg, vs_turns=max(float(turns[11]), 1.0), vs_mode=vs_mode, vs_newton=vs_newton,
         pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
-        known=np.arange(0, 11, dtype=np.int32), unknown=np.arange(11, I_e.size, dtype=np.int32),
+        known=np.arange(0, n_known, dtype=np.int32), unknown=np.arange(n_known, I_e.size, dtype=np.int32),
         ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
@@ -377,13 +384,13 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             f"equilibrium did not converge (resid {out.resid:.3e}, "
             f"rms {rms:.3e}, Ip {out.Ip:.4e}, lam {out.lam:.4f}, n {out.n_newton})"
         )
-    if abs(out.lam - 1.0) > 0.2:
+    if abs(out.lam - 1.0) > float(cfg.get("solver", "lam_tol", default=0.2)):
         raise StepError(f"current multiplier λ={out.lam:.3f} left the trusted range")
     u_new = np.asarray(_dirichlet_u_jit(w0, w1, -sign * float(out.psi_B)))
     ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
-    I_new[:11] = ctx.I_known
+    I_new[:ctx.I_known.size] = ctx.I_known
     return {
         "out": out, "geo": geo, "kin": kin, "ohm": ohm, "mass": mass, "a_conv": a_conv,
         "s_src": s_src, "u_new": u_new, "ff_new": ff_new, "I_new": I_new,
@@ -421,7 +428,7 @@ def _outer_loop(ctx, state, extrapolate):
     n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
     s_fix = np.linspace(0.0, 1.0, N_S)
     n_psi = int(np.asarray(state.psi_pl).size)
-    n_cur = int(ctx.unknown.size)
+    n_cur = int(np.asarray(state.I_e).size) - 11
     n_phys = n_psi + n_cur + N_S
     sc = (max(abs(float(state.psi_A) - float(state.psi_B)), 1e-6),
           # Conductor currents matter through their flux; 1 % of Ip is the natural unit.
@@ -437,8 +444,8 @@ def _outer_loop(ctx, state, extrapolate):
         y = x * scale
         psi_pl = y[:n_psi].reshape(np.shape(state.psi_pl))
         I_e = np.asarray(state.I_e, dtype=np.float64).copy()
-        I_e[:11] = ctx.I_known
         I_e[11:] = y[n_psi:n_psi + n_cur]
+        I_e[:ctx.I_known.size] = ctx.I_known
         return psi_pl, I_e, y[n_psi + n_cur:n_phys], float(y[-1])
 
     def blocks(f):
@@ -651,8 +658,9 @@ def _finish(ctx, state, ev, outer, mix):
         n_newton_tot=int(outer["n_newton_tot"]), saw=bool(saw_hit),
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
     )
-    if not (5.0e4 <= abs(out.Ip) <= 8.0e5):
-        raise StepError(f"plasma current {out.Ip:.3e} A is outside 50–800 kA")
+    lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
+    if not (lo <= abs(out.Ip) <= hi):
+        raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
     return new, rec
 
 
@@ -694,6 +702,11 @@ def _vs_mode(vs_cfg, cfg) -> str:
     if mode == "newton":
         return "newton"
     raise ValueError(f"vs_pid.implicit must be false, true (outer) or newton, got {mode!r}")
+
+
+def vs_measured(vs_cfg, t_ms: float) -> bool:
+    """``vs_pid.measured_before_start``: the VS coil follows its measured current until ``start_ms``."""
+    return bool(vs_cfg.get("measured_before_start", False)) and float(t_ms) < float(vs_cfg.get("start_ms", 558.0))
 
 
 def _ec_heating_cfg(cfg) -> dict:
