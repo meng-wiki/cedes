@@ -176,6 +176,66 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25):
             halved = True
 
 
+class Stepper:
+    """One ramp-up step: the I_NI model (one step lag) → ``ni_source`` → ``advance`` with halving → W_EE update."""
+
+    def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None):
+        self.ctx, self.scfg, self.ni, self.rec = ctx, scfg, ni, rec0
+        self.rows, self.synth, self.halved, self.ni_log = [], [], [], []
+
+    def shapes(self, t_ms: float) -> dict:
+        c = self.scfg
+        return {k: float(c.at("transport", k, t_ms=t_ms, default=d))
+                for k, d in (("alpha_te", 2.0), ("beta_te", 1.0), ("alpha_ne", 2.0), ("beta_ne", 1.0))}
+
+    def step(self, state, dt_ms: float, dt_min: float):
+        comps = []
+        if self.ni is not None and self.rec is not None:
+            comps = self.ni.components(state.t_ms, self.rec, state.F_edge, **self.shapes(state.t_ms))
+        cfg_i = self.scfg if not comps else Config(raw={**self.scfg.raw, "ni_source": comps}, root=self.scfg.root)
+        st, recs, halved = step_adaptive(state, self.ctx, cfg_i, dt_ms, dt_min)
+        r = recs[-1]
+        if self.ni is not None:
+            sh = self.shapes(st.t_ms)
+            self.ni.update(state.t_ms, st.t_ms, r, sh["alpha_ne"], sh["beta_ne"])
+        self.rec = r
+        self.rows.extend(recs)
+        self.synth.extend([x.Ip + _sensor_pickup(self.ctx, st.I_e) for x in recs])
+        self.halved.extend([halved] * len(recs))
+        ec = [c for c in comps if c.get("channel") != "ee"]
+        self.ni_log.append({
+            "I_eccd": float(sum(c["I_A"] for c in ec)),
+            "I_ee": float(sum(c["I_A"] for c in comps if c.get("channel") == "ee")),
+            "W_ee": float(self.ni.st.W_J) if self.ni is not None else 0.0,
+            "rho_eccd": (float(sum(c["I_A"] * c["rho0"] for c in ec) / sum(c["I_A"] for c in ec))
+                         if ec and sum(c["I_A"] for c in ec) != 0.0 else float("nan")),
+        })
+        return st, r
+
+
+def ni_model(cfg: Config, ctx: dict, rec0, t_ms: float):
+    """The I_NI model from ``ni_current`` (None when absent or disabled), W_EE initialised at ``t_ms``."""
+    from cedes.transport.ni_current import NIModel, NIParams
+    block = cfg.get("ni_current", default=None)
+    if not block or not bool(block.get("enabled", True)):
+        return None
+    m = NIModel(NIParams.from_cfg(block), ctx["experiment"])
+    m.t_start = float(t_ms)
+    if str(block.get("ee_init", "steady")) == "steady":
+        m.init_steady(t_ms, rec0, float(cfg.at("transport", "alpha_ne", t_ms=t_ms, default=2.0)),
+                      float(cfg.at("transport", "beta_ne", t_ms=t_ms, default=1.0)))
+    return m
+
+
+def handover_record(state, res):
+    """The fields of a step record that the I_NI model reads, from the C0 solution."""
+    from types import SimpleNamespace
+    a = 0.5 * (res.R_out - res.R_in)
+    return SimpleNamespace(t_ms=float(state.t_ms), Ip=float(res.eq.Ip), R_A=float(res.eq.R_A), R_in=res.R_in,
+                           R_out=res.R_out, a=a, kappa=max(res.area / (np.pi * a * a), 1.0),
+                           te0=float(state.te0), ne0=float(state.ne0))
+
+
 def adaptive_dt(rows: list, dt_max: float = 1.0, dt_min: float = 0.25, frac: float = 0.02) -> float:
     """Δt = min(dt_max, frac · Ip / |dIp/dt|), at least dt_min [ms]."""
     if len(rows) < 2:
@@ -215,18 +275,14 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
             print(f"switch 1 at {pr.t_ms:.1f} ms ({pr.meta.get('trigger')}): Ip={pr.Ip/1e3:.1f} kA "
                   f"area={pr.result.area:.2f} m² R_mid={pr.result.R_mid:.3f} RP={table['RP_m']:.3f} "
                   f"γ={pr.result.gamma:.2f} ({wall_sw:.1f} s)")
-        rows, synth, flags = [], [], []
         ok = True
         reason = ""
         t_sw = state.t_ms
+        rec0 = handover_record(state, pr.result)
+        stp = Stepper(ctx, scfg, ni_model(scfg, ctx, rec0, t_sw), rec0)
         try:
             while state.t_ms < t_sw + sw1.watch_ms - 1e-9:
-                state, recs, halved = step_adaptive(state, ctx, scfg, adaptive_dt(rows, dt_max, dt_min, frac),
-                                                    dt_min)
-                rows.extend(recs)
-                synth.extend([r.Ip + _sensor_pickup(ctx, state.I_e) for r in recs])
-                flags.extend([halved] * len(recs))
-                r = recs[-1]
+                state, r = stp.step(state, adaptive_dt(stp.rows, dt_max, dt_min, frac), dt_min)
                 if r.volume <= 0 or r.R_out - r.R_in <= 0:
                     raise StepError("lost the plasma")
                 area = np.pi * r.a * r.a * r.kappa
@@ -244,7 +300,7 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
             raise RuntimeError(f"switch 1 failed {n_fb} times: {reason}")
         t_from = pr.t_ms + sw1.fallback_ms
     out = {"ctx": ctx, "switch1": pr, "handover": table, "probes": probes, "fallbacks": fallbacks,
-           "state": state, "rows": rows, "synth": synth, "halved": flags, "t_switch1": t_sw,
+           "state": state, "stepper": stp, "t_switch1": t_sw,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_sw}
     out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose)
     out["wall_total_s"] = time.perf_counter() - tic0
@@ -258,20 +314,19 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
     """Ramp-up steps from the handover to ``t_end_ms`` with the adaptive step."""
     ctx = out["ctx"]
     state = out["state"]
-    rows, synth, flags = out["rows"], out["synth"], out["halved"]
+    stp = out["stepper"]
     walls = []
     while state.t_ms < t_end_ms - 1e-9:
-        dt = min(adaptive_dt(rows, dt_max, dt_min, frac), t_end_ms - state.t_ms)
+        dt = min(adaptive_dt(stp.rows, dt_max, dt_min, frac), t_end_ms - state.t_ms)
         tic = time.perf_counter()
-        state, recs, halved = step_adaptive(state, ctx, scfg, dt, dt_min)
+        t_prev = state.t_ms
+        state, r = stp.step(state, dt, dt_min)
         walls.append(time.perf_counter() - tic)
-        rows.extend(recs)
-        synth.extend([r.Ip + _sensor_pickup(ctx, state.I_e) for r in recs])
-        flags.extend([halved] * len(recs))
-        r = recs[-1]
-        if verbose and (abs(r.t_ms - round(r.t_ms / 10) * 10) < 1e-6):
+        if verbose and (np.floor(r.t_ms / 10.0 + 1e-9) > np.floor(t_prev / 10.0 + 1e-9) or r.t_ms >= t_end_ms - 1e-9):
             ip_exp = float(np.interp(r.t_ms, ctx["experiment"].t_ms, ctx["experiment"].Ip))
-            print(f"t={r.t_ms:.1f} Ip={r.Ip/1e3:.1f} synth={synth[-1]/1e3:.1f} exp={ip_exp/1e3:.1f} kA "
+            ni = stp.ni_log[-1]
+            print(f"t={r.t_ms:.1f} Ip={r.Ip/1e3:.1f} synth={stp.synth[-1]/1e3:.1f} exp={ip_exp/1e3:.1f} kA "
+                  f"NI={ni['I_eccd']/1e3:.1f}+{ni['I_ee']/1e3:.1f} kA "
                   f"R_in={r.R_in:.3f} R_out={r.R_out:.3f} Z={r.Z_A*1e3:.1f} mm dt={dt:.2f} {walls[-1]:.2f}s")
     out["state"] = state
     out["wall_loop_s"] = float(np.sum(walls))
@@ -282,11 +337,13 @@ def table_of(out: dict):
     import pandas as pd
     ctx = out["ctx"]
     exp = ctx["experiment"]
-    rows = out["rows"]
-    df = pd.DataFrame([asdict(r) for r in rows])
-    df["Ip_synth"] = out["synth"]
+    stp = out["stepper"]
+    df = pd.DataFrame([asdict(r) for r in stp.rows])
+    df["Ip_synth"] = stp.synth
     df["ip_exp"] = np.interp(df.t_ms, exp.t_ms, exp.Ip)
-    df["halved"] = out["halved"]
+    df["halved"] = stp.halved
+    for k in ("I_eccd", "I_ee", "W_ee", "rho_eccd"):
+        df[k] = [x[k] for x in stp.ni_log]
     return df
 
 

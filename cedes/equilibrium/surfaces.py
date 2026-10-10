@@ -254,7 +254,7 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
     return {
         "R_s": R_s, "Z_s": Z_s, "s": s, "psiN": psiN, "F": F, "q": q,
         "V": surf["V"], "D": D, "G": surf["G"], "K": K, "rho": rho, "Phi": Phi, "Phi_b": Phi_b,
-        "inv_r2": surf["inv_r2"], "f_t": jnp.clip(surf["f_t"], 0.0, 0.99),
+        "inv_r2": surf["inv_r2"], "B2": surf["B2"], "f_t": jnp.clip(surf["f_t"], 0.0, 0.99),
         "eps": surf["eps"], "R_in": surf["R_in"], "R_out": surf["R_out"],
         "Z_min": surf["Z_min"], "Z_max": surf["Z_max"],
         "Bp2": surf["Bp2"], "L": surf["L"], "I_enc": D / MU0,

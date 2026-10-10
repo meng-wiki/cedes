@@ -240,6 +240,66 @@ def switch1_figure(run_dirs: list[Path], path: Path, t_range=(500.0, 532.0)):
     plt.close(fig)
 
 
+def rampup_figure(runs: dict, path: Path, efit: dict | None = None, ref: dict | None = None,
+                  t_range=(500.0, 820.0), show_ni: bool = True, ref_label: str = "reference"):
+    """Ramp-up per shot: Ip (top) and R_in / R_out (bottom).
+
+    ``runs`` maps shot → {label: run directory}; ``efit`` maps shot → (t_ms, Rmin, Rmax);
+    ``ref`` maps shot → DataFrame of a reference simulation (``key_quantities_<shot>.csv``:
+    t_exp_s, ip_sim_kA, rmin_sim_m, rmax_sim_m), drawn dashed with ``ref_label``.
+    """
+    import pandas as pd
+    plt = _style()
+    shots = list(runs)
+    fig, axes = plt.subplots(2, len(shots), figsize=(5.4 * len(shots), 9.0), sharex=True, squeeze=False)
+    colors = ["tab:red", "tab:blue", "tab:green", "tab:orange", "tab:purple"]
+    for k, shot in enumerate(shots):
+        ax, bx = axes[0, k], axes[1, k]
+        first = True
+        for (label, d), c in zip(runs[shot].items(), colors):
+            f = Path(d) / "rampup.csv"
+            if not f.exists():
+                continue
+            r = pd.read_csv(f)
+            r = r[(r.t_ms >= t_range[0]) & (r.t_ms <= t_range[1])]
+            if first:
+                ax.plot(r.t_ms, r.ip_exp / 1e3, "k", lw=2.2, label="IP_EXP")
+                first = False
+            ax.plot(r.t_ms, r.Ip_synth / 1e3, color=c, lw=1.8, label=f"synthetic, {label}")
+            if show_ni and "I_ee" in r:
+                ni = (r.I_eccd + r.I_ee) / 1e3
+                if float(np.max(np.abs(ni))) > 0:
+                    ax.plot(r.t_ms, ni, color=c, lw=1.2, ls=":", label=f"I_NI, {label}")
+            bx.plot(r.t_ms, r.R_in, color=c, lw=1.8, label=label)
+            bx.plot(r.t_ms, r.R_out, color=c, lw=1.8)
+        if ref is not None and shot in ref:
+            q = ref[shot]
+            t = q.t_exp_s * 1e3 + 500.0
+            m = (t >= t_range[0]) & (t <= t_range[1])
+            ax.plot(t[m], q.ip_sim_kA[m], color="tab:gray", lw=1.6, ls="--", label=ref_label)
+            bx.plot(t[m], q.rmin_sim_m[m], color="tab:gray", lw=1.6, ls="--", label=ref_label)
+            bx.plot(t[m], q.rmax_sim_m[m], color="tab:gray", lw=1.6, ls="--")
+        if efit is not None and shot in efit:
+            te, rmin, rmax = efit[shot]
+            m = (te >= t_range[0]) & (te <= t_range[1]) & np.isfinite(rmin) & (rmin > 0)
+            bx.plot(te[m], rmin[m], "k.", ms=4, label="EFIT")
+            bx.plot(te[m], rmax[m], "k.", ms=4)
+        ax.set_title(f"#{shot}")
+        ax.set_ylabel("kA")
+        bx.set_ylabel("R_in, R_out [m]")
+        bx.set_xlabel("CEDES t [ms]")
+        bx.set_ylim(0.15, 1.5)
+        if k == 0:
+            ax.legend(loc="upper left", fontsize=12)
+            bx.legend(loc="center right", fontsize=12)
+    for a in axes.ravel():
+        a.grid(alpha=0.3)
+        a.set_xlim(*t_range)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def write_figures(out, directory: Path) -> list[Path]:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
