@@ -49,6 +49,31 @@ def test_fit_spec_eccd_defaults():
     assert sp.sigma_base == 1.0
 
 
+def test_ecrh_gate():
+    from types import SimpleNamespace
+    from cedes.coupling.step import _ecrh_on
+    t = np.arange(0.0, 100.0, 1.0)
+    uk = np.zeros((t.size, 4))
+    ua = np.zeros((t.size, 4))
+    uk[20:60, 3] = 50.0
+    ua[20:60, 3] = 20.0
+    e = SimpleNamespace(t_ms=t, ecrh_uk=uk, ecrh_ua=ua)
+    assert _ecrh_on(e, 30.0, (0, 3)) and not _ecrh_on(e, 70.0, (0, 3)) and not _ecrh_on(e, 30.0, (0,))
+
+
+def test_ts_drop_window_bridges_linearly(tmp_path):
+    from cedes.transport.ts import load_ts, sample_ts
+    rows = ["shot,R_mm,z_mm,time_s,t_dina_ms,Te_keV,ne_1e19m3"]
+    for t, te in ((500, 0.1), (520, 0.1), (540, 0.11), (560, 0.12), (580, 0.7), (600, 0.8)):
+        rows.append(f"1,800,-20,0,{t},{te},0.3")
+    p = tmp_path / "ts.csv"
+    p.write_text("\n".join(rows) + "\n")
+    s = load_ts(str(p), 1, [530, 570])
+    assert np.isnan(s.Te_eV[2]) and np.all(np.isfinite(s.ne))
+    assert sample_ts(s, 550.0)["Te_eV"] == pytest.approx(400.0, rel=0.05)
+    assert sample_ts(load_ts(str(p), 1), 550.0)["Te_eV"] < 200.0
+
+
 def test_ni_params_apply_flag():
     assert NIParams.from_cfg({"apply": False}).apply is False
     assert NIParams.from_cfg({}).apply is True
