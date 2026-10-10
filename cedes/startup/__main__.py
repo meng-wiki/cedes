@@ -37,6 +37,16 @@ def _midplane_limiter(tables, dz: float = 0.1) -> tuple[float, float]:
     return float(R[m].min()), float(R[m].max())
 
 
+def vessel_r_scale(st: dict, passives):
+    """Passive resistance multipliers: ``startup.vessel {s_inc, s_ss}`` per material, else ``r_scale``."""
+    v = st.get("vessel") or {}
+    if v and ("s_inc" in v or "s_ss" in v):
+        from cedes.startup.vessel import material_groups, r_scale_vector
+        return r_scale_vector(material_groups(passives), float(v.get("s_inc", 1.0)), float(v.get("s_ss", 1.0)))
+    r = st.get("r_scale", None)
+    return None if r is None else (np.asarray(r, dtype=np.float64) if isinstance(r, list) else float(r))
+
+
 def _jsonable(x):
     if isinstance(x, dict):
         return {str(k): _jsonable(v) for k, v in x.items()}
@@ -64,7 +74,7 @@ def run(cfg: Config) -> dict:
     )
     t0, t1 = float(st.get("t0_ms", 0.0)), float(st.get("t1_ms", 520.0))
     dt = float(st.get("dt_ms", 1.0))
-    r_scale = st.get("r_scale", None)
+    r_scale = vessel_r_scale(st, machine.passives)
     tic = time.perf_counter()
     res = run_phase_a(tables, exp, tables.R_e, t0, t1, dt, r_scale)
     wall = time.perf_counter() - tic
@@ -146,6 +156,9 @@ def main(argv=None) -> None:
     print(f"shot {s['shot']}: k={s['calibration']['global_k']:.4f} R²={s['calibration']['global_k_r2']:.3f} "
           f"ΣI_pass peak={s['passive_sum_peak_pre']/1e3:.1f} kA  ECRH on {s['events']['ecrh_on_ms']} ms  "
           f"CS swing {s['events']['cs_swing_ms']} ms  ({s['wall_s']:.2f} s)")
+    if "material" in s["calibration"]:
+        m = s["calibration"]["material"]
+        print(f"  sensor {s['sensor']['label']}  R²={m['r2']:.3f}")
     for v in s["breakdown"]:
         print(f"  t={v['t_ms']:.0f} ms P_EC={v['p_ec_mw']:.2f} MW E·Bt/Bp={v['E_Bt_over_Bp']:.0f} V/m "
               f"L_c={v['L_c']:.0f} m Townsend ok at {[p for p, x in v['townsend'].items() if x['ok']]} Pa "

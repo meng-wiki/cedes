@@ -46,14 +46,19 @@ startup:
   t0_ms: 0
   t1_ms: 520
   dt_ms: 1.0
-  # 被动导体电阻倍率（标量或 180 个），S2 标定前取表值。
+  # 被动导体电阻倍率（标量或 180 个）。给了 vessel 时按材料取倍率，r_scale 不再使用。
   r_scale: 1.0
+  # S2 标定（python -m cedes.startup.vessel，14793/4/5 击穿前窗口，CS 上升段 ΣI_ves 峰值
+  # 120±25 kA 软约束）：Inconel（内柱，74 个）与 316L（其余 106 个）各一个倍率。
+  vessel: {s_inc: 0.809, s_ss: 0.822}
   sensor:
     # 合成 Ip = Ip + Σ_j w_j I_pass,j，只在击穿前窗口（Ip=0）标定。传感器路径已知时给
     # mask（indices / names / groups / contour 之一，被包围的导体取 1，被路径切开的取分数）；
     # 不给则退回全局 k。PF11/12、PF13/14 反向串联，净电流为零，不进传感器。
     fit_window_exp_ms: [-500, -192]
     # mask: {groups: [outer_wall]}
+    # 按材料各一个权重（与 vessel 同时标定）；material: fit 则在本炮窗口上重拟合。
+    material: {k_in: 0.0717, k_out: 0.1542}
   ecrh:
     # ECRH0 28 GHz，ECRH3 50 GHz（Meng 2026-10-09）；S1 只用于共振层诊断，S5 用于沉积位置。
     freq_ghz: {0: 28, 3: 50}

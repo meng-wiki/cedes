@@ -199,6 +199,14 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 - **真空场诊断**：\(|B_p|\) 最小值和位置、限制器内中位数，中平面 \(B_z\) 和衰减指数，探测点的环电压、\(E_\phi\)、\(E B_\phi/B_p\)，以及沿磁力线到限制器的连接长度 \(L_c\)（RK4 追踪）。EC 共振层按 \(B=F/R\) 计算，ECRH0 取 28 GHz、ECRH3 取 50 GHz（`startup.ecrh.freq_ghz`）。
 - **0D 击穿判据**：ECR（有 EC 功率，且已开通道的一次或二次共振层落在限制器内）；欧姆（某个预充气压下 Townsend \(\alpha L_c\ge1\)，并且 Lloyd 条件 \(E B_\phi/B_p\ge1\) kV/m）。CS 爬升段的环电压在 3 mPa 下能满足 Townsend，但 \(E B_\phi/B_p\) 只有 50–100 V/m，所以只看 Townsend 会误判。数据事件：ECRH 打开（相 A→B1），以及 CS 平台最大值之后电流下降快于 100 kA/s（B1→B2）。
 
+### 真空室与传感器标定（S2）
+
+```bash
+python -m cedes.startup.vessel configs/14795.yaml --out runs/s2_vessel --svg runs/s2_vessel
+```
+
+180 个被动导体按表中电阻反算的电阻率分成 Inconel（中心柱，74 个，1.29 μΩ·m）和 316L（106 个，0.79 μΩ·m）。每种材料一个电阻倍率 \(s_{Inc}\)、\(s_{SS}\)（0.5–1.5），传感器每种材料一个权重：\(I_p^{synth}=I_p+k_{in}\sum_{Inc}I_j+k_{out}\sum_{SS}I_j\)。给定倍率时权重由非负最小二乘求出；倍率在 14793/4/5 的击穿前窗口上对拾取残差做网格搜索加 L-BFGS-B 细化，并对 CS 上升段 \(\Sigma I_{ves}\) 峰值加 120±25 kA 的软约束。结果 \(s_{Inc}=0.809\)、\(s_{SS}=0.822\)、\(k_{in}=0.0717\)、\(k_{out}=0.1542\)，写在各炮配置的 `startup.vessel` 和 `startup.sensor.material` 中；开发炮拾取 R² 0.975–0.978，留出炮（14488、14636、14642、15723）0.915–0.981，单炮各自标定的离散度 <10%。来源与数值见 `data/exl50u/machine/SOURCES.md`。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -266,7 +274,8 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 | `startup/sensors.py` | 合成 Ip：被动导体包围掩码（索引、名称、几何分组、路径轮廓）、全局 k 后备、击穿前窗口标定 |
 | `startup/breakdown.py` | Townsend、Lloyd 和 ECR 判据，ECRH 打开与 CS 下摆两个数据事件 |
 | `startup/__main__.py` | `python -m cedes.startup`：跑相 A，写 `phase_a.csv`、`summary.json` 和图 |
-| `startup/figures.py` | 拾取对比图、真空场图（SVG，字号 ≥13 pt） |
+| `startup/vessel.py` | S2：真空室材料分组、两组电阻倍率与两组传感器权重的多炮标定、留出炮检验 |
+| `startup/figures.py` | 拾取对比图、真空场图、真空室标定图（SVG，字号 ≥13 pt） |
 
 ### `cedes/io/`、`machine/`
 
@@ -291,6 +300,8 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 | `data/exl50u/calibration/units.json` | equil 文本换到 SI 的比例 |
 | `data/exl50u/checkpoints/14795_v01_800ms/equil.txt` | 800 ms 平衡存点，演化起点 |
 | `data/exl50u/exp/14795.csv` | 该炮的线圈电流、Ip、Z 和 EFIT 形状 |
+| `data/exl50u/exp/{14079,14379,14385,14386,14488,14636,14642,15723}.csv` | 另 8 炮（S2 留出检验；前 4 炮有启动偏置） |
+| `data/exl50u/machine/SOURCES.md` | 装置数据来源、真空室电阻率与 S2 标定结果 |
 | `data/exl50u/exp/TSTE_times_te_ne.csv` | 汤姆孙散射的 Te、ne 时间序列 |
 | `data/exl50u/machine/tokamak_config.dat` | 线圈、真空室和限制器几何 |
 | `data/exl50u/machine/gridrange.flat` | 计算网格的 R、Z 范围和点数 |
@@ -312,4 +323,5 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 | `tests/test_surfaces.py` | 圆截面磁面积分的解析对照 |
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
+| `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
