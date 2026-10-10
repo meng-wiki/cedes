@@ -51,6 +51,8 @@ JAX 编译结果默认缓存在 `~/.cache/cedes/jax_cache`，第二次启动时�
 8. 锯齿（`sawtooth.mode: clamp`）：扩散解的 \(q=\rho\Phi_b/(\pi|\partial u/\partial\rho|)\) 在最内半节点低于 `q_thr`（0.97）时，把 \(q<1\) 区内的梯度按 \(q/q_{\mathrm{after}}\) 缩放，再从混合半径向内重建 \(u\)。混合半径外的梯度不变，所以那里的包络电流和 \(I_p\) 不变，区内 \(q=1\)。`te_shape: ohmic` 时，混合半径内的 \(\chi_e\) 乘以 `chi_mix`，把 \(T_e\) 拉平。`off` 关闭。
    `kadomtsev`（14795 的默认）：同样在 \(q_0<q_{\mathrm{thr}}\) 时触发；可选地还要求 \(q=1\) 面上的剪切 \(s_1=\rho\,\mathrm{d}q/\mathrm{d}\rho\ge s_{\mathrm{crit}}\)（Porcelli 型判据的最简形式），否则 \(q=1\) 半径很小，电流几乎每毫秒就重新峰化一次。崩塌时对 \(m=n=1\) 的螺旋通量 \(\chi=\psi-\Phi/2\pi\)（在 \(q=1\) 面取极大）做完全重联（Kadomtsev 1975）：\(q=1\) 面两侧 \(\chi\) 相等的两个磁面 \(\rho_a<\rho_1<\rho_b\) 合成一个磁面，保留它们的 \(\chi\)，并包住两者之间的环向通量，\(\rho_{\mathrm{new}}^2=\rho_b^2-\rho_a^2\)。混合半径是 \(\chi\) 回到轴上值的位置。混合半径外 \(u\) 不变，所以那里的包络电流、\(I_p\) 和边界值守恒；区内 \(\chi\) 单调，因而 \(q\ge1\)。\(T_e\)（`te_shape: ohmic`）和 \(n_e\) 的归一化形状在混合半径内拉平到体积平均（\(\int f\,\mathrm{d}V\) 守恒，边缘用 tanh 平滑），幅值仍由散射点锚定。之后 \(T_e\) 形状按 `te_shape_tau_ms` 回到欧姆形状，\(n_e\) 形状按 `ne_relax_ms` 回到 \((\alpha,\beta)\) 形状，形成锯齿的升温段。
 
+**纯 JAX 引擎**（`--engine pure` 或 `solver.engine: pure`，默认 `host`）：`cedes/pure` 把单步写成纯函数 `state_next, record = step(params, state, inputs)`。状态是定长 pytree（`pure.model.PState`）；网格、几何、剖面、电流扩散、耦合 Newton、Anderson 外迭代与 Picard 回退、严格补解、锯齿（clamp/kadomtsev）、VS 控制律，以及“一步→两个半步→四个四分之一步”的重试，全部在 `lax.while_loop`/`lax.cond` 里；时间循环是对固定长度时间窗（`solver.pure_window`，默认 50 步，尾部掩码）的 `lax.scan`，只编译一次。实验与配置的时间表（线圈电流、TS、旋钮表、闭合特征、实验 Ip）在主机上按四分之一步时钟预先制表（`pure.driver.inputs`）。`params` 是可微参数（闭合常数和系数、VS 开环电压偏置），`jax.vmap` 和前向求导（`jax.jvp`/`jax.jacfwd`）都能穿过整步；`jax.grad`（反向）不能穿过 `while_loop`。`python -m cedes.pure.demo` 演示批量运行和对闭合常数的导数。支持范围：`solver.outer: anderson`、`te_shape: ohmic`、解释模式 `ip_fit.scalar: chi_shape` 或预测模式闭合（`sigma_corr`/`chi_shape`）、不含 EC 加热与 Te/ne 覆盖值。
+
 未知量是网格内点上的等离子体磁通（\(63\times127\)）、\(\lambda\)，以及未知导体电流。残差是三块：磁通与泊松解之差、二维等离子体电流与一维扩散电流之差、导体电流与电路右端之差。线性求解用雅可比向量积上的 GMRES，每个 Newton 步一个 40 维循环；每个 Newton 步只用 `jax.linearize` 线性化一次，GMRES 的每次乘积只算切映射，不再重算整份残差。线搜索和 Picard 回退都拒绝、状态没有更新时，本次 Newton 停止。整步仍不满足残差阈值时，先关掉时间外推再试一次，然后把这一毫秒拆成两个 0.5 ms。
 
 ## 平衡
@@ -253,6 +255,10 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 | `transport/ts.py` | 读取汤姆孙散射时间序列，并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
 | `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni），以及高斯非感应源 |
+| `pure/model.py` | 纯 JAX 单步：状态 pytree、外迭代状态机、提交与重试、`lax.scan` 时间窗 |
+| `pure/ops.py` | 主机端 NumPy 核函数的 JAX 版本（PCHIP、几何后处理、剖面、欧姆形状、锯齿、VS、Ip 拟合、Anderson） |
+| `pure/driver.py` | 纯引擎的主机侧：静态数据、输入时间表、状态互转、写结果 |
+| `pure/demo.py` | vmap 批量和前向导数演示 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
 | `cde/sawtooth.py` | 锯齿：q₀ 钳制，以及螺旋通量守恒的 Kadomtsev 完全重联和 Te、ne 形状的体积平均混合 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
@@ -311,5 +317,6 @@ python -m cedes.startup configs/14795.yaml --out runs/startup_14795 --svg runs/s
 | `tests/test_provenance.py` | 求解器源码不出现被替换程序的名字 |
 | `tests/test_surfaces.py` | 圆截面磁面积分的解析对照 |
 | `tests/test_transport.py` | 散射平滑、中心反解和电导时间表 |
+| `tests/test_pure.py` | 纯引擎核函数与主机版本逐一对照，以及整步对照 |
 | `tests/test_vs_pid.py` | 垂直稳定电压的限幅与斜率 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |

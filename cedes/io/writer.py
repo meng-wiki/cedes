@@ -16,10 +16,11 @@ COLUMNS = [
 ]
 
 
-def write_summary(path: Path, rows) -> None:
+def write_summary(path: Path, rows, extra=()) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [",".join(COLUMNS)]
+    cols = COLUMNS + list(extra)
+    lines = [",".join(cols)]
     for row in rows:
-        lines.append(",".join(str(getattr(row, name)) for name in COLUMNS))
+        lines.append(",".join(str(getattr(row, name)) for name in cols))
     path.write_text("\n".join(lines) + "\n")

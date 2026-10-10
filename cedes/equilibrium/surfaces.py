@@ -239,7 +239,8 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
     ])
     Phi = TWOPI * dpsi_abs * trap
     Phi_b = jnp.maximum(Phi[-1], 1e-12)
-    rho = jnp.sqrt(jnp.maximum(Phi / Phi_b, 0.0))
+    # The floor keeps the tangent of the axis entry finite (it is reset to 0 below).
+    rho = jnp.sqrt(jnp.maximum(Phi / Phi_b, 1e-300))
     rho = jnp.maximum.accumulate(rho)
     rho = rho.at[0].set(0.0).at[-1].set(1.0)
     D = surf["D"]
