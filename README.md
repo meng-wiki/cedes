@@ -139,6 +139,14 @@ Q_{\mathrm{OH}}=\frac{\langle j_\varphi/R\rangle^2}{\sigma_\parallel\langle R^{-
 
 `analytic` 保留原来的解析族，电子温度的 \(\alpha\)、\(\beta\) 在炮配置里，可以是常数或时间表，要求 \(\alpha\ge2\)、\(\beta\ge1\)，否则 \(p'\) 在磁轴或边界发散。密度用 \(\alpha=2\)、\(\beta=1\)，边界是中心的 0.4。电子温度边界是 20 eV。
 
+`transport.profiles: ts_fit` 不用上面的形状和单点反解。15 道汤姆逊散射（R = 0.8 m，Z 从 +0.10 到 −0.46 m）先由一次 CEDES 运行的平衡映到 ρ_tor（`transport.ts.channels`，√ψ_N 记在 `profiles.npz` 的 `s_ch`），再按
+
+\[
+X(\rho)=X_e+(X_0-X_e)(1-\rho^\alpha)^\beta
+\]
+
+对 Te、ne 各自做误差加权拟合（`python -m cedes.transport.ts_fit`）。表在 `transport.ts_profile.table`，时间上对剖面线性插值，端点之外保持端点值。空心的拟合（X(0) 低于 X(1)，或低于 ρ<0.4 保留点中位数的 80%）换成保留点中值的平坦剖面。`point`（默认）是原来的单点归一。
+
 离子温度取 \(0.6\,T_e\)。有效电荷固定为 2.5，杂质电荷数取 5。压强是
 
 \[
@@ -333,6 +341,8 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `transport/bootstrap.py` | 自举电流（Sauter 1999 / Redl 2021，精确 f_t）及其在电流扩散中的控制体源项 |
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列（可去掉一段 Te 点），并做 12 ms 核回归 |
+| `transport/ts_profile.py` | 15 道剖面的三种参数族（幂次、ρ² 偶次多项式、mtanh 台基）和 CEDES 读的拟合表 |
+| `transport/ts_fit.py` | 用 `profiles.npz` 的 ρ 拟合 Te、ne，比较 χ²_red、AIC、BIC 和留一通道，写出拟合表 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
 | `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni / eccd），高斯非感应源和截面上均匀的 ECCD 源 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
@@ -357,6 +367,7 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）→ 爬升推进（合成 Ip 目标、步救援）→ 开关 2 与设置过渡，写 `rampup.csv`、`rampup_summary.json` 和 800 ms 验收 |
 | `startup/report.py` | `python -m cedes.startup.report`：由运行目录算 800 ms 验收表、参考模拟对照，并画爬升图 |
 | `startup/discharge_figures.py` | `python -m cedes.startup.discharge_figures`：全程放电的 Ip、R_min、R_max、κ、Z、ECCD 图（各一个 SVG）和误差表 |
+| `startup/compare_runs.py` | 同一炮两次运行的 Ip、R_max、ECCD、li 对比图 |
 | `startup/figures.py` | 拾取对比图、真空场图、真空室标定图、相 B 图、开关 1 图、爬升图、σ 修正与 I_NI 图（SVG，字号 ≥13 pt） |
 
 ### `cedes/io/`、`machine/`

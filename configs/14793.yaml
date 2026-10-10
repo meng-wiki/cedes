@@ -214,10 +214,18 @@ transport:
     csv: data/exl50u/exp/TSTE_times_te_ne.csv
     R_m: 0.800
     Z_m: -0.020
+    # 15 道汤姆逊散射位置（竖直弦 R=0.8 m，Z 从 +0.10 到 −0.46 m，间隔 0.04 m）；记录各道的 √ψ_N 供剖面拟合。
+    channels: {R_m: 0.800, Z_m: [0.10, 0.06, 0.02, -0.02, -0.06, -0.10, -0.14, -0.18, -0.22, -0.26, -0.30, -0.34, -0.38, -0.42, -0.46]}
     mode: kernel
     tau_ms: 12
     te_rel_err: 0.10
     ne_rel_err: 0.15
+  # 剖面模式：point 为旧方案（单点 TS 定幅值，形状取 te_shape/α/β 与 ne 的 α/β/ne_edge_frac）；
+  # ts_fit 为 15 道 TS 剖面拟合（python -m cedes.transport.ts_fit），Te、ne 的形状和幅值都按时间取自
+  # ts_profile.table，te_shape、alpha_*、beta_*、ne_edge_frac 不再使用。
+  profiles: point
+  ts_profile:
+    table: data/exl50u/exp/ts_profiles/ts_fit_14793.csv
   shape_init: checkpoint
   blend_ms: 5
   te_scale: 1.0

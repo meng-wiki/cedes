@@ -265,7 +265,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
         known=np.arange(0, n_known, dtype=np.int32), unknown=np.arange(n_known, I_e.size, dtype=np.int32),
-        ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
+        ts_pt=ts_pt, ts_channels=ts_channels(cfg), knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
         ni_src=parse_sources(cfg.get("ni_source", default=None)),
         bootstrap=_bootstrap_cfg(cfg), bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
@@ -307,6 +307,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         raise StepError("rho_tor is not monotonic")
     rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                              mask, geo, cfg)
+    s_ch = _s_channels(psi, tables, float(psi_A), float(psi_B), ctx.ts_channels)
     kin_in = ctx.kin_state
     kin = kinetic_at(
         geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
@@ -366,7 +367,8 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                 mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
                 geo=geo, kin=kin, ohm=ohm,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
-                u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]))
+                u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]),
+                s_ch=s_ch)
 
 
 def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
@@ -692,7 +694,13 @@ def _finish(ctx, state, ev, outer, mix):
     )
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
                    "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),
-                   "I_enc": np.asarray(geo.I_enc, dtype=np.float64)}
+                   "I_enc": np.asarray(geo.I_enc, dtype=np.float64),
+                   "s": np.asarray(geo.s, dtype=np.float64),
+                   "Te": np.asarray(kin["Te"], dtype=np.float64),
+                   "ne": np.asarray(kin["ne"], dtype=np.float64)}
+    s_ch = ev["pre"].get("s_ch")
+    if s_ch is not None:
+        rec.profile["s_ch"] = s_ch
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     if not (lo <= abs(out.Ip) <= hi):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
@@ -877,7 +885,9 @@ def _knobs(cfg, t_ms):
         return cfg.at("transport", name, t_ms=t_ms, default=default)
     te0 = cfg.get("transport", "te0_override", default=None)
     ne0 = cfg.get("transport", "ne0_override", default=None)
+    ts_table = ts_profile_table(cfg)
     return {
+        "ts_table": ts_table,
         "te_scale": g("te_scale", 1.0),
         "te_offset": g("te_offset_eV", 0.0),
         "ne_scale": g("ne_scale", 1.0),
@@ -895,11 +905,53 @@ def _knobs(cfg, t_ms):
         "blend_ms": float(cfg.get("transport", "blend_ms", default=5.0)),
         "alpha_te": g("alpha_te", 2.0),
         "beta_te": g("beta_te", 1.5),
-        "te_shape": str(cfg.get("transport", "te_shape", default="analytic")),
+        "te_shape": "ts_fit" if ts_table is not None else str(cfg.get("transport", "te_shape", default="analytic")),
         "chi_c": g("chi_shape_c", 3.0),
         "f_rad": g("f_rad", 0.3),
         "te_shape_tau_ms": float(cfg.get("transport", "te_shape_tau_ms", default=10.0)),
     }
+
+
+_TS_TABLES: dict = {}
+
+PROFILE_MODES = ("point", "ts_fit")
+
+
+def ts_profile_table(cfg):
+    """``transport.profiles``: point (one Thomson point fixes the amplitudes of the configured shapes, the
+    default) or ts_fit (Te, ne shape and amplitude from ``transport.ts_profile.table``, see ts_fit)."""
+    mode = str(cfg.get("transport", "profiles", default="point"))
+    if mode not in PROFILE_MODES:
+        raise ValueError(f"transport.profiles must be one of {PROFILE_MODES}, got {mode!r}")
+    if mode == "point":
+        return None
+    path = str(cfg.path(cfg.get("transport", "ts_profile", "table")))
+    if path not in _TS_TABLES:
+        from cedes.transport.ts_profile import load_table
+        _TS_TABLES[path] = load_table(path)
+    return _TS_TABLES[path]
+
+
+def ts_channels(cfg):
+    """``transport.ts.channels`` {R_m, Z_m}: the Thomson chord positions (scalars broadcast), or None."""
+    ch = cfg.get("transport", "ts", "channels", default=None)
+    if not ch:
+        return None
+    R, Z = np.broadcast_arrays(np.atleast_1d(np.asarray(ch["R_m"], dtype=np.float64)),
+                               np.atleast_1d(np.asarray(ch["Z_m"], dtype=np.float64)))
+    return np.array(R), np.array(Z)
+
+
+def _s_channels(psi, tables, psi_A, psi_B, channels):
+    """√ψ_N at each Thomson channel, not clipped (> 1 outside the LCFS)."""
+    if channels is None:
+        return None
+    R, Z = channels
+    psi_ch = np.array([float(_sample_psi_jit(jnp.asarray(psi), tables.R, tables.Z, float(r), float(z)))
+                       for r, z in zip(R, Z)])
+    den = psi_B - psi_A
+    psiN = (psi_ch - psi_A) / (den if abs(den) > 1e-12 else 1e-12)
+    return np.sqrt(np.maximum(psiN, 0.0))
 
 
 def _rho_ts(psi, tables, R_A, Z_A, psi_A, psi_B, mask, geo, cfg):
