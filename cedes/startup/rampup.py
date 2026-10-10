@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import dataclasses
 import json
 import time
 from dataclasses import asdict
@@ -42,6 +43,11 @@ def step_config(cfg: Config) -> Config:
     """The shot configuration with ``rampup.step`` merged in, as the step sees it during the ramp-up."""
     extra = cfg.get("rampup", "step", default={}) or {}
     return Config(raw=_merge(cfg.raw, extra), root=cfg.root)
+
+
+def _fit_scalar(cfg: Config):
+    b = cfg.get("ip_fit", default=None)
+    return b.get("scalar") if isinstance(b, dict) else b
 
 
 def flattop_config(cfg: Config) -> Config:
@@ -415,7 +421,11 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
             dt = adaptive_dt(stp.rows, dt_max, dt_min, frac)
         else:
             w = (state.t_ms - s2["t_ms"]) / max(sw2.blend_ms, 1e-9)
+            prev_scalar = _fit_scalar(stp.scfg)
             stp.scfg = Config(raw=blend_config(scfg.raw, fcfg_raw, w), root=scfg.root)
+            if _fit_scalar(stp.scfg) != prev_scalar:
+                # The fitted scalar changes meaning: start the new fit from its own initial value.
+                state = dataclasses.replace(state, fit_x=float("nan"), fit_err=float("nan"))
             dt = dt_flat
         dt = min(dt, t_end_ms - state.t_ms)
         tic = time.perf_counter()

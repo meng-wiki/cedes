@@ -100,3 +100,9 @@ def test_ts_drop_window_bridges_linearly(tmp_path):
 def test_ni_params_apply_flag():
     assert NIParams.from_cfg({"apply": False}).apply is False
     assert NIParams.from_cfg({}).apply is True
+
+
+def test_fit_scalar_of_config():
+    from cedes.startup.rampup import _fit_scalar
+    assert _fit_scalar(Config(raw={"ip_fit": {"scalar": "eccd"}}, root=Path("."))) == "eccd"
+    assert _fit_scalar(Config(raw={"ip_fit": "off"}, root=Path("."))) == "off"
