@@ -175,6 +175,21 @@ def test_live_rho_ignores_the_stored_hollow_rewrite(tmp_path):
     assert y[0] == pytest.approx(600.0)
 
 
+def test_live_rho_flattens_a_hollow_sample_before_time_interpolation(tmp_path):
+    s_ch = np.array([0.05, 0.15, 0.25, 0.55, 0.70, 0.85])
+    _rho_map(tmp_path / "rho.npz", 6, s_ch)
+    peaked = [0.90, 0.80, 0.70, 0.40, 0.30, 0.20]
+    hollow = [0.10, 0.12, 0.11, 0.40, 0.45, 0.50]
+    te = {0.0: peaked, 0.02: hollow}
+    ne = {0.0: [0.3] * 6, 0.02: [0.3] * 6}
+    _frame([0.0, 0.02], 6, te, ne).to_csv(tmp_path / "ts.csv", index=False)
+    ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"))
+    med = float(np.median(hollow))
+    y, _ = ch.on_rho("te", 510.0, np.array([0.05, 0.85]), rho_ch=s_ch)
+    assert y[0] == pytest.approx(0.5 * (900.0 + med * 1.0e3))
+    assert y[1] == pytest.approx(0.5 * (200.0 + med * 1.0e3))
+
+
 def test_sqrt_psi_above_one_is_outside(tmp_path):
     s = np.linspace(0.0, 1.0, 5)
     rho = rho_from_s(np.array([0.0, 0.5, 1.2]), s, s)

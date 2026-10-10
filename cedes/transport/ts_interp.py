@@ -13,9 +13,11 @@ free-boundary equilibrium exists (phase A/B and C0, which do not use this chord,
 any call that does not pass √ψ_N) the stored map ``rho_<shot>.npz`` is used instead.
 That file is the single-point CEDES equilibrium in ``runs/base_<shot>``; it is not
 read once a live √ψ_N is supplied. Rules 1–3 do not depend on ρ and stay on the raw
-samples. With a live √ψ_N, rules 4–8 use that ρ, so a hollow chord is classified on
-the current surfaces rather than rewritten from the stored map. On the stored-map
-path, rules 4 and 7 are applied to that map's samples before the time interpolation.
+samples. With a live √ψ_N, rule 7 classifies each Thomson sample on that ρ and
+replaces a hollow Te sample by its median before the time interpolation; rules 4–6
+and 8 then use the same ρ on the interpolated chord. The stored map is not used to
+rewrite those samples. On the stored-map path, rules 4 and 7 are applied to that
+map's samples before the time interpolation.
 
 Point rejection, applied per sample before either interpolation:
 
@@ -182,17 +184,28 @@ class ChordProfiles:
     def hollow_times_ms(self, q: str = "te") -> list[float]:
         return [float(t) for t, b in zip(self.t_ms, self.bad_time[q]) if b]
 
-    def _at_channels(self, q: str, t_ms: float, *, raw: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    def _at_channels(self, q: str, t_ms: float, rho_ch=None) -> tuple[np.ndarray, np.ndarray]:
         """Time-interpolated (value, σ) of each channel. Invalid samples are not knots.
 
-        ``raw`` uses rules 1–3 and the measurements as recorded. The stored-map path
-        uses the hollow rewrite and drops channels the stored ρ puts outside the LCFS.
+        With ``rho_ch``, rules 1–3 and this ρ decide which samples exist, and a hollow
+        Te sample is replaced by its median before the interpolation. Without it, the
+        stored map's rewrite and its outside-LCFS mask are used.
         """
-        y = (self.y_raw if raw else self.y)[q]
         sig = self.sig[q]
-        ok = (self._base_ok if raw else self._ok)[q]
-        y = np.where(ok, y, np.nan)
-        sig = np.where(ok, sig, np.nan)
+        if rho_ch is None:
+            y = np.where(self._ok[q], self.y[q], np.nan)
+            sig = np.where(self._ok[q], sig, np.nan)
+        else:
+            rho_ch = np.asarray(rho_ch, dtype=np.float64)
+            ok = self._base_ok[q] & np.isfinite(rho_ch)
+            y = self.y_raw[q].copy()
+            if q == "te":
+                for i in range(y.shape[0]):
+                    m = ok[i]
+                    if int(m.sum()) and _hollow(rho_ch[m], y[i, m]):
+                        y[i, m] = float(np.median(y[i, m]))
+            y = np.where(ok, y, np.nan)
+            sig = np.where(ok, sig, np.nan)
         out_y = np.full(self.n_ch, np.nan)
         out_s = np.full(self.n_ch, np.nan)
         for j in range(self.n_ch):
@@ -214,19 +227,17 @@ class ChordProfiles:
         """
         if rho_ch is None:
             y, sig = self._at_channels(q, t_ms)
-            return self._assemble(q, self.rho_map.at(t_ms), y, sig, hollow=False)
+            return self._assemble(q, self.rho_map.at(t_ms), y, sig)
         rho = np.asarray(rho_ch, dtype=np.float64)
         if rho.shape != (self.n_ch,):
             raise ValueError(f"rho_ch has length {rho.size}, the chord has {self.n_ch} channels")
-        y, sig = self._at_channels(q, t_ms, raw=True)
-        return self._assemble(q, rho, y, sig, hollow=(q == "te"))
+        y, sig = self._at_channels(q, t_ms, rho)
+        return self._assemble(q, rho, y, sig)
 
-    def _assemble(self, q: str, rho, y, sig, *, hollow: bool) -> tuple[np.ndarray, np.ndarray]:
+    def _assemble(self, q: str, rho, y, sig) -> tuple[np.ndarray, np.ndarray]:
         rho = np.asarray(rho, dtype=np.float64)
         m = np.isfinite(y) & np.isfinite(sig) & (sig > 0) & np.isfinite(rho)
         rho, y, sig = rho[m], y[m], sig[m]
-        if hollow and rho.size and _hollow(rho, y):
-            y = np.full(y.shape, float(np.median(y)))
         if rho.size == 0:
             return np.array([0.0, 1.0]), np.array([self.edge[q], self.edge[q]])
         order = np.argsort(rho)
