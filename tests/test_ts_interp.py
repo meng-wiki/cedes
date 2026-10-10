@@ -95,6 +95,32 @@ def test_hollow_te_is_flattened_and_edge_stays_zero(tmp_path):
     assert y[0] == pytest.approx(0.5 * (med + 900.0))
 
 
+def test_boundary_cell_is_not_a_knot(tmp_path):
+    s_ch = np.array([0.40, 0.70, 0.97])
+    _rho_map(tmp_path / "rho.npz", 3, s_ch)
+    te = {0.0: [0.8, 0.4, 0.9], 0.2: [0.8, 0.4, 0.9]}
+    ne = {0.0: [0.3, 0.3, 0.3], 0.2: [0.3, 0.3, 0.3]}
+    _frame([0.0, 0.2], 3, te, ne).to_csv(tmp_path / "ts.csv", index=False)
+    ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"))
+    kr, ky = ch.knots("te", 600.0)
+    assert kr[-2] == pytest.approx(0.70)
+    assert ky[-1] == pytest.approx(0.0)
+    y, _ = ch.on_rho("te", 600.0, np.array([0.97]))
+    assert y[0] == pytest.approx(400.0 * (1.0 - 0.97) / 0.30)
+
+
+def test_chord_outside_the_core_stays_flat(tmp_path):
+    s_ch = np.array([0.95, 0.97])
+    _rho_map(tmp_path / "rho.npz", 2, s_ch)
+    te = {0.0: [0.12, 0.16], 0.2: [0.12, 0.16]}
+    ne = {0.0: [0.04, 0.05], 0.2: [0.04, 0.05]}
+    _frame([0.0, 0.2], 2, te, ne).to_csv(tmp_path / "ts.csv", index=False)
+    ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"))
+    y, d = ch.on_rho("te", 600.0, np.array([0.0, 0.5, 1.0]))
+    assert y == pytest.approx([140.0, 140.0, 140.0])
+    assert d == pytest.approx([0.0, 0.0, 0.0])
+
+
 def test_outlier_beyond_neighbours_is_removed(tmp_path):
     s_ch = np.linspace(0.10, 0.34, 6)
     _rho_map(tmp_path / "rho.npz", 6, s_ch)

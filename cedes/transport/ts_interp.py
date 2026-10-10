@@ -25,11 +25,18 @@ Then, on the kept points of one time:
    are replaced by one inverse-variance weighted knot.
 7. Te only: if at least three kept points have ρ < 0.35 and three have ρ > 0.45, and the
    inner median is below 80 % of the outer median, the chord is hollow (14795 at
-   520–560 ms). The shape is rejected: every kept Te sample at that time is replaced by
-   their median, so the profile is flat between the innermost and outermost knots and
-   still falls to the edge value at ρ = 1. Time interpolation then runs from this flat
-   chord into the next peaked sample. Dropping the time instead would hold the later
-   hot core back to switch 1.
+   520–560 ms), or the lowest-ρ third of the kept points is below 80 % of the median of
+   the rest (at least four points). The shape is rejected: every kept Te sample at that
+   time is replaced by their median, so the profile is flat between the innermost and
+   outermost knots and still falls to the edge value at ρ = 1. Time interpolation then
+   runs from this flat chord into the next peaked sample. Dropping the time instead
+   would hold the later hot core back to switch 1.
+
+8. A kept point with ρ > 0.92 is not a knot when any point lies inside ρ = 0.92. On the
+   65-node mesh that point is one cell from the boundary, and connecting it to 0 at
+   ρ = 1 puts the whole temperature drop inside one cell. If every kept point has
+   ρ > 0.92 the chord is outside the core: the profile is flat at their median, including
+   at ρ = 1, so no gradient is invented.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ MAX_OUTLIERS = 3
 HOLLOW_RHO_IN = 0.35
 HOLLOW_RHO_OUT = 0.45
 HOLLOW_RATIO = 0.8
+EDGE_RHO = 0.92
 
 
 @dataclass
@@ -122,6 +130,10 @@ class ChordProfiles:
             inner, outer = m & (rho[i] < HOLLOW_RHO_IN), m & (rho[i] > HOLLOW_RHO_OUT)
             if inner.sum() >= 3 and outer.sum() >= 3:
                 out[i] = float(np.median(y[i, inner])) < HOLLOW_RATIO * float(np.median(y[i, outer]))
+            if not out[i] and int(m.sum()) >= 4:
+                yy = y[i, m][np.argsort(rho[i, m])]
+                n_in = max(3, int(yy.size) // 3)
+                out[i] = float(np.median(yy[:n_in])) < HOLLOW_RATIO * float(np.median(yy[n_in:]))
         return out
 
     def _flatten_hollow(self) -> None:
@@ -196,6 +208,11 @@ class ChordProfiles:
             i = j + 1
         kr = np.asarray(knots_r, dtype=np.float64)
         ky = np.asarray(knots_y, dtype=np.float64)
+        if kr.size and not np.any(kr <= EDGE_RHO):
+            med = float(np.median(ky))
+            return np.array([0.0, 1.0]), np.array([med, med])
+        if np.any(kr > EDGE_RHO):
+            kr, ky = kr[kr <= EDGE_RHO], ky[kr <= EDGE_RHO]
         if kr.size and kr[-1] >= 1.0 - 1.0e-4:
             ky[-1] = self.edge[q]
             kr[-1] = 1.0
