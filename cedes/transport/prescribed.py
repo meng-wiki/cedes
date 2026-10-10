@@ -167,16 +167,32 @@ def _kinetic_ts_fit(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticS
     }
 
 
+def _supplied_channel_rho(rho_ch, n_ch: int):
+    """ρ_tor mapped on the previous step's surfaces. None keeps ``rho_<shot>.npz``.
+
+    The array is already ρ. It is not mapped again through the equilibrium being solved.
+    """
+    if rho_ch is None:
+        return None
+    rho = np.asarray(rho_ch, dtype=np.float64)
+    if rho.shape != (n_ch,):
+        raise ValueError(f"Thomson ρ has length {rho.size}, the chord has {n_ch} channels")
+    return rho
+
+
 def _kinetic_ts_interp(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticState, pprime_ck, rho_ts):
     """``transport.profiles: ts_interp``: piecewise-linear Te and ne from the Thomson chord.
 
-    The mathematical profile is 0 at ρ = 1. Sauter conductivity is unusable at Te = 0, so the
-    solver then holds Te at ``te_edge`` and ne at 10¹⁷ m⁻³ and zeroes the derivative there.
+    ``knobs['rho_ch']`` is ρ_tor of the 15 channels on the previous step's surfaces.
+    Without it the chord falls back to ``rho_<shot>.npz``. The mathematical profile is
+    0 at ρ = 1. Sauter conductivity is unusable at Te = 0, so the solver then holds Te
+    at ``te_edge`` and ne at 10¹⁷ m⁻³ and zeroes the derivative there.
     """
     rho = np.asarray(geo.rho, dtype=np.float64)
     chord = knobs["ts_chord"]
-    Te, dTe = chord.on_rho("te", t_ms, rho)
-    ne, dne = chord.on_rho("ne", t_ms, rho)
+    rho_ch = _supplied_channel_rho(knobs.get("rho_ch"), chord.n_ch)
+    Te, dTe = chord.on_rho("te", t_ms, rho, rho_ch)
+    ne, dne = chord.on_rho("ne", t_ms, rho, rho_ch)
     Te = knobs["te_scale"] * Te + knobs["te_offset"]
     dTe = knobs["te_scale"] * dTe
     ne = knobs["ne_scale"] * ne + knobs["ne_offset"]

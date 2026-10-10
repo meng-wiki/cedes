@@ -3,8 +3,19 @@
 No shape fit. At one time the kept channels are knots in ρ_tor; the profile is piecewise
 linear between them, held at the innermost knot for ρ below it, and the value at ρ = 1
 is the configured edge (default 0). Between Thomson times each channel is linearly
-interpolated, and the spatial interpolation is repeated. ρ of each channel comes from
-that shot's CEDES equilibrium (``rho_<shot>.npz``: √ψ_N recorded along the chord).
+interpolated, and the spatial interpolation is repeated.
+
+ρ of each channel is taken from the free-boundary equilibrium committed at the
+previous step: √ψ_N at the 15 (R, Z) on that ψ, mapped through that step's
+``s → ρ_tor``. The step being solved does not recompute it, including across the
+outer iteration. The flat-top follows a change in outer radius one step later.
+Before a previous free-boundary surface exists (phase A/B, C0, and any call that
+does not pass ρ) the stored map ``rho_<shot>.npz`` is used. That file is the
+single-point CEDES equilibrium in ``runs/base_<shot>``. Rules 1–3 do not depend
+on ρ and stay on the raw samples. With a previous-step ρ, rule 7 classifies each
+Thomson sample on that ρ and replaces a hollow Te sample by its median before the
+time interpolation; rules 4–6 and 8 then use the same ρ. On the stored-map path,
+rules 4 and 7 are applied to that map's samples before the time interpolation.
 
 Point rejection, applied per sample before either interpolation:
 
@@ -60,6 +71,28 @@ HOLLOW_RATIO = 0.8
 EDGE_RHO = 0.92
 
 
+def rho_from_s(s_ch, s_nodes, rho_nodes) -> np.ndarray:
+    """ρ_tor of each channel on one equilibrium. NaN where √ψ_N > 1 (outside the LCFS)."""
+    s_ch = np.asarray(s_ch, dtype=np.float64)
+    rho = np.interp(np.clip(s_ch, 0.0, 1.0), np.asarray(s_nodes, dtype=np.float64),
+                    np.asarray(rho_nodes, dtype=np.float64))
+    return np.where(s_ch <= 1.0, rho, np.nan)
+
+
+def _hollow(rho: np.ndarray, y: np.ndarray) -> bool:
+    """Rule 7 on one time: the inner Te is cold relative to the rest of the chord."""
+    inner, outer = rho < HOLLOW_RHO_IN, rho > HOLLOW_RHO_OUT
+    if int(inner.sum()) >= 3 and int(outer.sum()) >= 3:
+        if float(np.median(y[inner])) < HOLLOW_RATIO * float(np.median(y[outer])):
+            return True
+    if int(y.size) >= 4:
+        yy = y[np.argsort(rho)]
+        n_in = max(3, int(yy.size) // 3)
+        if float(np.median(yy[:n_in])) < HOLLOW_RATIO * float(np.median(yy[n_in:])):
+            return True
+    return False
+
+
 @dataclass
 class RhoMap:
     """√ψ_N of the 15 channels from a CEDES run, and s → ρ_tor on each snapshot."""
@@ -105,35 +138,36 @@ class ChordProfiles:
                 y[i] = sl[q].to_numpy(dtype=np.float64) * scale[q]
                 sig[i] = sl[f"{q}_error"].to_numpy(dtype=np.float64) * scale[q]
             self.y[q], self.sig[q] = y, sig
+        # Rules 1–3, independent of ρ. A live √ψ_N reads these samples, not the rewrite below.
+        self.y_raw = {q: self.y[q].copy() for q in ("te", "ne")}
+        self._base_ok = {q: self._finite_mask(q) for q in ("te", "ne")}
         self._rho = np.vstack([self.rho_map.at(t) for t in self.t_ms])
         # Frozen before rule 7 rewrites Te, so the relative-error cut is not reapplied to the median.
-        self._ok = {"te": self._point_mask("te"), "ne": self._point_mask("ne")}
+        # This mask is the stored-map path only (rule 4 from ``rho_<shot>.npz``).
+        self._ok = {q: self._base_ok[q] & np.isfinite(self._rho) for q in ("te", "ne")}
         self.bad_time = {"te": self._hollow_times(), "ne": np.zeros(n_t, dtype=bool)}
         self._flatten_hollow()
 
-    def _point_mask(self, q: str) -> np.ndarray:
+    def _finite_mask(self, q: str) -> np.ndarray:
+        """Rules 1–3. Rule 4 (outside the LCFS) needs a ρ and is applied per call."""
         y, sig = self.y[q], self.sig[q]
         ok = np.isfinite(y) & np.isfinite(sig) & (y > 0) & (sig > 0) & (sig / y <= REL_ERR_MAX)
         if q == "te":
             ok &= y <= TE_MAX_KEV * 1.0e3
-        ok &= np.isfinite(self._rho)
         return ok
 
     def _point_ok(self, q: str) -> np.ndarray:
         return self._ok[q]
 
     def _hollow_times(self) -> np.ndarray:
+        """Hollow times of the stored map. The live path reclassifies the interpolated chord."""
         y, ok, rho = self.y["te"], self._point_ok("te"), self._rho
         out = np.zeros(len(self.t_ms), dtype=bool)
         for i in range(len(self.t_ms)):
             m = ok[i]
-            inner, outer = m & (rho[i] < HOLLOW_RHO_IN), m & (rho[i] > HOLLOW_RHO_OUT)
-            if inner.sum() >= 3 and outer.sum() >= 3:
-                out[i] = float(np.median(y[i, inner])) < HOLLOW_RATIO * float(np.median(y[i, outer]))
-            if not out[i] and int(m.sum()) >= 4:
-                yy = y[i, m][np.argsort(rho[i, m])]
-                n_in = max(3, int(yy.size) // 3)
-                out[i] = float(np.median(yy[:n_in])) < HOLLOW_RATIO * float(np.median(yy[n_in:]))
+            if int(m.sum()) == 0:
+                continue
+            out[i] = _hollow(rho[i, m], y[i, m])
         return out
 
     def _flatten_hollow(self) -> None:
@@ -148,13 +182,28 @@ class ChordProfiles:
     def hollow_times_ms(self, q: str = "te") -> list[float]:
         return [float(t) for t, b in zip(self.t_ms, self.bad_time[q]) if b]
 
-    def _at_channels(self, q: str, t_ms: float) -> tuple[np.ndarray, np.ndarray]:
-        """Time-interpolated (value, σ) of each channel. Invalid samples are not knots."""
-        y = self.y[q].copy()
-        sig = self.sig[q].copy()
-        ok = self._point_ok(q)
-        y = np.where(ok, y, np.nan)
-        sig = np.where(ok, sig, np.nan)
+    def _at_channels(self, q: str, t_ms: float, rho_ch=None) -> tuple[np.ndarray, np.ndarray]:
+        """Time-interpolated (value, σ) of each channel. Invalid samples are not knots.
+
+        With ``rho_ch``, rules 1–3 and this ρ decide which samples exist, and a hollow
+        Te sample is replaced by its median before the interpolation. Without it, the
+        stored map's rewrite and its outside-LCFS mask are used.
+        """
+        sig = self.sig[q]
+        if rho_ch is None:
+            y = np.where(self._ok[q], self.y[q], np.nan)
+            sig = np.where(self._ok[q], sig, np.nan)
+        else:
+            rho_ch = np.asarray(rho_ch, dtype=np.float64)
+            ok = self._base_ok[q] & np.isfinite(rho_ch)
+            y = self.y_raw[q].copy()
+            if q == "te":
+                for i in range(y.shape[0]):
+                    m = ok[i]
+                    if int(m.sum()) and _hollow(rho_ch[m], y[i, m]):
+                        y[i, m] = float(np.median(y[i, m]))
+            y = np.where(ok, y, np.nan)
+            sig = np.where(ok, sig, np.nan)
         out_y = np.full(self.n_ch, np.nan)
         out_s = np.full(self.n_ch, np.nan)
         for j in range(self.n_ch):
@@ -168,10 +217,23 @@ class ChordProfiles:
                     out_y[j], out_s[j] = float(y[k, j]), float(sig[k, j])
         return out_y, out_s
 
-    def knots(self, q: str, t_ms: float) -> tuple[np.ndarray, np.ndarray]:
-        """(ρ, value) after outlier rejection and same-surface averaging, plus the edge knot."""
-        y, sig = self._at_channels(q, t_ms)
-        rho = self.rho_map.at(t_ms)
+    def knots(self, q: str, t_ms: float, rho_ch=None) -> tuple[np.ndarray, np.ndarray]:
+        """(ρ, value) after outlier rejection and same-surface averaging, plus the edge knot.
+
+        ``rho_ch`` is ρ_tor of the 15 channels on the equilibrium being computed.
+        Without it, ρ comes from ``rho_<shot>.npz``.
+        """
+        if rho_ch is None:
+            y, sig = self._at_channels(q, t_ms)
+            return self._assemble(q, self.rho_map.at(t_ms), y, sig)
+        rho = np.asarray(rho_ch, dtype=np.float64)
+        if rho.shape != (self.n_ch,):
+            raise ValueError(f"rho_ch has length {rho.size}, the chord has {self.n_ch} channels")
+        y, sig = self._at_channels(q, t_ms, rho)
+        return self._assemble(q, rho, y, sig)
+
+    def _assemble(self, q: str, rho, y, sig) -> tuple[np.ndarray, np.ndarray]:
+        rho = np.asarray(rho, dtype=np.float64)
         m = np.isfinite(y) & np.isfinite(sig) & (sig > 0) & np.isfinite(rho)
         rho, y, sig = rho[m], y[m], sig[m]
         if rho.size == 0:
@@ -221,10 +283,10 @@ class ChordProfiles:
             ky = np.concatenate([ky, [self.edge[q]]])
         return kr, ky
 
-    def on_rho(self, q: str, t_ms: float, rho) -> tuple[np.ndarray, np.ndarray]:
+    def on_rho(self, q: str, t_ms: float, rho, rho_ch=None) -> tuple[np.ndarray, np.ndarray]:
         """Piecewise-linear profile and d/dρ. Inside the innermost knot the value is held and the slope is 0."""
         rho = np.asarray(rho, dtype=np.float64)
-        kr, ky = self.knots(q, t_ms)
+        kr, ky = self.knots(q, t_ms, rho_ch)
         y = np.interp(rho, kr, ky)
         y = np.where(rho < kr[0], ky[0], y)
         dkr = np.diff(kr)

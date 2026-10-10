@@ -257,6 +257,9 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         n_known = 12
         I_known = np.append(I_known, float(np.interp(t_next, experiment.t_ms, experiment.vs_current)) * float(turns[11]))
         vs_mode, vs_newton = "off", None
+    channels = ts_channels(cfg)
+    # ρ of the chord is the equilibrium already committed in ``state``, not the one this step solves.
+    rho_ch_prev = _rho_channels_prev(state, tables, channels) if knobs.get("ts_chord") is not None else None
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
         v_phys=v_phys, pid=pid, I_known=I_known, V_e=V_e,
@@ -264,7 +267,8 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
         known=np.arange(0, n_known, dtype=np.int32), unknown=np.arange(n_known, I_e.size, dtype=np.int32),
-        ts_pt=ts_pt, ts_channels=ts_channels(cfg), knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
+        ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
+        knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
         ni_src=parse_sources(cfg.get("ni_source", default=None)),
         bootstrap=_bootstrap_cfg(cfg), bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
@@ -307,9 +311,12 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                              mask, geo, cfg)
     s_ch = _s_channels(psi, tables, float(psi_A), float(psi_B), ctx.ts_channels)
+    # Frozen for every pass of this step. The surfaces being iterated do not move the knots.
+    rho_ch = getattr(ctx, "rho_ch_prev", None)
+    kin_knobs = knobs if rho_ch is None or knobs.get("ts_chord") is None else {**knobs, "rho_ch": rho_ch}
     kin_in = ctx.kin_state
     kin = kinetic_at(
-        geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+        geo.rho, geo.s, ctx.t_next, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
         kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
     )
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
@@ -336,7 +343,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         f_new = relax(ctx.f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
         kin_in = replace(kin_in, te_shape=f_new)
         kin = kinetic_at(
-            geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+            geo.rho, geo.s, ctx.t_next, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
             kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
         sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
@@ -367,7 +374,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                 geo=geo, kin=kin, ohm=ohm,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
                 u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]),
-                s_ch=s_ch)
+                s_ch=s_ch, rho_ch=None if rho_ch is None else np.asarray(rho_ch, dtype=np.float64))
 
 
 def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
@@ -700,6 +707,8 @@ def _finish(ctx, state, ev, outer, mix):
     s_ch = ev["pre"].get("s_ch")
     if s_ch is not None:
         rec.profile["s_ch"] = s_ch
+    if ev["pre"].get("rho_ch") is not None:
+        rec.profile["rho_ch"] = np.asarray(ev["pre"]["rho_ch"], dtype=np.float64)
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     if not (lo <= abs(out.Ip) <= hi):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
@@ -952,7 +961,11 @@ def ts_profile_table(cfg):
 
 
 def ts_chord(cfg):
-    """``transport.profiles: ts_interp``. Raw chord plus the shot's CEDES ρ map; ρ = 1 is the edge value."""
+    """``transport.profiles: ts_interp``. Raw chord; ρ = 1 is the edge value.
+
+    After switch 1 each step maps the chord on the previous step's surfaces.
+    ``rho_<shot>.npz`` is the fallback when that surface does not exist.
+    """
     if _profile_mode(cfg) != "ts_interp":
         return None
     block = cfg.get("transport", "ts_profile", default={}) or {}
@@ -975,6 +988,35 @@ def ts_channels(cfg):
     R, Z = np.broadcast_arrays(np.atleast_1d(np.asarray(ch["R_m"], dtype=np.float64)),
                                np.atleast_1d(np.asarray(ch["Z_m"], dtype=np.float64)))
     return np.array(R), np.array(Z)
+
+
+def _rho_channels_prev(state, tables, channels):
+    """ρ_tor of the Thomson chord on the free-boundary equilibrium committed last step.
+
+    Rebuilt once from ``state`` and then held for the whole step. None when that
+    equilibrium has no closed surface; the chord then uses ``rho_<shot>.npz``.
+    """
+    if channels is None:
+        return None
+    ie = np.asarray(state.I_e)
+    psi_ext = np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
+    psi = np.asarray(state.psi_pl) + psi_ext
+    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(state.sign_ip)))
+    has, R_A, Z_A, psi_A, psi_B, diverted, _mask, _psiN, _lim_ok = loc
+    if not bool(has):
+        return None
+    ff = np.asarray(state.ffprime)
+    geo = geometry_from_equilibrium(
+        jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
+        float(psi_A), float(psi_B), bool(diverted),
+        make_profile(np.asarray(state.s_ff), np.zeros_like(ff), ff, 1.0, float(state.F_edge)),
+        1.0,
+    )
+    if not geo.monotonic:
+        return None
+    s_ch = _s_channels(psi, tables, float(psi_A), float(psi_B), channels)
+    from cedes.transport.ts_interp import rho_from_s
+    return rho_from_s(s_ch, np.asarray(geo.s), np.asarray(geo.rho))
 
 
 def _s_channels(psi, tables, psi_A, psi_B, channels):
