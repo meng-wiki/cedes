@@ -86,8 +86,8 @@ startup:
 # 爬升段（python -m cedes.startup.rampup，S4 起）：相 A/B 电路 → 开关 1（种子电流 → 自由边界平衡 C0）
 # → coupling.step.advance。rampup.step 合并进本文件后作为爬升段的步配置（平顶段配置不变）。
 rampup:
-  # 开关 2 在 14795 上由“平台后 50 ms”强制（约 844 ms），跑到 860 ms 才包含过渡段。
-  t_end_ms: 860
+  # 开关 2 在平台后 50 ms 强制（约 844 ms），之后是平顶；IP_REF 平顶约到 1220 ms。
+  t_end_ms: 1220
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
   c0: {}
@@ -113,25 +113,22 @@ rampup:
       measured_before_start: true
     transport:
       te_shape: analytic
-      # β=2 比 β=1 更峰化，li 由 0.82 升到 0.87，14795 的 800 ms R_out 由 1.255 m 变为 1.298 m（EFIT 1.296 m）。
-      beta_te: 2.0
-    # 解释模式：σ 修正跟踪合成 Ip（IP_EXP − 拾取，rampup.ip_target）；拟合值是“缺失物理”的诊断量。
-    # 自由运行用 --set rampup.step.ip_fit=off。
-    # 爬升初期 Ip 每毫秒变 5–10%，平顶的 10 ms、0.02/ms 跟不上（14795 在 545–560 ms 落后 30%）。
-    # rate_per_ms 0.2/0.3/0.5 在 k_ee=0.02 下结果相同（限速不起作用）；k_ee=0 时 0.5 会失稳。
+      # α=2、β=1，与 configs/14795.yaml 相同（去掉 σ 修正后回到默认形状）。
+      alpha_te: 2.0
+      beta_te: 1.0
+    # 解释模式：ECCD 电流跟踪合成 Ip，电导不修正（与 configs/14795.yaml 相同：截面上均匀的 ECCD 电流密度，
+    # 幅值 x = I_ECCD/|Ip_exp| 用 PI 拟合）。
     ip_fit:
-      scalar: sigma_corr
+      scalar: eccd
       tau_ms: 5
-      rate_per_ms: 0.3
-      max: 10
+      rate_per_ms: 0.05
+      max: 1.0
       sigma_base: 1.0
-    # 非感应电流（cedes/transport/ni_current.py）：ECCD（ζ 取文献值，按入射角 sin θ/sin 30° 缩放）
-    # 加高能电子 0D 储能模型；k_ee 是唯一的标定量，S6 在 14795 上定为 0.03 并冻结。
-    # 不设上限时 k_ee ≥ 0.025 在开关 1 后 I_EE > Ip、步失败；ee_frac_max 把 I_EE 平滑地限制在 0.5 Ip。
-    # 在 β=2、上限 0.5 下 14795 的 k_ee 扫描：0.01、0.05 分别在 576、600 ms 失败；0.02 与 0.03 都通过验收，
-    # 600–800 ms R_out 对 EFIT 的均方根相同（9 cm，主要来自 600–660 ms），0.03 的平均 σ 修正较小（3.5 对 3.7）。
+      ecrh_channels: [0, 3]
+    # S5 的物理估计只作诊断（apply: false），不进电流扩散。
     ni_current:
       enabled: true
+      apply: false
       zeta: 0.2
       eta_abs: 0.5
       E_fast_eV: 5.0e4
