@@ -93,8 +93,9 @@ transport:
   ti_over_te: 0.6
   # Zeff 固定为 2.5，只写在 configs/resistivity_sauter.yaml，这里不设旋钮。
   impurity_z: 5
-  # 平行电导乘子。[[t_ms, 值], ...] 按时间线性插值，区间外保持端点。
-  # 暂时各时刻都是 1，不改变 Sauter 电导。
+  # 平行电导乘子，只在 ip_fit: off 时使用（ip_fit 打开时用 ip_fit.sigma_base）。
+  # [[t_ms, 值], ...] 按时间线性插值，区间外保持端点。下面的表是按
+  # te_shape: analytic、α=2、β=1 手调的，用来代偿 ECRH、自举电流和形状误差。
   sigma_scale:
     - [800, 0.9]
     # - [900, 1.]
@@ -102,6 +103,14 @@ transport:
     - [950, 0.7]
     # - [1001, 1.]
     - [1200, 1.5]
+# 用一个随时间变化的标量慢拟合实验 Ip（PI，闭环时间约 tau_ms）。写成 ip_fit: off
+# 则回到 sigma_scale 表。scalar 可选 chi_shape（拟合 transport.chi_shape_c，
+# 需要 te_shape: ohmic）、sigma_corr（电导修正因子）、i_ni（高斯非感应电流）。
+# 拟合值写进 evolution_summary.csv 的 fit 列，作为“缺失物理”的诊断量。
+ip_fit:
+  scalar: chi_shape
+  tau_ms: 10
+  sigma_base: 1.0
 output:
   dir: runs/14795_800_900
   reference: data/exl50u/reference/14795_v01_800_900

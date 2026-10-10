@@ -21,6 +21,9 @@ from cedes.equilibrium.residual import external_flux
 from cedes.equilibrium.static import solve_coupled
 from cedes.equilibrium.interp import sample_psi
 from cedes.transport.neoclassical import coeff_from_cfg, sauter_sigma, zeff_of
+from cedes.coupling.ip_fit import (
+    FitState, enclosed_ni, fit_spec, fit_update, gaussian_source, relative_error,
+)
 from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
@@ -73,6 +76,10 @@ class StepRecord:
     te_peak: float = 0.0
     tau_e_ms: float = 0.0
     p_oh_shape: float = 0.0
+    fit: float = float("nan")
+    fit_err: float = float("nan")
+    sigma_scale: float = 1.0
+    i_ni: float = 0.0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -134,6 +141,22 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     knobs = _knobs(cfg, t_next)
     coeff = coeff_from_cfg(cfg)
     knobs["zeff"] = zeff_of(coeff)
+    spec = fit_spec(cfg, t_next)
+    fit_st = None
+    ip_exp_now = float("nan")
+    i_ni = 0.0
+    if spec is not None:
+        ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
+        err = relative_error(ip_exp_now, float(state.ip), sign)
+        prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
+        fit_st = fit_update(spec, prev, err, dt_ms)
+        knobs["sigma_scale"] = spec.sigma_base
+        if spec.scalar == "chi_shape":
+            knobs["chi_c"] = fit_st.x
+        elif spec.scalar == "sigma_corr":
+            knobs["sigma_scale"] = spec.sigma_base * fit_st.x
+        else:
+            i_ni = fit_st.x * abs(float(experiment.scalar("Ip", t_next)))
     from cedes.config import require_alpha, require_beta
     alpha_te = require_alpha(knobs["alpha_te"], "alpha_te")
     require_alpha(knobs["alpha_ne"], "alpha_ne")
@@ -170,7 +193,10 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
             kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
         sigma = _sigma_of(kin, geo, knobs, coeff, cfg)
-        ohm = ohmic_shape(geo, kin["ne"], sigma, knobs["chi_c"], knobs["f_rad"])
+        ni_enc = None
+        if i_ni != 0.0:
+            ni_enc = enclosed_ni(geo.rho, i_ni, spec.rho0, spec.width)
+        ohm = ohmic_shape(geo, kin["ne"], sigma, knobs["chi_c"], knobs["f_rad"], ni_enc)
         if ohmic:
             # σ above used the shape of the previous step; re-anchor on the new one.
             f_new = relax(f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
@@ -185,6 +211,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
         u_old = np.asarray(state.u, dtype=np.float64)
         s_src = np.zeros_like(u_old)
+        if i_ni != 0.0:
+            s_src = gaussian_source(geo.rho, geo.F, i_ni, spec.rho0, spec.width)
         a0, a1, w0, w1, mass, a_conv = linear_response_jit(
             jnp.asarray(C), jnp.asarray(geo.K_half), float(geo.F[-1]),
             jnp.asarray(geo.rho), jnp.asarray(u_old), float(dt_ms * 1e-3),
@@ -217,9 +245,9 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         # FF' is lagged by one time step. Updating it inside the geometry loop
         # makes λ and the magnetic axis oscillate by centimetres.
         ff_for_gs = _on_geo(np.asarray(state.s_ff), np.asarray(state.ffprime), geo.s)
-        spec = make_profile(geo.s, kin["pprime"], ff_for_gs, _ip_scale(state), state.F_edge)
+        prof = make_profile(geo.s, kin["pprime"], ff_for_gs, _ip_scale(state), state.F_edge)
         out = solve_coupled(
-            tables, spec,
+            tables, prof,
             psi_pl=psi_guess, psi_pl_prev=psi_prev_g, lam=lam_guess,
             I_e=I_guess, I_known_next=I_known, V_e=V_e, R_e=R_e,
             Iy=iy_guess, Iy_prev=iy_prev_g,
@@ -262,7 +290,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         shift = float(np.hypot(float(R_A2) - float(R_A), float(Z_A2) - float(Z_A)))
         R_A, Z_A = float(R_A2), float(Z_A2)
         ip_err = abs(out.Ip - out.Ip_1d) / max(abs(out.Ip), 1.0)
-        last = (out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm)
+        last = (out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm, s_src)
         n_done = m + 1
         if ip_err < ip_tol and shift < axis_tol:
             break
@@ -277,14 +305,14 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         lam_guess = float(out.lam)
     if last is None:
         raise StepError("geometry loop produced no result")
-    out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm = last
+    out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm, s_src = last
     # Commit the diffusion solution on the last geometry.
     ub = -sign * float(out.psi_B)
     u_new = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), ub))
     q_half = np.asarray(half_fluxes(jnp.asarray(geo.K_half), jnp.asarray(u_new), geo.h))
     q_edge = float(edge_flux(
         jnp.asarray(mass), jnp.asarray(geo.K_half), jnp.asarray(u_new),
-        jnp.asarray(state.u), jnp.asarray(a_conv), jnp.zeros_like(u_new),
+        jnp.asarray(state.u), jnp.asarray(a_conv), jnp.asarray(s_src),
         float(dt_ms * 1e-3), geo.h,
     ))
     ff_new = np.asarray(ffprime_nodes_jit(
@@ -333,6 +361,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         sign_ip=sign, F_edge=state.F_edge, ip=float(out.Ip),
         yaml_text=state.yaml_text, table_hash=state.table_hash,
         te_shape=kin_state.te_shape,
+        fit_x=float("nan") if fit_st is None else fit_st.x,
+        fit_err=0.0 if fit_st is None else fit_st.e_f,
     )
     rec = StepRecord(
         t_ms=t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
@@ -349,6 +379,9 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         converged=bool(out.converged),
         chi_c=float(knobs["chi_c"]), chi0=float(chi0), te_peak=float(te_peak),
         tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm),
+        fit=float("nan") if fit_st is None else fit_st.x,
+        fit_err=float("nan") if fit_st is None else fit_st.e_f,
+        sigma_scale=float(knobs["sigma_scale"]), i_ni=float(i_ni),
     )
     if not (5.0e4 <= abs(new.lam * 0 + out.Ip) <= 8.0e5):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside 50–800 kA")

@@ -52,7 +52,7 @@ def conduction_metric(rho, q, G, Phi_b: float) -> np.ndarray:
 def enclosed_ohmic_power(V, I_enc, sigma, inv_r2) -> np.ndarray:
     """P(ρ) = ∫_0^ρ Q_OH dV on the nodes, from half-interval current densities."""
     V = np.asarray(V, dtype=np.float64)
-    I = np.abs(np.asarray(I_enc, dtype=np.float64))
+    I = np.asarray(I_enc, dtype=np.float64)
     dV = np.maximum(np.diff(V), 1e-18)
     jr = TWOPI * np.diff(I) / dV
     sig_h = 0.5 * (np.asarray(sigma)[1:] + np.asarray(sigma)[:-1])
@@ -73,8 +73,12 @@ def theta_from_power(rho, p_net, ne, g, metric):
     return theta, -integrand
 
 
-def ohmic_shape(geo, ne, sigma, chi_c: float, f_rad: float) -> OhmicShape:
-    p_enc = enclosed_ohmic_power(geo.V, geo.I_enc, sigma, geo.inv_r2)
+def ohmic_shape(geo, ne, sigma, chi_c: float, f_rad: float, i_ni_enc=None) -> OhmicShape:
+    """``i_ni_enc`` is enclosed non-inductive current; only the inductive part heats."""
+    I_ind = np.abs(np.asarray(geo.I_enc, dtype=np.float64))
+    if i_ni_enc is not None:
+        I_ind = I_ind - np.asarray(i_ni_enc, dtype=np.float64)
+    p_enc = enclosed_ohmic_power(geo.V, I_ind, sigma, geo.inv_r2)
     g = chi_shape(geo.rho, chi_c)
     metric = conduction_metric(geo.rho, geo.q, geo.G, geo.Phi_b)
     theta, dtheta = theta_from_power(geo.rho, (1.0 - float(f_rad)) * p_enc, ne, g, metric)
