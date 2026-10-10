@@ -171,9 +171,14 @@ def zmag_figure(df, s, exp, ref, path, t_range, ref_label):
     plt.close(fig)
 
 
-def eccd_figure(df, s, exp, pr, ref_eccd, path, t_range, ref_label, ecrh_channels=(0, 3), prof_times=None):
-    """(a) I_ECCD; (b) j_ECCD = I_ECCD/S_pol; (c) deposition: j_ECCD(ρ) against the total ⟨j_φ⟩(ρ)."""
+def eccd_figure(df, s, exp, pr, ref_eccd, path, t_range, ref_label, ecrh_channels=(0, 3), prof_times=None,
+                dep=(None, None)):
+    """(a) I_ECCD; (b) j_ECCD = I_ECCD/S_pol; (c) deposition: j_ECCD(ρ) against the total ⟨j_φ⟩(ρ).
+
+    ``dep`` = (rho0, width) of a Gaussian j_ECCD(ρ); (None, None) for the uniform profile.
+    """
     from cedes.closure import gyrotrons_on
+    from cedes.coupling.ip_fit import deposition_fraction
     plt = _style()
     fig = plt.figure(figsize=(11, 13))
     gs = fig.add_gridspec(3, 1, height_ratios=[1.2, 1.0, 1.1])
@@ -199,7 +204,8 @@ def eccd_figure(df, s, exp, pr, ref_eccd, path, t_range, ref_label, ecrh_channel
     ax.set_xlim(t0, t_range[1])
     ax.set_ylim(0, ytop)
     ax.set_ylabel("current [kA]")
-    ax.set_title(f"#{s['shot']}  ECCD (uniform j over the cross-section, amplitude fitted to Ip)")
+    form = "uniform j over the cross-section" if dep[1] is None else "peaked Gaussian j(ρ)"
+    ax.set_title(f"#{s['shot']}  ECCD ({form}, amplitude fitted to Ip)")
     ax.legend(loc="upper left", fontsize=13, ncol=2)
     ax.grid(alpha=0.3)
     _marks(ax, s)
@@ -230,14 +236,16 @@ def eccd_figure(df, s, exp, pr, ref_eccd, path, t_range, ref_label, ecrh_channel
             jt = np.where(ok, np.diff(I) / np.where(ok, dS, 1.0), np.nan)
             rm = 0.5 * (rho[1:] + rho[:-1])
             cx.plot(rm, jt / 1e3, color=c, lw=1.6, label=f"⟨j_φ⟩ total, {tp[k]:.0f} ms")
-            je = float(pr["i_ni"][k]) / max(float(S[-1]), 1e-9)
-            cx.plot([0, 1], [je / 1e3, je / 1e3], color=c, lw=2.2, ls="--")
-        cx.plot([], [], color="k", ls="--", lw=2.2, label="j_ECCD (uniform)")
+            fr = deposition_fraction(rho, 2.0 * np.pi * S, np.ones_like(S), None, dep[0], dep[1])
+            je = np.where(ok, float(pr["i_ni"][k]) * np.diff(fr) / np.where(ok, dS, 1.0), np.nan)
+            cx.plot(rm, je / 1e3, color=c, lw=2.2, ls="--")
+        lab = "j_ECCD (uniform)" if dep[1] is None else f"j_ECCD (Gaussian ρ_dep={dep[0]:.2f}, w={dep[1]:.2f})"
+        cx.plot([], [], color="k", ls="--", lw=2.2, label=lab)
         cx.set_xlim(0, 1)
         cx.set_ylim(bottom=0)
         cx.set_xlabel("ρ (normalised toroidal-flux radius)")
         cx.set_ylabel("current density [kA/m²]")
-        cx.set_title("deposition profile: uniform j_ECCD (dashed) vs total ⟨j_φ⟩ = dI/dS")
+        cx.set_title("deposition profile: j_ECCD (dashed) vs total ⟨j_φ⟩ = dI/dS")
         cx.legend(loc="upper right", fontsize=13, ncol=2)
         cx.grid(alpha=0.3)
     fig.tight_layout()
@@ -270,8 +278,11 @@ def write_all(cfg: Config, run_dir: Path, out_dir: Path, ref_root: Path | None =
     shape_figure(df, s, efit, ref, paths["kappa"], "kappa", "kappa", "elong", "κ (elongation)", tr_shape, ref_label,
                  (0.9, 2.2))
     zmag_figure(df, s, exp, ref, paths["zmag"], tr_shape, ref_label)
-    ch = tuple((cfg.get("rampup", "step", "ip_fit", default={}) or {}).get("ecrh_channels") or (0, 3))
-    eccd_figure(df, s, exp, pr, ref_eccd, paths["eccd"], tr_shape, ref_label, ch)
+    fb = cfg.get("rampup", "step", "ip_fit", default={}) or {}
+    ch = tuple(fb.get("ecrh_channels") or (0, 3))
+    dep = (float(fb.get("rho_dep", 0.0)), float(fb.get("width", 0.15))) if fb.get("profile") == "gaussian" \
+        else (None, None)
+    eccd_figure(df, s, exp, pr, ref_eccd, paths["eccd"], tr_shape, ref_label, ch, dep=dep)
     t2 = float((s.get("switch2") or {}).get("t_ms") or tr_shape[1])
     err = {"rampup": errors(df, exp, efit, (tr_shape[0], t2)),
            "flattop": errors(df, exp, efit, (t2, tr_shape[1])),
@@ -288,8 +299,9 @@ def main(argv=None) -> None:
     ap.add_argument("--ref-label", default="reference")
     ap.add_argument("--ref-eccd", type=Path, default=None)
     ap.add_argument("--json", type=Path, default=None)
+    ap.add_argument("--set", action="append", default=[], dest="sets", help="the --set options of the run")
     args = ap.parse_args(argv)
-    cfg = Config.load(args.config, [])
+    cfg = Config.load(args.config, args.sets)
     r = write_all(cfg, args.run_dir, args.out, args.ref, args.ref_label, args.ref_eccd)
     print(json.dumps(r, indent=2))
     if args.json is not None:
