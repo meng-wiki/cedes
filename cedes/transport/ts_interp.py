@@ -5,19 +5,17 @@ linear between them, held at the innermost knot for ρ below it, and the value a
 is the configured edge (default 0). Between Thomson times each channel is linearly
 interpolated, and the spatial interpolation is repeated.
 
-ρ of each channel is the magnetic surface of the step being computed. ``_frozen_map``
-already samples √ψ_N at the 15 (R, Z); that √ψ_N is mapped through the same step's
-``geo.s → geo.rho``. The mapping is fifteen interpolations, so it runs on every
-evaluation, including the flat-top, and follows a change in outer radius. Before a
-free-boundary equilibrium exists (phase A/B and C0, which do not use this chord, and
-any call that does not pass √ψ_N) the stored map ``rho_<shot>.npz`` is used instead.
-That file is the single-point CEDES equilibrium in ``runs/base_<shot>``; it is not
-read once a live √ψ_N is supplied. Rules 1–3 do not depend on ρ and stay on the raw
-samples. With a live √ψ_N, rule 7 classifies each Thomson sample on that ρ and
-replaces a hollow Te sample by its median before the time interpolation; rules 4–6
-and 8 then use the same ρ on the interpolated chord. The stored map is not used to
-rewrite those samples. On the stored-map path, rules 4 and 7 are applied to that
-map's samples before the time interpolation.
+ρ of each channel is taken from the free-boundary equilibrium committed at the
+previous step: √ψ_N at the 15 (R, Z) on that ψ, mapped through that step's
+``s → ρ_tor``. The step being solved does not recompute it, including across the
+outer iteration. The flat-top follows a change in outer radius one step later.
+Before a previous free-boundary surface exists (phase A/B, C0, and any call that
+does not pass ρ) the stored map ``rho_<shot>.npz`` is used. That file is the
+single-point CEDES equilibrium in ``runs/base_<shot>``. Rules 1–3 do not depend
+on ρ and stay on the raw samples. With a previous-step ρ, rule 7 classifies each
+Thomson sample on that ρ and replaces a hollow Te sample by its median before the
+time interpolation; rules 4–6 and 8 then use the same ρ. On the stored-map path,
+rules 4 and 7 are applied to that map's samples before the time interpolation.
 
 Point rejection, applied per sample before either interpolation:
 

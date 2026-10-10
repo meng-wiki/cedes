@@ -547,7 +547,7 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         np.savez(od / "profiles.npz", t_ms=np.array([p[0] for p in pr]), i_ni=np.array([p[1] for p in pr]),
                  rho=np.stack([p[2]["rho"] for p in pr]), S=np.stack([p[2]["S"] for p in pr]),
                  I_enc=np.stack([p[2]["I_enc"] for p in pr]),
-                 **{k: np.stack([p[2][k] for p in pr]) for k in ("s", "Te", "ne", "s_ch")
+                 **{k: np.stack([p[2][k] for p in pr]) for k in ("s", "Te", "ne", "s_ch", "rho_ch")
                     if all(k in p[2] for p in pr)})
     out["state"].save(od / f"checkpoint_{int(round(out['state'].t_ms))}ms")
 
