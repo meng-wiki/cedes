@@ -52,6 +52,8 @@ class FitSpec:
     sigma_base: float
     rho0: float
     width: float
+    # eccd: gyrotron channels; the scalar is held at 0 while none of them is on.
+    ecrh_channels: tuple = ()
 
 
 @dataclass
@@ -101,6 +103,7 @@ def fit_spec(cfg, t_ms: float) -> FitSpec | None:
         sigma_base=float(block.get("sigma_base", 1.0)),
         rho0=float(block.get("ni_rho0", 0.3)),
         width=float(block.get("ni_width", 0.15)),
+        ecrh_channels=tuple(int(c) for c in (block.get("ecrh_channels") or ())),
     )
 
 

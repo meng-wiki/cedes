@@ -59,7 +59,8 @@ def prepare(cfg: Config, t1_ms: float) -> dict:
     ab = run_ab(c)
     tables = ab["tables"]
     tj = tables.to_jax()
-    ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot)
+    ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot,
+                 cfg.get("transport", "ts", "te_drop_ms", default=None))
     R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
     from cedes.startup.__main__ import vessel_r_scale
     r = vessel_r_scale(cfg.get("startup", default={}) or {}, ab["machine"].passives)
@@ -242,6 +243,8 @@ class Stepper:
     def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None, target: PlasmaIpTarget | None = None):
         self.ctx, self.scfg, self.ni, self.rec, self.target = ctx, scfg, ni, rec0, target
         self.rows, self.synth, self.halved, self.ni_log = [], [], [], []
+        # (t_ms, I_ni, {rho, S, I_enc}) about every 10 ms, for the deposition-profile figure.
+        self.profiles = []
         self.rescue_accept = None
         self.rescue_min_ms = None
 
@@ -268,6 +271,10 @@ class Stepper:
             self.ni.update(state.t_ms, st.t_ms, r, sh["alpha_ne"], sh["beta_ne"])
         self.rec = r
         self.rows.extend(recs)
+        for x in recs:
+            p = getattr(x, "profile", None)
+            if p is not None and (not self.profiles or np.floor(x.t_ms / 10.0 + 1e-9) > np.floor(self.profiles[-1][0] / 10.0 + 1e-9)):
+                self.profiles.append((float(x.t_ms), float(x.i_ni), p))
         self.synth.extend([x.Ip + _sensor_pickup(self.ctx, st.I_e) for x in recs])
         self.halved.extend([halved] * len(recs))
         ec = [c for c in comps if c.get("channel") != "ee"]
@@ -535,6 +542,11 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         if k in out:
             summary[k] = out[k]
     (od / "rampup_summary.json").write_text(json.dumps(_jsonable(summary), indent=2, ensure_ascii=False))
+    pr = out["stepper"].profiles
+    if pr:
+        np.savez(od / "profiles.npz", t_ms=np.array([p[0] for p in pr]), i_ni=np.array([p[1] for p in pr]),
+                 rho=np.stack([p[2]["rho"] for p in pr]), S=np.stack([p[2]["S"] for p in pr]),
+                 I_enc=np.stack([p[2]["I_enc"] for p in pr]))
     out["state"].save(od / f"checkpoint_{int(round(out['state'].t_ms))}ms")
 
 

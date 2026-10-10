@@ -22,7 +22,7 @@ from cedes.equilibrium.static import solve_coupled
 from cedes.equilibrium.interp import sample_psi
 from cedes.transport.neoclassical import coeff_from_cfg, sauter_sigma, zeff_of
 from cedes.coupling.ip_fit import (
-    FitState, enclosed_ni, fit_spec, fit_update, gaussian_source, poloidal_area, relative_error,
+    FitState, area_fraction, enclosed_ni, fit_spec, fit_update, gaussian_source, poloidal_area, relative_error,
     uniform_enclosed, uniform_source,
 )
 from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
@@ -214,6 +214,8 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
+        if spec.ecrh_channels and not _ecrh_on(experiment, t_next, spec.ecrh_channels):
+            spec = replace(spec, lo=0.0, hi=0.0, rate_per_ms=1.0e3)
         fit_st = fit_update(spec, prev, err, dt_ms)
         knobs["sigma_scale"] = spec.sigma_base
         if spec.scalar == "chi_shape":
@@ -688,10 +690,23 @@ def _finish(ctx, state, ev, outer, mix):
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
         s_pol=float(poloidal_area(geo.V, geo.R_geo_s)),
     )
+    rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
+                   "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),
+                   "I_enc": np.asarray(geo.I_enc, dtype=np.float64)}
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     if not (lo <= abs(out.Ip) <= hi):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
     return new, rec
+
+
+def _ecrh_on(experiment, t_ms: float, channels, threshold_kv: float = 10.0, ua_threshold_kv: float = 5.0) -> bool:
+    """Any of ``channels`` on at ``t_ms`` (|UK| and |UA| above threshold, nearest shot-file sample)."""
+    t = np.asarray(experiment.t_ms, dtype=np.float64)
+    i = int(np.clip(np.searchsorted(t, float(t_ms)), 0, t.size - 1))
+    ch = list(channels)
+    uk = np.abs(np.asarray(experiment.ecrh_uk)[i, ch]) > threshold_kv
+    ua = np.abs(np.asarray(experiment.ecrh_ua)[i, ch]) > ua_threshold_kv
+    return bool(np.any(uk & ua))
 
 
 def _s_fix() -> np.ndarray:
