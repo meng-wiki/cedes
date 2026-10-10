@@ -25,6 +25,7 @@ from cedes.coupling.ip_fit import (
     FitState, enclosed_ni, fit_spec, fit_update, gaussian_source, relative_error,
 )
 from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
+from cedes.cde.sawtooth import MODES as SAW_MODES, clamp as saw_clamp
 from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
@@ -80,6 +81,13 @@ class StepRecord:
     fit_err: float = float("nan")
     sigma_scale: float = 1.0
     i_ni: float = 0.0
+    n_outer: int = 1
+    outer_conv: bool = True
+    outer_res: float = float("nan")
+    picard: bool = False
+    n_newton_tot: int = 0
+    saw: bool = False
+    rho_mix: float = 0.0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -105,8 +113,44 @@ def _reduced_resistance(R_phys, turns):
     return reduced_resistance(R_phys, turns)
 
 
+class _NotAccepted(Exception):
+    pass
+
+
 def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True):
-    """Advance ``state`` by ``dt_ms``. Returns the new state and a record."""
+    """Advance ``state`` by ``dt_ms``. Returns the new state and a record.
+
+    ``solver.outer: legacy`` is one geometry pass with FF' lagged a step and a
+    partial commit (``commit_mix``). ``solver.outer: anderson`` iterates the
+    whole step map (mask, geometry, profiles, σ, current diffusion, Newton) to
+    a fixed point in (ψ_pl, unknown conductor currents, FF') and commits it in
+    full, so the implicit-Euler circuit equations hold at every step.
+    """
+    ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms)
+    mode = str(cfg.get("solver", "outer", default="legacy"))
+    if mode == "legacy":
+        try:
+            ev = _evaluate(ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
+                           np.asarray(state.s_ff), np.asarray(state.ffprime), None, extrapolate)
+        except _NotAccepted as exc:
+            if extrapolate:
+                return advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms,
+                               extrapolate=False)
+            raise StepError(str(exc)) from exc
+        outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
+                 "n_newton_tot": int(ev["out"].n_newton)}
+        mix = float(cfg.get("solver", "commit_mix", default=0.25))
+    elif mode == "anderson":
+        ev, outer = _outer_loop(ctx, state, extrapolate)
+        mix = 1.0
+    else:
+        raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
+    return _finish(ctx, state, ev, outer, mix)
+
+
+def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
+    from types import SimpleNamespace
+    from cedes.config import require_alpha, require_beta
     from cedes.control.vs_pid import vs_voltage
     from cedes.transport.ts import sample_ts
 
@@ -115,22 +159,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     t_next = float(state.t_ms) + float(dt_ms)
     v_phys, pid = vs_voltage(state.pid, state.Z_A, t_next, dt_ms, cfg.get("vs_pid", default={}) or {})
     turns = experiment.turns
-    I_known = experiment.coils_at(t_next)
     V_e = np.zeros_like(I_e)
     V_e[11] = v_phys / max(float(turns[11]), 1.0)
-    R_e = _reduced_resistance(R_phys, turns)
-    known = np.arange(0, 11, dtype=np.int32)
-    unknown = np.arange(11, I_e.size, dtype=np.int32)
-    psi_ext = np.asarray(external_flux(tables, I_e[:13], I_e[13:]))
-    psi = np.asarray(state.psi_pl) + psi_ext
-    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
-    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN = loc
-    if not bool(has):
-        raise StepError("no magnetic axis at the start of the step")
-    ff_s, ff_y = np.asarray(state.s_ff), np.asarray(state.ffprime)
-    n_geo_max = int(cfg.get("solver", "geo_max_iter", default=3))
-    ip_tol = float(cfg.get("solver", "geo_ip_tol", default=1e-4))
-    axis_tol = float(cfg.get("solver", "geo_axis_tol_m", default=1e-4))
     ts_pt = sample_ts(
         ts, t_next,
         tau_ms=float(cfg.get("transport", "ts", "tau_ms", default=12.0)),
@@ -143,7 +173,6 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     knobs["zeff"] = zeff_of(coeff)
     spec = fit_spec(cfg, t_next)
     fit_st = None
-    ip_exp_now = float("nan")
     i_ni = 0.0
     if spec is not None:
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
@@ -157,7 +186,6 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
             knobs["sigma_scale"] = spec.sigma_base * fit_st.x
         else:
             i_ni = fit_st.x * abs(float(experiment.scalar("Ip", t_next)))
-    from cedes.config import require_alpha, require_beta
     alpha_te = require_alpha(knobs["alpha_te"], "alpha_te")
     require_alpha(knobs["alpha_ne"], "alpha_ne")
     beta_te = require_beta(knobs["beta_te"], "beta_te")
@@ -165,164 +193,291 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     f_start = state.te_shape
     if ohmic and f_start is None:
         f_start = _analytic_shape(alpha_te, beta_te)
-    kin_state = KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
-                             te_shape=f_start)
-    last = None
-    geo = None
-    n_done = 0
-    psi_guess = np.asarray(state.psi_pl)
-    psi_prev_g = np.asarray(state.psi_pl_prev if extrapolate else state.psi_pl)
-    iy_guess = np.asarray(state.Iy)
-    iy_prev_g = np.asarray(state.Iy_prev if extrapolate else state.Iy)
-    I_guess = I_e
-    lam_guess = float(state.lam)
-    for m in range(n_geo_max):
-        geo = geometry_from_equilibrium(
-            jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
-            float(psi_A), float(psi_B), bool(diverted),
-            make_profile(ff_s, np.zeros_like(ff_y), ff_y, 1.0, state.F_edge),
-            1.0,
-        )
-        if not geo.monotonic:
-            raise StepError("rho_tor is not monotonic")
-        rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
-                                 mask, geo, cfg)
-        kin_in = kin_state
+    saw = _sawtooth_cfg(cfg)
+    return SimpleNamespace(
+        tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
+        v_phys=v_phys, pid=pid, I_known=experiment.coils_at(t_next), V_e=V_e,
+        vs_cfg=cfg.get("vs_pid", default={}) or {}, vs_turns=max(float(turns[11]), 1.0),
+        pid0=state.pid,
+        R_e=_reduced_resistance(R_phys, turns),
+        known=np.arange(0, 11, dtype=np.int32), unknown=np.arange(11, I_e.size, dtype=np.int32),
+        ts_pt=ts_pt, knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
+        ohmic=ohmic, f_start=f_start, saw=saw,
+        rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
+        kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
+                               te_shape=f_start),
+    )
+
+
+def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newton_iter=None):
+    """One pass of the step map at a given (ψ_pl, conductor currents, FF').
+
+    Raises ``_NotAccepted`` when the coupled Newton does not reach a usable root.
+    """
+    tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
+    psi_ext = np.asarray(external_flux(tables, I_e_iter[:13], I_e_iter[13:]))
+    psi = np.asarray(psi_pl) + psi_ext
+    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
+    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN = loc
+    if not bool(has):
+        raise StepError("no magnetic axis in the step map")
+    geo = geometry_from_equilibrium(
+        jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
+        float(psi_A), float(psi_B), bool(diverted),
+        make_profile(ff_s, np.zeros_like(ff_y), ff_y, 1.0, state.F_edge),
+        1.0,
+    )
+    if not geo.monotonic:
+        raise StepError("rho_tor is not monotonic")
+    rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
+                             mask, geo, cfg)
+    kin_in = ctx.kin_state
+    kin = kinetic_at(
+        geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+        kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
+    )
+    sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
+    ni_enc = None
+    if ctx.i_ni != 0.0:
+        ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    ohm = ohmic_shape(geo, kin["ne"], sigma, knobs["chi_c"], knobs["f_rad"], ni_enc,
+                      ctx.rho_mix, ctx.saw["chi_mix"])
+    if ctx.ohmic:
+        # σ above used the shape of the previous step; re-anchor on the new one.
+        f_new = relax(ctx.f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
+        kin_in = replace(kin_in, te_shape=f_new)
         kin = kinetic_at(
-            geo.rho, geo.s, t_next, ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
+            geo.rho, geo.s, ctx.t_next, ctx.ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
             kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
-        sigma = _sigma_of(kin, geo, knobs, coeff, cfg)
-        ni_enc = None
-        if i_ni != 0.0:
-            ni_enc = enclosed_ni(geo.rho, i_ni, spec.rho0, spec.width)
-        ohm = ohmic_shape(geo, kin["ne"], sigma, knobs["chi_c"], knobs["f_rad"], ni_enc)
-        if ohmic:
-            # σ above used the shape of the previous step; re-anchor on the new one.
-            f_new = relax(f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
-            kin_in = replace(kin_in, te_shape=f_new)
-            kin = kinetic_at(
-                geo.rho, geo.s, t_next, ts_pt, knobs, geo, float(psi_A), float(psi_B), sign,
-                kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
-            )
-            sigma = _sigma_of(kin, geo, knobs, coeff, cfg)
-        kin_state = kin["state"]
-        C = 2.0 * sigma * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
-        beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
-        u_old = np.asarray(state.u, dtype=np.float64)
-        s_src = np.zeros_like(u_old)
-        if i_ni != 0.0:
-            s_src = gaussian_source(geo.rho, geo.F, i_ni, spec.rho0, spec.width)
-        a0, a1, w0, w1, mass, a_conv = linear_response_jit(
-            jnp.asarray(C), jnp.asarray(geo.K_half), float(geo.F[-1]),
-            jnp.asarray(geo.rho), jnp.asarray(u_old), float(dt_ms * 1e-3),
-            float(beta_cde), jnp.asarray(s_src),
+        sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
+    C = 2.0 * sigma * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
+    beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
+    u_old = np.asarray(state.u, dtype=np.float64)
+    s_src = np.zeros_like(u_old)
+    if ctx.i_ni != 0.0:
+        s_src = gaussian_source(geo.rho, geo.F, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    a0, a1, w0, w1, mass, a_conv = linear_response_jit(
+        jnp.asarray(C), jnp.asarray(geo.K_half), float(geo.F[-1]),
+        jnp.asarray(geo.rho), jnp.asarray(u_old), float(dt_ms * 1e-3),
+        float(beta_cde), jnp.asarray(s_src),
+    )
+    a0, a1, w0, w1, mass, a_conv = map(np.asarray, (a0, a1, w0, w1, mass, a_conv))
+    ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
+    prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
+    if guess is None:
+        psi_g = np.asarray(state.psi_pl)
+        psi_prev_g = np.asarray(state.psi_pl_prev if extrapolate else state.psi_pl)
+        iy_prev_g = np.asarray(state.Iy_prev if extrapolate else state.Iy)
+        lam_g = float(state.lam)
+    else:
+        psi_g = psi_prev_g = np.asarray(guess["psi_pl"])
+        # Iy_star = 2 Iy - Iy_prev only seeds the conductor-current guess; aim it at the last iterate.
+        iy_prev_g = 2.0 * np.asarray(state.Iy) - np.asarray(guess["Iy"])
+        lam_g = float(guess["lam"])
+    out = solve_coupled(
+        tables, prof,
+        psi_pl=psi_g, psi_pl_prev=psi_prev_g, lam=lam_g,
+        I_e=np.asarray(state.I_e, dtype=np.float64), I_known_next=ctx.I_known, V_e=ctx.V_e, R_e=ctx.R_e,
+        Iy=np.asarray(state.Iy), Iy_prev=iy_prev_g,
+        idx_known=ctx.known, idx_unknown=ctx.unknown, dt=dt_ms * 1e-3,
+        a0=float(a0), a1=float(a1), sign_ip=sign, n_circ=13,
+        boundary={
+            "R_A": float(R_A), "Z_A": float(Z_A),
+            "psi_A": float(psi_A), "psi_B": float(psi_B),
+            "mask": np.asarray(mask),
+            "diverted": np.asarray(diverted),
+            "x_pts": np.zeros((4, 3), dtype=np.float64),
+        },
+        max_iter=int(newton_iter or cfg.get("solver", "newton_max_iter", default=8)),
+        tol=float(cfg.get("solver", "tol", default=1e-8)),
+        restart=int(cfg.get("solver", "gmres_restart", default=40)),
+        R_ref=float(R_A), solver=ctx.solver,
+    )
+    rms = _residual_rms(out)
+    inexact = newton_iter is not None and out.has_axis and np.isfinite(out.Ip)
+    # The separatrix is discontinuous, so the inexact Newton often stalls
+    # near ||F||/sqrt(n) ~ 1e-5. Strict convergence is 1e-8; a stall at or
+    # below 2.5e-5 is still a usable step (one boundary cell of flux).
+    strict_ok = out.has_axis and np.isfinite(out.Ip) and (out.converged or rms <= 2.5e-5)
+    if not (strict_ok or inexact):
+        raise _NotAccepted(
+            f"equilibrium did not converge (resid {out.resid:.3e}, "
+            f"rms {rms:.3e}, Ip {out.Ip:.4e}, lam {out.lam:.4f}, n {out.n_newton})"
         )
-        a0, a1, w0, w1, mass, a_conv = map(np.asarray, (a0, a1, w0, w1, mass, a_conv))
-        if m == 0:
-            ff = ff_y
-            s_ff = ff_s
-        else:
-            ub_now = -sign * float(psi_B)
-            u_now = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), ub_now))
-            q_half = np.asarray(half_fluxes(jnp.asarray(geo.K_half), jnp.asarray(u_now), geo.h))
-            q_edge = float(edge_flux(
-                jnp.asarray(mass), jnp.asarray(geo.K_half), jnp.asarray(u_now),
-                jnp.asarray(u_old), jnp.asarray(a_conv), jnp.asarray(s_src),
-                float(dt_ms * 1e-3), geo.h,
-            ))
-            ff_new = np.asarray(ffprime_nodes_jit(
-                jnp.asarray(geo.F), jnp.asarray(q_half), q_edge, jnp.asarray(geo.V),
-                jnp.asarray(geo.inv_r2), jnp.asarray(resample_p(kin["pprime"], geo.s, geo.s)),
-                jnp.asarray(geo.s),
-            ))
-            # Full replacement of FF' moves the free boundary by centimetres and
-            # the next iteration jumps the other way. The fixed point is unchanged
-            # by this relaxation; only the path to it is damped.
-            ff_old = np.asarray(_on_geo(ff_s, ff_y, geo.s))
-            ff = ff_old + 0.5 * (ff_new - ff_old)
-            s_ff = geo.s
-        # FF' is lagged by one time step. Updating it inside the geometry loop
-        # makes λ and the magnetic axis oscillate by centimetres.
-        ff_for_gs = _on_geo(np.asarray(state.s_ff), np.asarray(state.ffprime), geo.s)
-        prof = make_profile(geo.s, kin["pprime"], ff_for_gs, _ip_scale(state), state.F_edge)
-        out = solve_coupled(
-            tables, prof,
-            psi_pl=psi_guess, psi_pl_prev=psi_prev_g, lam=lam_guess,
-            I_e=I_guess, I_known_next=I_known, V_e=V_e, R_e=R_e,
-            Iy=iy_guess, Iy_prev=iy_prev_g,
-            idx_known=known, idx_unknown=unknown, dt=dt_ms * 1e-3,
-            a0=float(a0), a1=float(a1), sign_ip=sign, n_circ=13,
-            boundary={
-                "R_A": float(R_A), "Z_A": float(Z_A),
-                "psi_A": float(psi_A), "psi_B": float(psi_B),
-                "mask": np.asarray(mask),
-                "diverted": np.asarray(diverted),
-                "x_pts": np.zeros((4, 3), dtype=np.float64),
-            },
-            max_iter=int(cfg.get("solver", "newton_max_iter", default=8)),
-            tol=float(cfg.get("solver", "tol", default=1e-8)),
-            restart=int(cfg.get("solver", "gmres_restart", default=40)),
-            R_ref=float(R_A), solver=solver,
-        )
-        rms = _residual_rms(out)
-        # The separatrix is discontinuous, so the inexact Newton often stalls
-        # near ||F||/sqrt(n) ~ 1e-5. Strict convergence is 1e-8; a stall at or
-        # below 2.5e-5 is still a usable step (one boundary cell of flux).
-        acceptable = out.has_axis and np.isfinite(out.Ip) and (out.converged or rms <= 2.5e-5)
-        if not acceptable:
-            if last is None:
-                if extrapolate:
-                    return advance(
-                        state, tables, solver, experiment, ts, cfg, R_phys, dt_ms,
-                        extrapolate=False,
-                    )
-                raise StepError(
-                    f"equilibrium did not converge (resid {out.resid:.3e}, "
-                    f"rms {rms:.3e}, Ip {out.Ip:.4e}, lam {out.lam:.4f}, n {out.n_newton})"
-                )
-            break
-        if abs(out.lam - 1.0) > 0.2:
-            raise StepError(f"current multiplier λ={out.lam:.3f} left the trusted range")
-        psi = out.psi
-        loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
-        has, R_A2, Z_A2, psi_A, psi_B, diverted, mask, _psiN = loc
-        shift = float(np.hypot(float(R_A2) - float(R_A), float(Z_A2) - float(Z_A)))
-        R_A, Z_A = float(R_A2), float(Z_A2)
-        ip_err = abs(out.Ip - out.Ip_1d) / max(abs(out.Ip), 1.0)
-        last = (out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm, s_src)
-        n_done = m + 1
-        if ip_err < ip_tol and shift < axis_tol:
-            break
-        ff_s, ff_y = geo.s, ff
-        # The next geometry iteration starts at this root. Extrapolating again
-        # from the beginning of the time step walks off the fixed point.
-        psi_guess = np.asarray(out.psi_pl)
-        psi_prev_g = psi_guess
-        iy_guess = np.asarray(out.Iy)
-        iy_prev_g = iy_guess
-        I_guess = np.asarray(out.I_e if out.I_e is not None else I_guess)
-        lam_guess = float(out.lam)
-    if last is None:
-        raise StepError("geometry loop produced no result")
-    out, geo, kin, a0, a1, w0, w1, mass, a_conv, C, beta_cde, sigma, ff, shift, ip_err, ohm, s_src = last
-    # Commit the diffusion solution on the last geometry.
-    ub = -sign * float(out.psi_B)
-    u_new = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), ub))
-    q_half = np.asarray(half_fluxes(jnp.asarray(geo.K_half), jnp.asarray(u_new), geo.h))
+    if abs(out.lam - 1.0) > 0.2:
+        raise StepError(f"current multiplier λ={out.lam:.3f} left the trusted range")
+    u_new = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), -sign * float(out.psi_B)))
+    ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
+    I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
+    # Known circuits are prescribed; the Newton already enforces that.
+    I_new[:11] = ctx.I_known
+    return {
+        "out": out, "geo": geo, "kin": kin, "ohm": ohm, "mass": mass, "a_conv": a_conv,
+        "s_src": s_src, "u_new": u_new, "ff_new": ff_new, "I_new": I_new,
+        "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok),
+    }
+
+
+def _ffprime_from(u, geo, mass, a_conv, s_src, u_old, pprime, dt_ms):
+    q_half = np.asarray(half_fluxes(jnp.asarray(geo.K_half), jnp.asarray(u), geo.h))
     q_edge = float(edge_flux(
-        jnp.asarray(mass), jnp.asarray(geo.K_half), jnp.asarray(u_new),
-        jnp.asarray(state.u), jnp.asarray(a_conv), jnp.asarray(s_src),
+        jnp.asarray(mass), jnp.asarray(geo.K_half), jnp.asarray(u),
+        jnp.asarray(u_old), jnp.asarray(a_conv), jnp.asarray(s_src),
         float(dt_ms * 1e-3), geo.h,
     ))
-    ff_new = np.asarray(ffprime_nodes_jit(
+    return np.asarray(ffprime_nodes_jit(
         jnp.asarray(geo.F), jnp.asarray(q_half), q_edge, jnp.asarray(geo.V),
-        jnp.asarray(geo.inv_r2), jnp.asarray(kin["pprime"]), jnp.asarray(geo.s),
+        jnp.asarray(geo.inv_r2), jnp.asarray(pprime), jnp.asarray(geo.s),
     ))
-    I_new = np.asarray(out.I_e if out.I_e is not None else I_e)
-    # Known circuits are prescribed; the Newton already enforces that.
-    I_new = I_new.copy()
-    I_new[:11] = I_known
+
+
+def _outer_loop(ctx, state, extrapolate):
+    """Fixed point of the step map with Anderson acceleration, then damped Picard."""
+    from cedes.control.vs_pid import vs_voltage
+    from cedes.equilibrium.profiles import N_S
+    from cedes.numerics.anderson import Anderson
+
+    cfg = ctx.cfg
+    max_it = int(cfg.get("solver", "outer_max_iter", default=8))
+    tol = float(cfg.get("solver", "outer_tol", default=1e-3))
+    ip_tol = float(cfg.get("solver", "outer_ip_tol", default=2e-4))
+    axis_tol = float(cfg.get("solver", "outer_axis_tol_m", default=1e-4))
+    accept = float(cfg.get("solver", "outer_accept", default=1e-2))
+    # Newton iterations per intermediate pass; the accepted pass is always solved to tolerance.
+    n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
+    # Real VS controllers act within a fraction of a millisecond. With
+    # ``vs_pid.implicit`` the coil voltage is part of the fixed point, evaluated
+    # on the iterate's Z_A, which removes the one-step measurement delay of the
+    # explicit form; the vertical growth time here is only a few ms.
+    implicit_vs = bool((ctx.vs_cfg or {}).get("implicit", False))
+    s_fix = np.linspace(0.0, 1.0, N_S)
+    n_psi = int(np.asarray(state.psi_pl).size)
+    n_cur = int(ctx.unknown.size)
+    n_phys = n_psi + n_cur + N_S
+    sc = (max(abs(float(state.psi_A) - float(state.psi_B)), 1e-6),
+          # Conductor currents matter through their flux; 1 % of Ip is the natural unit.
+          max(float(np.sqrt(np.mean(np.asarray(state.I_e)[11:] ** 2))), 1.0e-2 * abs(float(state.ip)), 1.0e2),
+          max(float(np.sqrt(np.mean(np.asarray(state.ffprime) ** 2))), 1e-6),
+          max(float(ctx.vs_cfg.get("vmax", 150.0)), 1.0))
+    scale = np.concatenate([np.full(n_psi, sc[0]), np.full(n_cur, sc[1]), np.full(N_S, sc[2]), [sc[3]]])
+
+    def pack(psi_pl, I_unk, s, ff, v):
+        return np.concatenate([np.ravel(psi_pl), np.ravel(I_unk), _on_geo(s, ff, s_fix), [v]]) / scale
+
+    def unpack(x):
+        y = x * scale
+        psi_pl = y[:n_psi].reshape(np.shape(state.psi_pl))
+        I_e = np.asarray(state.I_e, dtype=np.float64).copy()
+        I_e[:11] = ctx.I_known
+        I_e[11:] = y[n_psi:n_psi + n_cur]
+        return psi_pl, I_e, y[n_psi + n_cur:n_phys], float(y[-1])
+
+    def blocks(f):
+        # The coil voltage converges with Z_A (axis criterion); it is not a separate test.
+        return (float(np.sqrt(np.mean(f[:n_psi] ** 2))),
+                float(np.sqrt(np.mean(f[n_psi:n_psi + n_cur] ** 2))),
+                float(np.sqrt(np.mean(f[n_psi + n_cur:n_phys] ** 2))))
+
+    def run_eval(x, guess, n_newton):
+        psi_pl, I_e_it, ff, v = unpack(x)
+        if implicit_vs:
+            ctx.v_phys = v
+            ctx.V_e[11] = v / ctx.vs_turns
+        ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_newton)
+        v_new, pid_new = ctx.v_phys, ctx.pid
+        if implicit_vs:
+            v_new, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
+        ev["vs"] = (v, pid_new) if implicit_vs else (ctx.v_phys, ctx.pid)
+        gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"], v_new)
+        return ev, gx
+
+    def attempt(accel, beta):
+        x = x_start.copy()
+        ev_prev = None
+        res = np.inf
+        count[0] = 0
+        for k in range(max_it):
+            if ev_prev is None:
+                guess = {"psi_pl": unpack(x)[0], "Iy": iy_start, "lam": float(state.lam)}
+            else:
+                guess = {"psi_pl": unpack(x)[0], "Iy": ev_prev["out"].Iy, "lam": ev_prev["out"].lam}
+            ev, gx = run_eval(x, guess, n_inner)
+            count[0] += int(ev["out"].n_newton)
+            res = max(blocks(gx - x))
+            d_ip = d_ax = np.inf
+            if ev_prev is not None:
+                o, p = ev["out"], ev_prev["out"]
+                d_ip = abs(o.Ip - p.Ip) / max(abs(o.Ip), 1.0)
+                d_ax = float(np.hypot(o.R_A - p.R_A, o.Z_A - p.Z_A))
+            ev_prev = ev
+            if res < tol and (k == 0 or (d_ip < ip_tol and d_ax < axis_tol)):
+                n = k + 1
+                if not ev["strict"]:
+                    guess = {"psi_pl": ev["out"].psi_pl, "Iy": ev["out"].Iy, "lam": ev["out"].lam}
+                    ev, _ = run_eval(x, guess, None)
+                    count[0] += int(ev["out"].n_newton)
+                    n += 1
+                return ev, n, True, res
+            x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
+        return ev_prev, max_it, False, res
+
+    # After full commits the trajectory is smooth, so a linear extrapolation in
+    # time starts the iteration O(Δt²) from the fixed point.
+    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], state.s_ff, state.ffprime, ctx.v_phys)
+    iy_start = np.asarray(state.Iy)
+    x_start = x_now.copy()
+    if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_phys:
+        x_prev = np.asarray(state.x_prev) / scale[:n_phys]
+        r = ctx.dt_ms / max(float(state.dt_prev), 1e-9)
+        x_start[:n_phys] = x_now[:n_phys] + r * (x_now[:n_phys] - x_prev)
+        iy_start = np.asarray(state.Iy) + r * (np.asarray(state.Iy) - np.asarray(state.Iy_prev))
+    m = int(cfg.get("solver", "anderson_m", default=4))
+    a_beta = float(cfg.get("solver", "anderson_beta", default=0.5))
+    p_beta = float(cfg.get("solver", "picard_beta", default=0.3))
+    count = [0]
+    best = None
+    for accel, beta, picard in ((Anderson(m=m, beta=a_beta), a_beta, False), (None, p_beta, True)):
+        try:
+            ev, n, ok, res = attempt(accel, beta)
+        except _NotAccepted:
+            continue
+        if ok:
+            return ev, {"n_outer": n, "outer_conv": True, "outer_res": res, "picard": picard,
+                        "n_newton_tot": count[0]}
+        if best is None or res < best[3]:
+            best = (ev, n, picard, res, count[0])
+        if res <= accept:
+            # Stalled but usable (the mask is piecewise constant in ψ); skip the Picard pass.
+            break
+    if best is not None and best[3] <= accept:
+        ev, n, picard, res, nt = best
+        return ev, {"n_outer": n, "outer_conv": False, "outer_res": res, "picard": picard,
+                    "n_newton_tot": nt}
+    raise StepError("outer iteration did not converge"
+                    + ("" if best is None else f" (residual {best[3]:.3e})"))
+
+
+def _finish(ctx, state, ev, outer, mix):
+    out, geo, kin, ohm = ev["out"], ev["geo"], ev["kin"], ev["ohm"]
+    ctx.v_phys, ctx.pid = ev.get("vs", (ctx.v_phys, ctx.pid))
+    knobs, sign, dt_ms = ctx.knobs, ctx.sign, ctx.dt_ms
+    u_old = np.asarray(state.u)
+    u_new = ev["u_new"]
+    I_new = ev["I_new"]
+    dt_s = dt_ms * 1e-3
+    vloop = TWOPI * (u_new[-1] - float(u_old[-1])) / dt_s
+    dI = np.diff(geo.I_enc, prepend=0.0)
+    p_ohm = float(np.sum(TWOPI * (u_new - u_old) / dt_s * dI))
+    saw_hit = False
+    rho_mix = ctx.rho_mix
+    if ctx.saw["mode"] == "clamp":
+        u_new, rho_mix, saw_hit = saw_clamp(geo.rho, u_new, geo.Phi_b,
+                                            ctx.saw["q_thr"], ctx.saw["q_after"])
+    elif ctx.saw["mode"] == "kadomtsev":
+        raise NotImplementedError("sawtooth.mode: kadomtsev is not implemented; use clamp or off")
+    ff_new = ev["ff_new"] if not saw_hit else _ffprime_from(
+        u_new, geo, ev["mass"], ev["a_conv"], ev["s_src"], u_old, kin["pprime"], dt_ms)
     shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
     factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
     from cedes.constants import E_CHARGE
@@ -336,25 +491,21 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     bp = beta_poloidal(p_avg, geo.L, out.Ip)
     bp2_int = geo.Bp2_vol * max(geo.volume, 0.0)
     li1, li2, li3 = internal_inductance(geo.Bp2_vol, bp2_int, geo.L, out.Ip, out.R_A, shape["R_geo"])
-    dt_s = dt_ms * 1e-3
-    vloop = TWOPI * (u_new[-1] - float(state.u[-1])) / dt_s
-    dI = np.diff(geo.I_enc, prepend=0.0)
-    p_ohm = float(np.sum(TWOPI * (u_new - np.asarray(state.u)) / dt_s * dI))
-    # The mask is one step behind the Newton solve. Taking the full update
-    # makes Ip oscillate and grow. Blending leaves the same fixed point and
-    # damps that lag.
-    mix = float(cfg.get("solver", "commit_mix", default=0.25))
+    # legacy: the mask is one step behind the Newton solve and a full update makes
+    # Ip oscillate, so only ``mix`` of the new state is taken. anderson: mix = 1.
     psi_c = (1.0 - mix) * np.asarray(state.psi_pl) + mix * np.asarray(out.psi_pl)
     iy_c = (1.0 - mix) * np.asarray(state.Iy) + mix * np.asarray(out.Iy)
     I_c = I_new.copy()
     I_c[11:] = (1.0 - mix) * np.asarray(state.I_e)[11:] + mix * I_new[11:]
     ff_old = np.asarray(_on_geo(state.s_ff, state.ffprime, geo.s))
     ff_c = ff_old + mix * (ff_new - ff_old)
+    fit_st = ctx.fit_st
+    kin_state = kin["state"]
     new = type(state)(
-        t_ms=t_next, psi_pl=psi_c, psi_pl_prev=np.asarray(state.psi_pl),
+        t_ms=ctx.t_next, psi_pl=psi_c, psi_pl_prev=np.asarray(state.psi_pl),
         I_e=I_c, Iy=iy_c, Iy_prev=np.asarray(state.Iy), lam=float(out.lam),
         u=u_new, Phi_b=float(geo.Phi_b), s_ff=np.asarray(geo.s), ffprime=ff_c,
-        s_ck=state.s_ck, pprime_ck=state.pprime_ck, pid=pid,
+        s_ck=state.s_ck, pprime_ck=state.pprime_ck, pid=ctx.pid,
         alpha_te=kin_state.alpha_te, beta_te=kin_state.beta_te,
         te0=float(kin["te0"]), ne0=float(kin["ne0"]), r0=state.r0, t0_ms=state.t0_ms,
         R_A=float(out.R_A), Z_A=float(out.Z_A), psi_A=float(out.psi_A), psi_B=float(out.psi_B),
@@ -363,29 +514,59 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         te_shape=kin_state.te_shape,
         fit_x=float("nan") if fit_st is None else fit_st.x,
         fit_err=0.0 if fit_st is None else fit_st.e_f,
+        rho_mix=float(rho_mix),
+        x_prev=_pack_phys(state) if mix == 1.0 else None,
+        dt_prev=float(dt_ms),
     )
     rec = StepRecord(
-        t_ms=t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
+        t_ms=ctx.t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
         R_A=float(out.R_A), Z_A=float(out.Z_A), R_in=shape["R_in"], R_out=shape["R_out"],
         a=shape["a"], kappa=shape["kappa"], delta_u=shape["delta_u"], delta_l=shape["delta_l"],
         volume=float(geo.volume), beta_p=bp, li1=li1, li2=li2, li3=li3,
         q0=float(geo.q0), q95=float(geo.q95), te0=float(kin["te0"]), ne0=float(kin["ne0"]),
         rho_ts=float(kin["rho_ts"]), te_ts=float(kin["Te_ts"]), ne_ts=float(kin["ne_ts"]),
         te_target=float(kin["te_target"]), ne_target=float(kin["ne_target"]),
-        vloop=float(vloop), p_ohm=p_ohm, v_vs=float(v_phys),
+        vloop=float(vloop), p_ohm=p_ohm, v_vs=float(ctx.v_phys),
         i_vs=float(I_new[11]), i13=float(I_new[12]),
         i_ves=float(np.sum(np.abs(I_new[13:]))), Phi_b=float(geo.Phi_b),
-        n_newton=int(out.n_newton), n_gmres=int(out.n_gmres), n_geo=n_done,
+        n_newton=int(out.n_newton), n_gmres=int(out.n_gmres), n_geo=1,
         converged=bool(out.converged),
         chi_c=float(knobs["chi_c"]), chi0=float(chi0), te_peak=float(te_peak),
         tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm),
         fit=float("nan") if fit_st is None else fit_st.x,
         fit_err=float("nan") if fit_st is None else fit_st.e_f,
-        sigma_scale=float(knobs["sigma_scale"]), i_ni=float(i_ni),
+        sigma_scale=float(knobs["sigma_scale"]), i_ni=float(ctx.i_ni),
+        n_outer=int(outer["n_outer"]), outer_conv=bool(outer["outer_conv"]),
+        outer_res=float(outer["outer_res"]), picard=bool(outer["picard"]),
+        n_newton_tot=int(outer["n_newton_tot"]), saw=bool(saw_hit), rho_mix=float(rho_mix),
     )
-    if not (5.0e4 <= abs(new.lam * 0 + out.Ip) <= 8.0e5):
+    if not (5.0e4 <= abs(out.Ip) <= 8.0e5):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside 50–800 kA")
     return new, rec
+
+
+def _pack_phys(state) -> np.ndarray:
+    """(ψ_pl, unknown conductor currents, FF' on a fixed s mesh), unscaled."""
+    from cedes.equilibrium.profiles import N_S
+    s_fix = np.linspace(0.0, 1.0, N_S)
+    return np.concatenate([np.ravel(state.psi_pl), np.asarray(state.I_e)[11:],
+                           _on_geo(state.s_ff, state.ffprime, s_fix)])
+
+
+def _sawtooth_cfg(cfg) -> dict:
+    block = cfg.get("sawtooth", default=None) or {}
+    if isinstance(block, (str, bool)):
+        block = {"mode": block}
+    mode = block.get("mode", "off")
+    mode = "off" if mode in (None, False) else str(mode)
+    if mode not in SAW_MODES:
+        raise ValueError(f"sawtooth.mode must be one of {SAW_MODES}, got {mode!r}")
+    return {
+        "mode": mode,
+        "q_thr": float(block.get("q_thr", 0.97)),
+        "q_after": float(block.get("q_after", 1.0)),
+        "chi_mix": float(block.get("chi_mix", 1.0)) if mode != "off" else 1.0,
+    }
 
 
 def _sigma_of(kin, geo, knobs, coeff, cfg):
@@ -426,7 +607,6 @@ def resample_p(y, s_src, s_dst):
 
 
 def _knobs(cfg, t_ms):
-    tr = ("transport",)
     def g(name, default):
         return cfg.at("transport", name, t_ms=t_ms, default=default)
     te0 = cfg.get("transport", "te0_override", default=None)
