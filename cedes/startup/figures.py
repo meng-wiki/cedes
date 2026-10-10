@@ -144,6 +144,51 @@ def vessel_figure(curves: list[dict], path: Path):
     plt.close(fig)
 
 
+def phase_b_figure(out, path: Path, ts=None, t_range=(280.0, 521.0)):
+    """Phase B: interpretive plasma current, pickup, vessel current, and the 0D n_e, T_e per prefill."""
+    plt = _style()
+    df = out["table_b"]
+    da = out["table"]
+    s = out["summary"]
+    m = (df.t_ms >= t_range[0]) & (df.t_ms <= t_range[1])
+    d, a = df[m], da[(da.t_ms >= t_range[0]) & (da.t_ms <= t_range[1])]
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8.5), sharex=True)
+    ax = axes[0, 0]
+    ax.plot(a.t_ms, a.ip_exp / 1e3, "k", lw=2, label="IP_EXP")
+    ax.plot(d.t_ms, d.ip_synth / 1e3, color="tab:red", ls="--", lw=1.8, label="synthetic (Ip + pickup)")
+    ax.plot(d.t_ms, d.ip_plasma / 1e3, color="tab:blue", lw=2, label="plasma Ip")
+    ax.plot(d.t_ms, d.pickup / 1e3, color="tab:orange", lw=1.5, label="pickup")
+    ax.set_ylabel("kA")
+    ax.legend(loc="upper left", fontsize=12)
+    ax.set_title(f"#{s['shot']} phase B (breakdown {s['phase_b']['t_bd_ms']:.1f} ms)")
+    ax = axes[0, 1]
+    ax.plot(a.t_ms, a.I_pass_sum / 1e3, color="tab:gray", lw=1.8, ls="--", label="Σ passive, no plasma")
+    ax.plot(d.t_ms, d.I_pass_sum / 1e3, color="tab:purple", lw=2, label="Σ passive, with plasma")
+    ax.set_ylabel("kA")
+    ax.legend(loc="upper left", fontsize=12)
+    ax.set_title("vessel current")
+    cols = ["tab:green", "tab:blue", "tab:red", "tab:brown"]
+    for c, r in zip(cols, s["phase_b"]["zerod"]):
+        p = r["prefill_pa"]
+        axes[1, 0].semilogy(d.t_ms, d[f"ne_{p:g}"], color=c, lw=2, label=f"{p:.0e} Pa")
+        axes[1, 1].plot(d.t_ms, d[f"te_{p:g}"], color=c, lw=2, label=f"{p:.0e} Pa")
+    tsd = s["phase_b"]["ts"]
+    tc = s["phase_b"]["compare_ms"]
+    axes[1, 0].plot([tc], [tsd["ne"]], "ks", ms=9, label="TS")
+    axes[1, 1].plot([tc], [tsd["Te_eV"]], "ks", ms=9, label="TS")
+    axes[1, 0].set_ylim(1e16, 1e20)
+    axes[1, 0].set_ylabel("n_e [m⁻³]")
+    axes[1, 1].set_ylabel("T_e [eV]")
+    axes[1, 0].legend(loc="lower right", fontsize=12, title="prefill", title_fontsize=12)
+    for ax in axes[1]:
+        ax.set_xlabel("CEDES t [ms]")
+    for ax in axes.ravel():
+        ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def write_figures(out, directory: Path) -> list[Path]:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -151,4 +196,7 @@ def write_figures(out, directory: Path) -> list[Path]:
     paths = [directory / f"pickup-{shot}.svg", directory / f"vacuum-field-{shot}.svg"]
     pickup_figure(out, paths[0])
     field_figure(out, paths[1])
+    if "table_b" in out:
+        paths.append(directory / f"phase-b-{shot}.svg")
+        phase_b_figure(out, paths[-1])
     return paths

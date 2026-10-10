@@ -135,8 +135,67 @@ def run(cfg: Config) -> dict:
         "F_Tm": F, "limiter_midplane_m": [R_in, R_out], "ecrh_freq_ghz": freq,
         "diagnostics": diags, "breakdown": verdicts,
     }
-    return {"summary": _jsonable(summary), "table": df, "result": res, "tables": tables,
-            "experiment": exp, "sensor": sensor, "F": F}
+    out = {"summary": summary, "table": df, "result": res, "tables": tables,
+           "experiment": exp, "sensor": sensor, "F": F, "machine": machine, "R_e": R_e}
+    if st.get("phase_b") is not None:
+        out.update(run_phase_b(cfg, out, t_ecrh if np.isfinite(t_ecrh) else t_cs))
+    out["summary"] = _jsonable(out["summary"])
+    return out
+
+
+def run_phase_b(cfg, a: dict, t_on: float) -> dict:
+    """Circuits with the interpretive seed plasma from ECR breakdown, and the 0D plasma per prefill level.
+
+    IP_EXP − pickup is 5–13 kA during the ECRH-only phase (open-field current), so the plasma
+    is switched on at ECRH on, not at the CS swing.
+    """
+    from cedes.startup import zerod as zd
+    from cedes.transport.ts import load_ts, sample_ts
+    st = cfg.get("startup", default={}) or {}
+    b = st.get("phase_b") or {}
+    t0, t1 = float(st.get("t0_ms", 0.0)), float(st.get("t1_ms", 520.0))
+    dt = float(st.get("dt_ms", 1.0))
+    t_bd = float(b.get("t_bd_ms", t_on))
+    tables, exp = a["tables"], a["experiment"]
+    tic = time.perf_counter()
+    pb = zd.coupled_circuits(tables, exp, a["R_e"], a["sensor"], t0, t1, dt, t_bd,
+                             sigma=float(b.get("sigma_m", 0.12)),
+                             use_measured_centre=bool(b.get("measured_centre", True)))
+    wall_c = time.perf_counter() - tic
+    par = zd.ZeroDParams.from_cfg(b.get("zerod"))
+    V_v = zd.vessel_volume(tables)
+    P_ec = 1.0e6 * np.interp(pb.t_ms, exp.t_ms, bd.ec_power_series(exp))
+    t_cmp = float(b.get("compare_ms", 520.0))
+    ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot)
+    ts_pt = sample_ts(ts, t_cmp)
+    pressures = [float(p) for p in b.get("prefill_pa", [3.0e-4, 1.0e-3, 3.0e-3])]
+    rows, runs = [], {}
+    tic = time.perf_counter()
+    for p in pressures:
+        r = zd.run_zerod(par, pb.t_ms, pb.Ip, pb.R0, P_ec, a["F"] / float(np.mean(pb.R0)),
+                         zd.plasma_volume(float(np.mean(pb.R0[pb.t_ms >= t_bd])), par), V_v,
+                         zd.neutral_density(p), t_bd)
+        runs[p] = r
+        v = r.at(t_cmp)
+        rows.append({"prefill_pa": p, **v, "ne_over_ts": v["ne"] / max(ts_pt["ne"], 1.0),
+                     "te_over_ts": v["te_eV"] / max(ts_pt["Te_eV"], 1e-3)})
+    wall_0d = time.perf_counter() - tic
+    i_cmp = pb.at(t_cmp)
+    ia = int(np.argmin(np.abs(a["result"].t_ms - t_cmp)))
+    df = pd.DataFrame({"t_ms": pb.t_ms, "ip_plasma": pb.Ip, "pickup": pb.pickup,
+                       "ip_synth": pb.Ip + pb.pickup, "R0": pb.R0, "Z0": pb.Z0,
+                       "I_pass_sum": pb.I_pass.sum(axis=1),
+                       **{f"ne_{p:g}": r.ne for p, r in runs.items()},
+                       **{f"te_{p:g}": r.te_eV for p, r in runs.items()}})
+    summary = a["summary"]
+    summary["phase_b"] = {
+        "t_bd_ms": t_bd, "iterations": pb.meta["iterations"], "wall_circuits_s": wall_c, "wall_0d_s": wall_0d,
+        "compare_ms": t_cmp, "ts": ts_pt, "zerod": rows, "params": asdict(par), "V_vessel_m3": V_v,
+        "ip_plasma_A": float(pb.Ip[i_cmp]),
+        "passive_sum_A": float(pb.I_pass[i_cmp].sum()),
+        "passive_sum_no_plasma_A": float(a["result"].I_pass[ia].sum()),
+    }
+    return {"phase_b": pb, "zerod": runs, "table_b": df}
 
 
 def main(argv=None) -> None:
@@ -151,6 +210,8 @@ def main(argv=None) -> None:
     od = Path(args.out)
     od.mkdir(parents=True, exist_ok=True)
     out["table"].to_csv(od / "phase_a.csv", index=False)
+    if "table_b" in out:
+        out["table_b"].to_csv(od / "phase_b.csv", index=False)
     (od / "summary.json").write_text(json.dumps(out["summary"], indent=2, ensure_ascii=False))
     s = out["summary"]
     print(f"shot {s['shot']}: k={s['calibration']['global_k']:.4f} R²={s['calibration']['global_k_r2']:.3f} "
@@ -159,6 +220,14 @@ def main(argv=None) -> None:
     if "material" in s["calibration"]:
         m = s["calibration"]["material"]
         print(f"  sensor {s['sensor']['label']}  R²={m['r2']:.3f}")
+    if "phase_b" in s:
+        b = s["phase_b"]
+        print(f"  phase B from {b['t_bd_ms']:.1f} ms: Ip_pl({b['compare_ms']:.0f})={b['ip_plasma_A']/1e3:.1f} kA, "
+              f"ΣI_pass {b['passive_sum_A']/1e3:.1f} kA (no plasma {b['passive_sum_no_plasma_A']/1e3:.1f}); "
+              f"TS ne={b['ts']['ne']:.2e} Te={b['ts']['Te_eV']:.0f} eV")
+        for r in b["zerod"]:
+            print(f"    prefill {r['prefill_pa']:.1e} Pa: ne={r['ne']:.2e} ({r['ne_over_ts']:.2f}×TS) "
+                  f"Te={r['te_eV']:.0f} eV ({r['te_over_ts']:.2f}×TS)")
     for v in s["breakdown"]:
         print(f"  t={v['t_ms']:.0f} ms P_EC={v['p_ec_mw']:.2f} MW E·Bt/Bp={v['E_Bt_over_Bp']:.0f} V/m "
               f"L_c={v['L_c']:.0f} m Townsend ok at {[p for p, x in v['townsend'].items() if x['ok']]} Pa "

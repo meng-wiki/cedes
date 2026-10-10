@@ -59,6 +59,24 @@ startup:
   breakdown:
     pressures_pa: [3.0e-4, 1.0e-3, 3.0e-3]
     R_probe_m: 0.6
+  # 相 B（S3，解释模式）：ECRH 打开（ECR 击穿）起，等离子体是中心在 RP/Z（有效后）的高斯电流，
+  # ECRH 单独维持段 IP_EXP − 拾取已有 5–13 kA（开放场电流）；
+  # Ip = IP_EXP − 拾取，与电路迭代自洽；0D 只给 ne、Te 的量级，与 compare_ms 时的 TS 对比。
+  # 预充气压没有测量，取多档（文献中 ST 的 ECRH 启动典型为 1e-3 Pa 量级）。
+  phase_b:
+    sigma_m: 0.12
+    measured_centre: true
+    compare_ms: 520
+    prefill_pa: [3.0e-4, 1.0e-3, 3.0e-3]
+    zerod:
+      a_m: 0.3
+      kappa: 1.5
+      tau_p_ms: 10
+      recycling: 0.9
+      eta_abs: 0.5
+      E_iz_eV: 30
+      f_rad: 0.3
+      h_factor: 1.0
 circuits:
   known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
   voltage_driven: [12]
