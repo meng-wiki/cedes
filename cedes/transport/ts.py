@@ -15,7 +15,8 @@ class TSSeries:
     ne: np.ndarray
 
 
-def load_ts(path: str, shot: int) -> TSSeries:
+def load_ts(path: str, shot: int, te_drop_ms: tuple | None = None) -> TSSeries:
+    """Points with Te ≤ 50 eV or no density are dropped; Te inside ``te_drop_ms`` = [lo, hi] is NaN (ne kept)."""
     df = pd.read_csv(path)
     df = df[df["shot"] == int(shot)]
     time_name = next(
@@ -27,12 +28,25 @@ def load_ts(path: str, shot: int) -> TSSeries:
     ne = df["ne_1e19m3"].to_numpy(dtype=np.float64) * 1.0e19
     ok = (Te > 50.0) & (ne > 0.0) & np.isfinite(Te) & np.isfinite(ne)
     order = np.argsort(t[ok])
-    return TSSeries(t_ms=t[ok][order], Te_eV=Te[ok][order], ne=ne[ok][order])
+    t, Te, ne = t[ok][order], Te[ok][order], ne[ok][order]
+    if te_drop_ms is not None:
+        lo, hi = (float(x) for x in te_drop_ms)
+        Te = np.where((t >= lo) & (t <= hi), np.nan, Te)
+    return TSSeries(t_ms=t, Te_eV=Te, ne=ne)
 
 
 def _nearest(t, y, tq):
     i = int(np.argmin(np.abs(t - tq)))
     return float(y[i]), 0.0
+
+
+def _bridge(t, y, tq):
+    """Linear between the finite neighbours of ``tq`` (a gap wider than the kernel), end values held."""
+    t, y = np.asarray(t, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    m = np.isfinite(y)
+    if not np.any(m):
+        return float("nan"), 0.0
+    return float(np.interp(tq, t[m], y[m])), 0.0
 
 
 def kernel_regress(t, y, tq, tau_ms: float, eps: float) -> tuple[float, float]:
@@ -50,11 +64,11 @@ def kernel_regress(t, y, tq, tau_ms: float, eps: float) -> tuple[float, float]:
     w = np.where(np.isfinite(w) & finite, w, 0.0)
     w_max = float(np.max(w)) if w.size else 0.0
     if w_max <= 0.0:
-        return _nearest(t, y, tq)
+        return _bridge(t, y, tq) if not np.all(finite) else _nearest(t, y, tq)
     w = w / w_max
     keep = w > 1e-3
     if int(np.sum(keep)) < 2:
-        return _nearest(t, y, tq)
+        return _bridge(t, y, tq) if not np.all(finite) else _nearest(t, y, tq)
     x = t[keep] - float(tq)
     yy = y[keep]
     ww = w[keep]
