@@ -117,7 +117,10 @@ rampup:
     # 解释模式：电导修正 k_σ 跟踪合成 Ip（与 configs/14795.yaml 相同）。ECCD 不承担 Ip 拟合。
     ip_fit:
       scalar: sigma_corr
-      tau_ms: 10
+      tau_ms: 5
+      rate_per_ms: 0.3
+      min: 0.3
+      max: 10.0
       sigma_base: 1.0
     # S5 的物理估计只作诊断（apply: false），不进电流扩散。
     ni_current:

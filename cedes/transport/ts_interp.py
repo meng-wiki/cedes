@@ -15,9 +15,12 @@ Point rejection, applied per sample before either interpolation:
 
 Then, on the kept points of one time:
 
-5. A point is an outlier when at least three other kept points lie within Δρ = 0.12 and
-   it lies more than max(4 σ, 50 % of their median) away from that median. At most two
-   points per quantity per time, the worst first.
+5. A point is an outlier when at least three other kept points lie within Δρ = 0.22
+   (the chord's ρ spacing is about 0.05–0.08, so 0.12 sees only one neighbour each side)
+   and it lies more than max(4 σ_nb, 50 % of their median) away from that median. σ_nb is
+   the median uncertainty of those neighbours, not the point's own uncertainty: a noisy
+   spike must not become a knot. At most three points per quantity per time, the worst
+   first.
 6. Channels that land within Δρ = 0.02 of each other (the two sides of the same surface)
    are replaced by one inverse-variance weighted knot.
 7. Te only: if at least three kept points have ρ < 0.35 and three have ρ > 0.45, and the
@@ -40,10 +43,10 @@ T_OFFSET_MS = 500.0
 REL_ERR_MAX = 0.5
 TE_MAX_KEV = 3.0
 CLUSTER_DR = 0.02
-OUTLIER_DR = 0.12
+OUTLIER_DR = 0.22
 OUTLIER_SIGMA = 4.0
 OUTLIER_FRAC = 0.5
-MAX_OUTLIERS = 2
+MAX_OUTLIERS = 3
 HOLLOW_RHO_IN = 0.35
 HOLLOW_RHO_OUT = 0.45
 HOLLOW_RATIO = 0.8
@@ -173,7 +176,7 @@ class ChordProfiles:
                 if int(nb.sum()) < 3:
                     continue
                 med = float(np.median(y[nb]))
-                lim = max(OUTLIER_SIGMA * sig[i], OUTLIER_FRAC * abs(med))
+                lim = max(OUTLIER_SIGMA * float(np.median(sig[nb])), OUTLIER_FRAC * abs(med))
                 if abs(y[i] - med) > lim and abs(y[i] - med) > score:
                     worst, score = i, abs(y[i] - med)
             if worst is None:

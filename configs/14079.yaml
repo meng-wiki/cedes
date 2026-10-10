@@ -119,7 +119,10 @@ rampup:
     # 本炮开的回旋管是 ECRH1 和 ECRH3；ECRH1 频率未知，不进 ni_current 诊断。
     ip_fit:
       scalar: sigma_corr
-      tau_ms: 10
+      tau_ms: 5
+      rate_per_ms: 0.3
+      min: 0.3
+      max: 10.0
       sigma_base: 1.0
     # S5 的物理估计（cedes/transport/ni_current.py：ECCD 按 ζ T/(n R) P，加高能电子 0D 储能模型），
     # apply: false 时只计算、写进 rampup.csv（I_eccd、I_ee），不进电流扩散，用来判断拟合的 ECCD 量级。

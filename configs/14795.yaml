@@ -114,12 +114,15 @@ rampup:
       alpha_te: 2.0
       beta_te: 1.0
     # 解释模式：S6 的电导修正 k_σ = sigma_base × x 跟踪合成 Ip（IP_EXP − 拾取）。
-    # x 用 sigma_corr 的默认界 [0.3, 3]、τ 10 ms、限速 0.02/ms、初值 1。ECCD 不再承担 Ip 拟合；
+    # τ 5 ms、限速 0.3/ms、范围 [0.3, 10]、初值 1，与 S6 相同。ECCD 不再承担 Ip 拟合；
     # 下面的 ni_current 仍只作诊断。自由运行用 --set rampup.step.ip_fit=off。
     # 若改回 scalar: eccd，ecrh_channels 只在那个标量上把两路回旋管都关的时刻置 0。
     ip_fit:
       scalar: sigma_corr
-      tau_ms: 10
+      tau_ms: 5
+      rate_per_ms: 0.3
+      min: 0.3
+      max: 10.0
       sigma_base: 1.0
     # S5 的物理估计（cedes/transport/ni_current.py：ECCD 按 ζ T/(n R) P，加高能电子 0D 储能模型），
     # apply: false 时只计算、写进 rampup.csv（I_eccd、I_ee），不进电流扩散，用来判断拟合的 ECCD 量级。
