@@ -116,15 +116,11 @@ rampup:
       # α=2、β=1，与 configs/14795.yaml 相同（去掉 σ 修正后回到默认形状）。
       alpha_te: 2.0
       beta_te: 1.0
-    # 解释模式：ECCD 电流跟踪合成 Ip，电导不修正（与 configs/14795.yaml 相同：截面上均匀的 ECCD 电流密度，
-    # 幅值 x = I_ECCD/|Ip_exp| 用 PI 拟合）。
+    # 解释模式：电导修正 k_σ 跟踪合成 Ip（与 configs/14795.yaml 相同）。ECCD 不承担 Ip 拟合。
     ip_fit:
-      scalar: eccd
-      tau_ms: 5
-      rate_per_ms: 0.05
-      max: 1.0
+      scalar: sigma_corr
+      tau_ms: 10
       sigma_base: 1.0
-      ecrh_channels: [0, 3]
     # S5 的物理估计只作诊断（apply: false），不进电流扩散。
     ni_current:
       enabled: true
@@ -222,12 +218,14 @@ transport:
     tau_ms: 12
     te_rel_err: 0.10
     ne_rel_err: 0.15
-  # 剖面模式：point 为旧方案（单点 TS 定幅值，形状取 te_shape/α/β 与 ne 的 α/β/ne_edge_frac）；
-  # ts_fit 为 15 道 TS 剖面拟合（python -m cedes.transport.ts_fit），Te、ne 的形状和幅值都按时间取自
-  # ts_profile.table，te_shape、alpha_*、beta_*、ne_edge_frac 不再使用。
-  profiles: point
+  # 剖面模式：point 为单点；ts_fit 为幂次拟合表（仍可用）；ts_interp 为 15 道按 ρ 分段线性插值。
+  profiles: ts_interp
   ts_profile:
     table: data/exl50u/exp/ts_profiles/ts_fit_14794.csv
+    raw: data/exl50u/exp/ts_profiles/ts_14794_0_1s.csv
+    rho: data/exl50u/exp/ts_profiles/rho_14794.npz
+    edge_te_eV: 0.0
+    edge_ne: 0.0
   shape_init: checkpoint
   blend_ms: 5
   te_scale: 1.0

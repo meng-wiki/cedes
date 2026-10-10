@@ -145,7 +145,9 @@ Q_{\mathrm{OH}}=\frac{\langle j_\varphi/R\rangle^2}{\sigma_\parallel\langle R^{-
 X(\rho)=X_e+(X_0-X_e)(1-\rho^\alpha)^\beta
 \]
 
-对 Te、ne 各自做误差加权拟合（`python -m cedes.transport.ts_fit`）。表在 `transport.ts_profile.table`，时间上对剖面线性插值，端点之外保持端点值。空心的拟合（X(0) 低于 X(1)，或低于 ρ<0.4 保留点中位数的 80%）换成保留点中值的平坦剖面。`point`（默认）是原来的单点归一。
+对 Te、ne 各自做误差加权拟合（`python -m cedes.transport.ts_fit`）。表在 `transport.ts_profile.table`，时间上对剖面线性插值，端点之外保持端点值。空心的拟合（X(0) 低于 X(1)，或低于 ρ<0.4 保留点中位数的 80%）换成保留点中值的平坦剖面。`point` 是原来的单点归一。
+
+`transport.profiles: ts_interp` 不做拟合。同一条弦的保留点按 ρ 分段线性插值，最内一个结点以内保持该结点的值且斜率为 0，ρ = 1 处取 `ts_profile.edge_te_eV` / `edge_ne`（默认 0）。测量时刻之间各道线性插值。ρ 来自该炮一次 CEDES 平衡，存在 `ts_profile.rho`（`rho_<shot>.npz`）。坏点规则在 `cedes/transport/ts_interp.py`：非有限或非正、相对不确定度 > 0.5、Te > 3 keV、√ψ_N > 1、Δρ ≤ 0.12 内偏离邻域中位数、Δρ ≤ 0.02 的同磁面道按逆方差合并。Te 的空心弦（ρ < 0.35 与 ρ > 0.45 各至少三点，且内侧中位数低于外侧的 80%）整时刻改成保留点的中位数，仍在 ρ = 1 落到边界值。求解器再把 Te 托在 `te_edge_eV`、ne 托在 10¹⁷ m⁻³，托住的地方导数为 0。五炮配置目前用这个模式；`ts_fit` 仍可通过 `profiles: ts_fit` 选用。
 
 离子温度取 \(0.6\,T_e\)。有效电荷固定为 2.5，杂质电荷数取 5。压强是
 
@@ -287,6 +289,8 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 - 三炮 0 → 1220 ms 都一次跑通（无救援步，开关 1 在 510–513 ms，开关 2 在约 844 ms），墙钟 403–427 s。800 ms Ip（20 ms 平均）误差 +0.01%、+0.11%、+0.06%；R_out − EFIT 为 −0.080（14795）、−0.165（14793）、−0.156 m（14794），不满足 0.05 m 门限。
 - 拟合的 ECCD（14795）：560–600 ms 约 60 kA（DINA 表 50 kA），600–850 ms 90–120 kA（约 30% Ip，DINA 28–40 kA），900–1100 ms 约 0，1100–1200 ms 44 kA（DINA 65 kA）。600–850 ms 的量是 ζ 模型 ECCD 的约 10 倍，说明这一段缺的主要是欧姆电导，不是 ECCD。均匀 j 的 ECCD 把电流剖面拉平（800 ms li 0.75，S6 为 0.93），这是 R_out 偏小的主要原因。
 
+五炮的 `rampup.step` 现已改回电导修正：`ip_fit.scalar: sigma_corr`（τ 10 ms，k_σ ∈ [0.3, 3]），`transport.profiles: ts_interp`。`scalar: eccd` 和 `profiles: ts_fit` 仍可选用；回旋管关闭时把标量置 0 只作用于 `eccd`。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -343,6 +347,7 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `transport/ts.py` | 读取汤姆孙散射时间序列（可去掉一段 Te 点），并做 12 ms 核回归 |
 | `transport/ts_profile.py` | 15 道剖面的三种参数族（幂次、ρ² 偶次多项式、mtanh 台基）和 CEDES 读的拟合表 |
 | `transport/ts_fit.py` | 用 `profiles.npz` 的 ρ 拟合 Te、ne，比较 χ²_red、AIC、BIC 和留一通道，写出拟合表 |
+| `transport/ts_interp.py` | 15 道按 ρ 和时间分段线性插值，ρ = 1 处为边界值；坏点规则写在模块说明里 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
 | `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni / eccd），高斯非感应源和截面上均匀的 ECCD 源 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
