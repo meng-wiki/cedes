@@ -16,11 +16,13 @@ from cedes.equilibrium.profiles import N_S, evaluate
 N_THETA = 128
 N_BISECT = 40
 N_MARCH = 256
+R_TOL = 1e-13
+_THETA = np.linspace(0.0, TWOPI, N_THETA, endpoint=False)
+_COS, _SIN = np.cos(_THETA), np.sin(_THETA)
 _XI, _WI = np.polynomial.legendre.leggauss(16)
 
 
-def _rmax(R_A, Z_A, theta, R, Z):
-    ct, st = jnp.cos(theta), jnp.sin(theta)
+def _rmax(R_A, Z_A, ct, st, R, Z):
 
     def hit(edge, vel, pos):
         t = jnp.where(jnp.abs(vel) < 1e-14, 1e30, (edge - pos) / vel)
@@ -38,16 +40,41 @@ def _psiN(psi, R, Z, rq, zq, psi_A, psi_B):
     return (p - psi_A) / den
 
 
-def _bisect(psi, R, Z, R_A, Z_A, ct, st, r_hi, target, psi_A, psi_B, r_lo=0.0):
-    def body(_, lohi):
-        lo, hi = lohi
-        mid = 0.5 * (lo + hi)
-        val = _psiN(psi, R, Z, R_A + mid * ct, Z_A + mid * st, psi_A, psi_B)
-        go = jnp.abs(val) < jnp.abs(target)
-        return jnp.where(go, mid, lo), jnp.where(go, hi, mid)
+def _bisect(psi, R, Z, R_A, Z_A, ct, st, r_hi, target, psi_A, psi_B, r_lo=0.0, r0=None):
+    """Radius on the ray where |ψ_N| reaches ``target``, inside [r_lo, r_hi].
 
-    lo, hi = lax.fori_loop(0, N_BISECT, body, (jnp.asarray(r_lo, dtype=jnp.float64), r_hi))
-    return 0.5 * (lo + hi)
+    Newton on ψ_N(r) with the analytic gradient of the bicubic, safeguarded by
+    the bisection bracket: a step that leaves the bracket is replaced by the
+    midpoint, so the iteration never does worse than bisection. It stops when
+    the step is below ``R_TOL`` (bisection to N_BISECT halvings of a ~1 m ray
+    has the same resolution).
+    """
+    den = jnp.where(jnp.abs(psi_B - psi_A) < 1e-30, 1e-30, psi_B - psi_A)
+    lo0 = jnp.asarray(r_lo, dtype=jnp.float64)
+    hi0 = jnp.asarray(r_hi, dtype=jnp.float64)
+    r_start = 0.5 * (lo0 + hi0) if r0 is None else jnp.clip(r0, lo0, hi0)
+
+    def cond(s):
+        _r, _lo, _hi, step, it = s
+        # target = 0 is the axis; the caller replaces that radius.
+        return (it < N_BISECT) & (step > R_TOL) & (jnp.abs(target) > 1e-6)
+
+    def body(s):
+        r, lo, hi, _step, it = s
+        p, pR, pZ = sample(psi, R, Z, R_A + r * ct, Z_A + r * st)
+        val = (p - psi_A) / den
+        slope = (pR * ct + pZ * st) / den
+        below = jnp.abs(val) < jnp.abs(target)
+        lo = jnp.where(below, r, lo)
+        hi = jnp.where(below, hi, r)
+        r_n = r - (val - target) / jnp.where(jnp.abs(slope) < 1e-30, 1e-30, slope)
+        ok = (r_n >= lo) & (r_n <= hi) & jnp.isfinite(r_n)
+        r_n = jnp.where(ok, r_n, 0.5 * (lo + hi))
+        return r_n, lo, hi, jnp.abs(r_n - r), it + 1
+
+    r, _lo, _hi, _step, _it = lax.while_loop(
+        cond, body, (r_start, lo0, hi0, jnp.asarray(jnp.inf), jnp.int32(0)))
+    return r
 
 
 def _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, target, psi_A, psi_B):
@@ -64,32 +91,49 @@ def _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, target, psi_A, psi_B):
     found = jnp.any(above)
     hi = jnp.where(found, r[k], r_box)
     lo = jnp.where(found & (k > 0), r[jnp.maximum(k - 1, 0)], 0.0)
-    return lo, hi
+    return lo, hi, r, vals
+
+
+def _march_guess(r, vals, r_b, v_b, target):
+    """Bracket and secant guess for ψ_N = ``target`` from the march samples inside r_b."""
+    n = r.size
+    k = jnp.sum((r < r_b) & (jnp.abs(vals) < jnp.abs(target)))
+    lo = jnp.where(k > 0, r[jnp.maximum(k - 1, 0)], 0.0)
+    v_lo = jnp.where(k > 0, vals[jnp.maximum(k - 1, 0)], 0.0)
+    in_march = (k < n) & (r[jnp.minimum(k, n - 1)] < r_b)
+    hi = jnp.where(in_march, r[jnp.minimum(k, n - 1)], r_b)
+    v_hi = jnp.where(in_march, vals[jnp.minimum(k, n - 1)], v_b)
+    dv = jnp.where(jnp.abs(v_hi - v_lo) < 1e-30, 1e-30, v_hi - v_lo)
+    guess = jnp.clip(lo + (target - v_lo) / dv * (hi - lo), lo, hi)
+    return lo, hi, guess
 
 
 def flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted):
     """``R_s, Z_s`` with shape (N_S, N_THETA). Outer surface stops at ψ_N=0.995
     when the plasma is diverted, so the ray does not cross the X-point."""
-    theta = jnp.linspace(0.0, TWOPI, N_THETA, endpoint=False)
     s = jnp.linspace(0.0, 1.0, N_S)
     edge = jnp.where(diverted, 0.995, 1.0)
     psiN = s ** 2 * edge
 
-    def one_theta(th):
-        ct, st = jnp.cos(th), jnp.sin(th)
-        r_box = _rmax(R_A, Z_A, th, R, Z)
-        lo, hi = _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, edge, psi_A, psi_B)
+    def one_theta(ct, st):
+        r_box = _rmax(R_A, Z_A, ct, st, R, Z)
+        lo, hi, r_m, v_m = _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, edge, psi_A, psi_B)
         r_b = _bisect(psi, R, Z, R_A, Z_A, ct, st, hi, edge, psi_A, psi_B, r_lo=lo)
 
         def one_s(pN):
-            r = _bisect(psi, R, Z, R_A, Z_A, ct, st, r_b, pN, psi_A, psi_B)
+            # The march already brackets every inner surface; Newton starts
+            # from the secant between the two samples around it.
+            lo_s, hi_s, guess = _march_guess(r_m, v_m, r_b, edge, pN)
+            r = _bisect(psi, R, Z, R_A, Z_A, ct, st, hi_s, pN, psi_A, psi_B, r_lo=lo_s, r0=guess)
             r = jnp.where(pN < 1e-6, r_b * jnp.sqrt(jnp.maximum(pN, 0.0)), r)
             return R_A + r * ct, Z_A + r * st
 
         Rs, Zs = vmap(one_s)(psiN)
         return Rs, Zs
 
-    R_s, Z_s = vmap(one_theta)(theta)
+    # Host constants: traced cos/sin would be fused into, and recomputed in,
+    # every interpolation of the march.
+    R_s, Z_s = vmap(one_theta)(_COS, _SIN)
     return R_s.T, Z_s.T, s, psiN
 
 
@@ -153,6 +197,26 @@ def _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B):
     return vmap(one)(jnp.arange(n_rho))
 
 
+def _inner_fix(surf, s, R_A, g: int = 6, frac: float = 0.3):
+    """Inner surfaces whose traced contour collapsed onto the axis take near-axis scalings from surface ``g``.
+
+    A surface k < g is collapsed when L_k / s_k < ``frac`` · L_g / s_g. Near the axis q, ⟨1/R²⟩ and ⟨B²⟩
+    are constant, V, D, G and ⟨B_p²⟩ scale with s², L, ε and the minor radius with s, f_t with √s.
+    """
+    L = surf["L"]
+    k = jnp.arange(L.size)
+    ref = L[g] / s[g]
+    bad = (k >= 1) & (k < g) & (L / jnp.maximum(s, 1e-12) < frac * ref)
+    r1 = s / s[g]
+    scal = {"q": 0, "inv_r2": 0, "B2": 0, "A": 0, "V": 2, "D": 2, "G": 2, "Bp2": 2, "L": 1, "eps": 1, "f_t": 0.5}
+    out = dict(surf)
+    for key, pw in scal.items():
+        out[key] = jnp.where(bad, surf[key][g] * r1 ** pw, surf[key])
+    for key in ("R_in", "R_out"):
+        out[key] = jnp.where(bad, R_A + (surf[key][g] - R_A) * r1, surf[key])
+    return out
+
+
 def _axis_fix(surf, s, F_edge, R_A):
     x = s ** 2
     keys_even = ("q", "inv_r2", "B2", "eps", "Bp2")
@@ -184,6 +248,7 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
     F_grid = jnp.sign(spec.F_edge) * jnp.sqrt(jnp.maximum(F2, 0.0))
     F = jnp.interp(psiN, grid, F_grid)
     surf = _surface_integrals(psi, R, Z, R_s, Z_s, F, psi_A, psi_B)
+    surf = _inner_fix(surf, s, R_A)
     surf = _axis_fix(surf, s, spec.F_edge, R_A)
     F = F.at[0].set(_lagrange0(F[1], F[2], F[3], s[1] ** 2, s[2] ** 2, s[3] ** 2))
     dpsi_abs = jnp.abs(psi_B - psi_A)
@@ -210,7 +275,7 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
     return {
         "R_s": R_s, "Z_s": Z_s, "s": s, "psiN": psiN, "F": F, "q": q,
         "V": surf["V"], "D": D, "G": surf["G"], "K": K, "rho": rho, "Phi": Phi, "Phi_b": Phi_b,
-        "inv_r2": surf["inv_r2"], "f_t": jnp.clip(surf["f_t"], 0.0, 0.99),
+        "inv_r2": surf["inv_r2"], "B2": surf["B2"], "f_t": jnp.clip(surf["f_t"], 0.0, 0.99),
         "eps": surf["eps"], "R_in": surf["R_in"], "R_out": surf["R_out"],
         "Z_min": surf["Z_min"], "Z_max": surf["Z_max"],
         "Bp2": surf["Bp2"], "L": surf["L"], "I_enc": D / MU0,

@@ -30,6 +30,8 @@ class KineticState:
     frozen_ne0: bool = False
     # Normalised Te shape on the uniform ρ_tor nodes when ``te_shape: ohmic``.
     te_shape: np.ndarray | None = None
+    # ne/ne0 on the uniform ρ_tor nodes after a sawtooth crash; None means the (α, β) family.
+    ne_shape: np.ndarray | None = None
 
 
 def dilution(zeff: float, z_imp: float) -> tuple[float, float, float]:
@@ -121,9 +123,111 @@ def fit_te_shape(rho, p_ck, ne_shape_over_ne0, te_edge, te0_guess):
     return best
 
 
+def _gs_pprime(dp, rho, s_nodes, t_ms, geo, sign_ip, state, knobs, pprime_ck):
+    """p'(s) for the GS table from dp/dρ, blended in from the checkpoint p' over ``blend_ms``."""
+    q = np.asarray(geo.q, dtype=np.float64)
+    Phi = max(float(geo.Phi_b), 1e-12)
+    grad = np.zeros_like(rho)
+    outer = rho > 0
+    grad[outer] = -sign_ip * dp[outer] * PI * q[outer] / (rho[outer] * Phi)
+    grad[0] = grad[1] if grad.size > 1 else 0.0
+    # Checkpoint p' lives on its own s mesh; put both on the geometry s nodes.
+    s = np.asarray(s_nodes, dtype=np.float64)
+    # grad is tabulated on geo.rho, and geo.s is the matching √ψ_N.
+    p_kin = resample(np.asarray(geo.s), grad, s)
+    w = min(1.0, max(0.0, (t_ms - state.t0_ms) / max(knobs["blend_ms"], 1e-6)))
+    p_ck = resample(pprime_ck[0], pprime_ck[1], s)
+    return (1.0 - w) * p_ck + w * p_kin, p_kin, w
+
+
+def _kinetic_ts_fit(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticState, pprime_ck, rho_ts):
+    """``transport.profiles: ts_fit``: Te and ne from the multi-channel Thomson fit table, amplitude included."""
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    tab = knobs["ts_table"]
+    Te, dTe, ne, dne = tab.profiles(rho, t_ms, te_floor_eV=knobs["te_edge"])
+    Te = knobs["te_scale"] * Te + knobs["te_offset"]
+    dTe = knobs["te_scale"] * dTe
+    ne = knobs["ne_scale"] * ne + knobs["ne_offset"]
+    dne = knobs["ne_scale"] * dne
+    factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
+    dp = E_CHARGE * factor * (dne * Te + ne * dTe)
+    pprime, p_kin, w = _gs_pprime(dp, rho, s_nodes, t_ms, geo, sign_ip, state, knobs, pprime_ck)
+    te0, ne0 = float(Te[0]), float(ne[0])
+    state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
+                         True, True, None, state.ne_shape)
+    te_at = float(np.interp(rho_ts, rho, Te))
+    ne_at = float(np.interp(rho_ts, rho, ne))
+    return {
+        "Te": Te, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
+        "te0": te0, "ne0": ne0, "rho_ts": rho_ts, "Te_ts": te_at, "ne_ts": ne_at,
+        "te_target": knobs["te_scale"] * ts["Te_eV"] + knobs["te_offset"],
+        "ne_target": knobs["ne_scale"] * ts["ne"] + knobs["ne_offset"],
+        "state": state, "blend": w,
+        "p_avg_proxy": float(np.mean(E_CHARGE * factor * ne * Te)),
+    }
+
+
+def _supplied_channel_rho(rho_ch, n_ch: int):
+    """ρ_tor mapped on the previous step's surfaces. None keeps ``rho_<shot>.npz``.
+
+    The array is already ρ. It is not mapped again through the equilibrium being solved.
+    """
+    if rho_ch is None:
+        return None
+    rho = np.asarray(rho_ch, dtype=np.float64)
+    if rho.shape != (n_ch,):
+        raise ValueError(f"Thomson ρ has length {rho.size}, the chord has {n_ch} channels")
+    return rho
+
+
+def _kinetic_ts_interp(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticState, pprime_ck, rho_ts):
+    """``transport.profiles: ts_interp``: piecewise-linear Te and ne from the Thomson chord.
+
+    ``knobs['rho_ch']`` is ρ_tor of the 15 channels on the previous step's surfaces.
+    Without it the chord falls back to ``rho_<shot>.npz``. The mathematical profile is
+    0 at ρ = 1. Sauter conductivity is unusable at Te = 0, so the solver then holds Te
+    at ``te_edge`` and ne at 10¹⁷ m⁻³ and zeroes the derivative there.
+    """
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    chord = knobs["ts_chord"]
+    rho_ch = _supplied_channel_rho(knobs.get("rho_ch"), chord.n_ch)
+    Te, dTe = chord.on_rho("te", t_ms, rho, rho_ch)
+    ne, dne = chord.on_rho("ne", t_ms, rho, rho_ch)
+    Te = knobs["te_scale"] * Te + knobs["te_offset"]
+    dTe = knobs["te_scale"] * dTe
+    ne = knobs["ne_scale"] * ne + knobs["ne_offset"]
+    dne = knobs["ne_scale"] * dne
+    te_floor = float(knobs["te_edge"])
+    ne_floor = 1.0e17
+    dTe = np.where(Te > te_floor, dTe, 0.0)
+    dne = np.where(ne > ne_floor, dne, 0.0)
+    Te = np.maximum(Te, te_floor)
+    ne = np.maximum(ne, ne_floor)
+    factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
+    dp = E_CHARGE * factor * (dne * Te + ne * dTe)
+    pprime, p_kin, w = _gs_pprime(dp, rho, s_nodes, t_ms, geo, sign_ip, state, knobs, pprime_ck)
+    te0, ne0 = float(Te[0]), float(ne[0])
+    state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
+                         True, True, None, state.ne_shape)
+    te_at = float(np.interp(rho_ts, rho, Te))
+    ne_at = float(np.interp(rho_ts, rho, ne))
+    return {
+        "Te": Te, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
+        "te0": te0, "ne0": ne0, "rho_ts": rho_ts, "Te_ts": te_at, "ne_ts": ne_at,
+        "te_target": knobs["te_scale"] * ts["Te_eV"] + knobs["te_offset"],
+        "ne_target": knobs["ne_scale"] * ts["ne"] + knobs["ne_offset"],
+        "state": state, "blend": w,
+        "p_avg_proxy": float(np.mean(E_CHARGE * factor * ne * Te)),
+    }
+
+
 def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state: KineticState,
                pprime_ck, mask_contains_ts: bool, rho_ts: float):
     """Profiles at one time. Returns dict with Te, ne, pprime for the GS table."""
+    if knobs.get("ts_chord") is not None:
+        return _kinetic_ts_interp(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state, pprime_ck, rho_ts)
+    if knobs.get("ts_table") is not None:
+        return _kinetic_ts_fit(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state, pprime_ck, rho_ts)
     te_edge = knobs["te_edge"]
     ne_frac = knobs["ne_edge_frac"]
     alpha_n = knobs["alpha_ne"]
@@ -156,8 +260,11 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
         # ne_edge depends on ne0, so solve the anchor analytically.
         # ne = ne_edge + (ne0-ne_edge) f, ne_edge = frac*ne0
         # ne_ts = frac*ne0 + (ne0 - frac*ne0) f = ne0 (frac + (1-frac) f)
-        f = (max(1.0 - rho_ts ** alpha_n, 0.0)) ** beta_n
-        denom = ne_frac + (1.0 - ne_frac) * f
+        if state.ne_shape is None:
+            f = (max(1.0 - rho_ts ** alpha_n, 0.0)) ** beta_n
+            denom = ne_frac + (1.0 - ne_frac) * f
+        else:
+            denom = float(np.interp(rho_ts, rho, state.ne_shape))
         ne0 = ne_ts / max(denom, 1e-8)
     ne_edge = ne_frac * ne0
     if shape is None:
@@ -167,25 +274,18 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
         from cedes.transport.ohmic_shape import shape_derivative
         Te = te_edge + (te0 - te_edge) * np.asarray(shape)
         dTe = (te0 - te_edge) * shape_derivative(rho, shape)
-    ne = _shape(rho, ne0, ne_edge, alpha_n, beta_n)
-    dne = _dshape(rho, ne0, ne_edge, alpha_n, beta_n)
+    if state.ne_shape is None:
+        ne = _shape(rho, ne0, ne_edge, alpha_n, beta_n)
+        dne = _dshape(rho, ne0, ne_edge, alpha_n, beta_n)
+    else:
+        from cedes.transport.ohmic_shape import shape_derivative
+        ne = ne0 * np.asarray(state.ne_shape)
+        dne = ne0 * shape_derivative(rho, state.ne_shape)
     dp = E_CHARGE * factor * (dne * Te + ne * dTe)
-    q = np.asarray(geo.q, dtype=np.float64)
-    Phi = max(float(geo.Phi_b), 1e-12)
-    grad = np.zeros_like(rho)
-    outer = rho > 0
-    grad[outer] = -sign_ip * dp[outer] * PI * q[outer] / (rho[outer] * Phi)
-    grad[0] = grad[1] if grad.size > 1 else 0.0
-    # Checkpoint p' lives on its own s mesh; put both on the geometry s nodes.
-    s = np.asarray(s_nodes, dtype=np.float64)
-    # grad is tabulated on geo.rho, and geo.s is the matching √ψ_N.
-    p_kin = resample(np.asarray(geo.s), grad, s)
-    w = min(1.0, max(0.0, (t_ms - state.t0_ms) / max(knobs["blend_ms"], 1e-6)))
-    p_ck = resample(pprime_ck[0], pprime_ck[1], s)
-    pprime = (1.0 - w) * p_ck + w * p_kin
+    pprime, p_kin, w = _gs_pprime(dp, rho, s_nodes, t_ms, geo, sign_ip, state, knobs, pprime_ck)
     state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
                          not mask_contains_ts or rho_ts > 0.9,
-                         not mask_contains_ts or rho_ts > 0.9, state.te_shape)
+                         not mask_contains_ts or rho_ts > 0.9, state.te_shape, state.ne_shape)
     if anchored_te:
         te_at_ts = te_ts
     elif shape is None:
@@ -196,7 +296,9 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
         "Te": Te, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
         "te0": te0, "ne0": ne0, "rho_ts": rho_ts,
         "Te_ts": te_at_ts,
-        "ne_ts": ne_ts if anchored_ne else float(_shape(np.array([rho_ts]), ne0, ne_edge, alpha_n, beta_n)[0]),
+        "ne_ts": ne_ts if anchored_ne else (
+            float(_shape(np.array([rho_ts]), ne0, ne_edge, alpha_n, beta_n)[0]) if state.ne_shape is None
+            else float(np.interp(rho_ts, rho, ne))),
         "te_target": te_ts, "ne_target": ne_ts,
         "state": state, "blend": w,
         "p_avg_proxy": float(np.mean(E_CHARGE * factor * ne * Te)),

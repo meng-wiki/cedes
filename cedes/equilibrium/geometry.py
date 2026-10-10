@@ -26,6 +26,7 @@ class Geometry:
     I_enc: np.ndarray
     I_half: np.ndarray
     inv_r2: np.ndarray
+    B2: np.ndarray
     eps: np.ndarray
     ft: np.ndarray
     R_geo_s: np.ndarray
@@ -112,6 +113,7 @@ def geometry_from_equilibrium(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec,
         rho=rho, h=h, s=_onto(rho_s, raw["s"], rho),
         F=u("F"), q=q, K=K, K_half=K_half, V=V, V_half=V_half, D=D, G=G,
         I_enc=I_enc, I_half=I_half, inv_r2=np.maximum(u("inv_r2"), 1e-8),
+        B2=np.maximum(u("B2"), 1e-8),
         eps=np.maximum(u("eps"), 0.0), ft=np.clip(u("f_t"), 0.0, 0.99),
         R_geo_s=R_geo, Phi_b=float(raw["Phi_b"]),
         psi_A=float(psi_A), psi_B=float(psi_B),

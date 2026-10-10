@@ -51,3 +51,21 @@ def test_circular_integrals_and_trapped_fraction():
     # in test_cde; here K must stay positive.
     assert float(np.asarray(geo["K"])[-1]) > 0.0
     assert MU0 > 0.0 and PI > 0.0
+
+
+def test_ray_roots_hit_the_requested_flux():
+    """The safeguarded Newton lands on ψ_N = s² to round-off on every ray."""
+    import jax.numpy as jnp
+    from cedes.equilibrium.interp import sample
+    from cedes.equilibrium.surfaces import flux_surfaces
+    R = np.linspace(0.2, 1.6, 57)
+    Z = np.linspace(-1.0, 1.0, 81)
+    RR, ZZ = np.meshgrid(R, Z, indexing="ij")
+    # Shaped, shifted surfaces: elongation 1.6, Shafranov-like shift.
+    x = (RR - 0.85) + 0.08 * ((ZZ / 1.6) ** 2)
+    psi = 1.0 - (x ** 2 + (ZZ / 1.6) ** 2) / 0.45 ** 2
+    R_s, Z_s, s, psiN = flux_surfaces(jnp.asarray(psi), R, Z, 0.85, 0.0, 1.0, 0.0, False)
+    p = np.asarray(sample(jnp.asarray(psi), R, Z, R_s, Z_s)[0])
+    got = (p - 1.0) / (0.0 - 1.0)
+    want = np.asarray(psiN)[:, None] * np.ones((1, R_s.shape[1]))
+    assert np.max(np.abs(got[1:] - want[1:])) < 1e-11

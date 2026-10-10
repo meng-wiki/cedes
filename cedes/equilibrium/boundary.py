@@ -9,28 +9,46 @@ from jax.scipy.special import logsumexp
 from cedes.equilibrium.interp import sample_psi
 
 
+def limiter_rays(psi, R, Z, limiter_samples, R_A, Z_A, psi_A, sign_ip):
+    """Limiter samples whose ray from the axis has ψ falling monotonically outward."""
+    samples = jnp.asarray(limiter_samples)
+    return vmap(lambda r1, z1: _ray_monotonic(psi, R, Z, R_A, Z_A, psi_A, sign_ip, r1, z1))(
+        samples[:, 0], samples[:, 1])
+
+
+def _ray_monotonic(psi, R, Z, R_A, Z_A, psi_A, sign_ip, r1, z1):
+    t_ray = jnp.linspace(0.0, 1.0, 16)
+    rq = R_A + t_ray * (r1 - R_A)
+    zq = Z_A + t_ray * (z1 - Z_A)
+    p = sample_psi(psi, R, Z, rq, zq)
+    outward = sign_ip * (psi_A - p)
+    scale = jnp.max(jnp.abs(outward)) + 1e-12
+    return jnp.all(jnp.diff(outward) >= -1e-8 * scale)
+
+
 def lcfs_and_mask(
     psi, R, Z, inside_limiter, limiter_samples,
-    has_axis, R_A, Z_A, psi_A, x_pts, valid_x, sign_ip,
+    has_axis, R_A, Z_A, psi_A, x_pts, valid_x, sign_ip, lim_ok=None,
 ):
-    """ψ on the LCFS, diverted flag, plasma mask and normalised flux."""
+    """ψ on the LCFS, diverted flag, plasma mask and normalised flux.
+
+    ``lim_ok`` (from ``limiter_rays``) fixes which limiter samples are seen
+    from the axis. The coupled Newton passes the set of its outer pass, like
+    the mask: the 16-point ray test at all 512 samples is most of the cost of
+    one residual and is piecewise constant in ψ anyway.
+    """
     psi = jnp.asarray(psi)
     R = jnp.asarray(R)
     Z = jnp.asarray(Z)
     inside = jnp.asarray(inside_limiter)
     samples = jnp.asarray(limiter_samples)
-    t_ray = jnp.linspace(0.0, 1.0, 16)
 
     def ray_monotonic(r1, z1):
-        rq = R_A + t_ray * (r1 - R_A)
-        zq = Z_A + t_ray * (z1 - Z_A)
-        p = sample_psi(psi, R, Z, rq, zq)
-        outward = sign_ip * (psi_A - p)
-        scale = jnp.max(jnp.abs(outward)) + 1e-12
-        return jnp.all(jnp.diff(outward) >= -1e-8 * scale)
+        return _ray_monotonic(psi, R, Z, R_A, Z_A, psi_A, sign_ip, r1, z1)
 
     psi_lim_s = sample_psi(psi, R, Z, samples[:, 0], samples[:, 1])
-    lim_ok = vmap(ray_monotonic)(samples[:, 0], samples[:, 1])
+    if lim_ok is None:
+        lim_ok = vmap(ray_monotonic)(samples[:, 0], samples[:, 1])
     scored = jnp.where(lim_ok, sign_ip * psi_lim_s, -1e30)
     any_lim = jnp.max(scored) > -1e29
     # Several neighbouring samples on a flat limiter segment share almost the
