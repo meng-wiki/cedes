@@ -190,11 +190,12 @@ def newton_krylov(eval_fn, x0, n_psi: int, max_iter: int, tol, restart: int = 40
         ratio = nrm / jnp.where(nrm_prev < 1e-30, 1.0, nrm_prev)
         eta = jnp.where(k == 0, eta0, jnp.clip(0.9 * ratio ** 2, 1e-4, 0.1))
 
-        def matvec(v):
-            return jax.jvp(lambda z: eval_fn(z)[0], (x,), (v,))[1]
+        # Linearise once per Newton step; every Krylov product then costs only
+        # the tangent map, not another primal residual evaluation.
+        _f, matvec = jax.linearize(lambda z: eval_fn(z)[0], x)
 
         dx, n_mv = gmres(matvec, -F, eta, restart)
-        _f, dF = jax.jvp(lambda z: eval_fn(z)[0], (x,), (dx,))
+        dF = matvec(dx)
         phip = jnp.vdot(F, dF)
         psi_scale = jnp.max(jnp.abs(x[:n_psi])) + 1e-12
         step_scale = jnp.max(jnp.abs(dx[:n_psi])) + 1e-30

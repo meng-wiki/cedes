@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import jax.scipy.linalg as jla
 
 from cedes.constants import MU0
+from cedes.control.vs_pid import command
 from cedes.equilibrium.boundary import lcfs_and_mask
 from cedes.equilibrium.critical import axis_at_node, find_critical
 from cedes.equilibrium.profiles import ProfileSpec, evaluate
@@ -86,7 +87,8 @@ def apply_map(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip, scale: str = 
 
 
 def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
-                     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, scale: str = "ff"):
+                     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, scale: str = "ff",
+                     lim_ok=None):
     """Same map with the separatrix held fixed, so the residual stays smooth.
 
     The current domain is the mask from the outer geometry iteration. ψ_A and
@@ -95,7 +97,8 @@ def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
     a one-cell change in the mask, divided by Δt in the circuit equation, is
     large enough to make a full Newton step leave the linear region. The
     axis is read from the grid node nearest the frozen axis for the same
-    reason.
+    reason, and so is the set of limiter samples visible from the axis
+    (``lim_ok``, when given).
     """
     psi = psi_pl + psi_ext
     _has, _R, _Z, _pA, x_pts, valid_x = find_critical(
@@ -105,7 +108,7 @@ def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
     has_axis, R_A, Z_A, psi_A = axis_at_node(psi, tables.R, tables.Z, R_A, Z_A, sign_ip)
     psi_B, diverted, _mask_live, _psiN = lcfs_and_mask(
         psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
-        has_axis, R_A, Z_A, psi_A, x_pts, valid_x, sign_ip,
+        has_axis, R_A, Z_A, psi_A, x_pts, valid_x, sign_ip, lim_ok=lim_ok,
     )
     den = jnp.where(jnp.abs(psi_B - psi_A) < 1e-30, 1e-30, psi_B - psi_A)
     psiN = jnp.clip((psi - psi_A) / den, 0.0, 1.0)
@@ -159,8 +162,14 @@ def make_coupled_eval(
     psi_s, dt, a0, a1, sign_ip,
     n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
+    vs=None, lim_ok=None,
 ):
-    """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b."""
+    """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b.
+
+    ``vs = (i_vs, turns, p)`` makes the voltage of conductor ``i_vs`` the VS
+    law ``control.vs_pid.command(Z_A, p)`` of this iterate's axis, so the
+    controller is implicit in the step instead of lagging the measurement.
+    """
     n_psi = nRi * nZi
     w = jnp.sqrt(float(n_psi))
     w_I = jnp.sqrt(float(n_psi) / float(max(n_U, 1)))
@@ -184,7 +193,7 @@ def make_coupled_eval(
             I_e = I_e.at[u].set(I_U)
         return I_e
 
-    def I_star(Iy):
+    def I_star(Iy, V_e):
         if n_U == 0:
             return I_U_n
         Iy = Iy.ravel()[:n_y]
@@ -215,22 +224,30 @@ def make_coupled_eval(
         psi_ext = external_flux(tables, I_e[:n_circ], I_e[n_circ:])
         phi, extras = apply_map_frozen(
             psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
-            R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
+            R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, lim_ok=lim_ok,
         )
         F_psi = (psi_pl[1:-1, 1:-1] - phi[1:-1, 1:-1]) / psi_s
         u_b = -sign_ip * extras["psi_B"]
         Ip_1d = sign_ip * (a0 + a1 * u_b)
         Ip_ref = jnp.where(jnp.abs(spec.Ip_target) < 1.0, 1.0, spec.Ip_target)
         F_ip = w * (extras["Ip"] - Ip_1d) / jnp.abs(Ip_ref)
-        I_U_star = I_star(extras["Iy"])
+        extras = dict(extras)
+        V = V_e
+        if vs is not None:
+            extras["v_vs"] = command(extras["Z_A"], vs[2])
+            V = V_e.at[vs[0]].set(extras["v_vs"] / vs[1])
+        I_U_star = I_star(extras["Iy"], V)
         chunks = [F_psi.ravel(), jnp.array([F_ip])]
         if n_U:
             chunks.append(w_I * (I_U - I_U_star) / I_s)
-        extras = dict(extras)
         extras["psi_ext"] = psi_ext
         extras["I_e"] = I_e
         extras["I_U"] = I_U
         extras["Ip_1d"] = Ip_1d
         return jnp.concatenate(chunks), extras
 
-    return eval_fn, pack
+    def predict(Iy_star):
+        """Implicit-Euler predictor of I_U for a guessed plasma current (seed voltages)."""
+        return I_star(Iy_star, V_e)
+
+    return eval_fn, pack, predict

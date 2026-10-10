@@ -49,6 +49,9 @@ class State:
     # Previous committed step map variables, for the time extrapolation of the outer iteration.
     x_prev: np.ndarray | None = None
     dt_prev: float = 1.0
+    # FF' of the outer fixed point before the sawtooth clamp, on a uniform s mesh.
+    # The next step's outer iteration converges back to it, so it starts there.
+    ff_fp: np.ndarray | None = None
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -69,6 +72,7 @@ class State:
             version=np.array(__version__),
             fit_x=self.fit_x, fit_err=self.fit_err, rho_mix=self.rho_mix, dt_prev=self.dt_prev,
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
+            **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
         )
         return path
@@ -97,4 +101,5 @@ class State:
             rho_mix=float(z["rho_mix"]) if "rho_mix" in z.files else 0.0,
             x_prev=z["x_prev"] if "x_prev" in z.files else None,
             dt_prev=float(z["dt_prev"]) if "dt_prev" in z.files else 1.0,
+            ff_fp=z["ff_fp"] if "ff_fp" in z.files else None,
         )

@@ -33,11 +33,15 @@ vs_pid:
   # kp 单位 V/m（10 V/mm）。ki 单位 V/(m·s)，用来消掉过零后的残余偏移。
   # 微分按 (Δe)/Δt_ms 计算，kd=30000 时 1 mm/ms 约对应 30 V，再经 deriv_tau_s 低通。
   # 限幅仍是物理电压 ±150 V，再除以 4 匝送进回路。续跑后第一步不限斜率。
-  kp: 10000
+  # 800–1200 ms 重调（PR #6）：kp 10000→25000、kd 30000→20000、死区 1 mm→0，控制律进 Newton
+  # （implicit: newton）。旧组合在 1140–1190 ms 处在临界附近：收紧容差、改起点或改增益都会
+  # 触发 ±30 mm 振荡或 VDE。新组合下 kp 20000–30000、kd 15000–30000、ki 减半、
+  # 外迭代容差收紧 10 倍或放宽 2 倍都平稳（|Z| ≤ 1 mm，无半步）。kp=15000 时仍会振荡。
+  kp: 25000
   ki: 200000
-  kd: 30000
+  kd: 20000
   vmax: 150
-  deadband_m: 0.001
+  deadband_m: 0.0
   # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
   # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
   # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false
@@ -47,9 +51,11 @@ vs_pid:
   sign: 1
   z_ref_m: 0.0
   init: reset
-  # solver.outer: anderson 时在外迭代内用当前迭代的 Z_A 计算电压（隐式，无 1 ms 测量延迟）。
-  # 去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
-  implicit: true
+  # 隐式 VS：去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
+  # newton：控制律在耦合 Newton 内按当前迭代的 Z_A 求值，电路和控制每轮一起解到收敛；要求控制律
+  # 连续（死区边缘电压跳变的步无解），所以配 deadband_m: 0。true：电压作为外迭代不动点的一个
+  # 分量（PR4 的做法）；kp 20000、无死区时 1199 ms 发生 VDE。
+  implicit: newton
 solver:
   newton_max_iter: 24
   tol: 1.0e-8
@@ -62,7 +68,8 @@ solver:
   # 收敛：各块相对残差 < outer_tol，且相邻两次求值的 Ip 相对变化、磁轴位移在门限内。
   outer_tol: 1.0e-3
   outer_ip_tol: 2.0e-4
-  outer_axis_tol_m: 1.0e-4
+  # 0.2 mm（网格 38 mm 的 0.5%）。与 0.1 mm 相比，对 1e-4/2e-5/1e-5 收紧容差的参考解误差相同，外迭代少约 5%。
+  outer_axis_tol_m: 2.0e-4
   # 未收敛但残差不超过它时照常提交并在 outer_conv 列记为停滞；超过时先改用阻尼 Picard，
   # 仍不行再拆成半步。
   outer_accept: 1.0e-2

@@ -10,9 +10,9 @@ import numpy as np
 
 from cedes.constants import TWOPI
 from cedes.cde.solver import (
-    dirichlet_u, edge_flux, ffprime_nodes_jit, half_fluxes, linear_response_jit,
+    dirichlet_u, edge_flux, ffprime_nodes, half_fluxes, linear_response_jit,
 )
-from cedes.equilibrium.boundary import lcfs_and_mask
+from cedes.equilibrium.boundary import lcfs_and_mask, limiter_rays
 from cedes.equilibrium.critical import find_critical
 from cedes.equilibrium.geometry import geometry_from_equilibrium
 from cedes.equilibrium.globals import beta_poloidal, internal_inductance, shape_of_lcfs
@@ -98,14 +98,18 @@ def _locate(psi, tables, sign_ip):
         psi, tables.R, tables.Z, tables.inside_limiter, sign_ip,
         x_search_region=tables.x_search_region,
     )
+    lim_ok = limiter_rays(psi, tables.R, tables.Z, tables.limiter_samples, R_A, Z_A, psi_A, sign_ip)
     psi_B, diverted, mask, psiN = lcfs_and_mask(
         psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
-        has, R_A, Z_A, psi_A, xpts, valid, sign_ip,
+        has, R_A, Z_A, psi_A, xpts, valid, sign_ip, lim_ok=lim_ok,
     )
-    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN
+    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok
 
 
 _locate_jit = jax.jit(_locate)
+_sample_psi_jit = jax.jit(sample_psi)
+_dirichlet_u_jit = jax.jit(dirichlet_u)
+_external_flux_jit = jax.jit(external_flux)
 
 
 def _reduced_resistance(R_phys, turns):
@@ -151,7 +155,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
 def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     from types import SimpleNamespace
     from cedes.config import require_alpha, require_beta
-    from cedes.control.vs_pid import vs_voltage
+    from cedes.control.vs_pid import law, vs_voltage
     from cedes.transport.ts import sample_ts
 
     sign = float(state.sign_ip)
@@ -194,10 +198,15 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     if ohmic and f_start is None:
         f_start = _analytic_shape(alpha_te, beta_te)
     saw = _sawtooth_cfg(cfg)
+    vs_cfg = cfg.get("vs_pid", default={}) or {}
+    vs_mode = _vs_mode(vs_cfg, cfg)
+    vs_newton = None
+    if vs_mode == "newton":
+        vs_newton = (11, max(float(turns[11]), 1.0), law(state.pid, t_next, dt_ms, vs_cfg))
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
         v_phys=v_phys, pid=pid, I_known=experiment.coils_at(t_next), V_e=V_e,
-        vs_cfg=cfg.get("vs_pid", default={}) or {}, vs_turns=max(float(turns[11]), 1.0),
+        vs_cfg=vs_cfg, vs_turns=max(float(turns[11]), 1.0), vs_mode=vs_mode, vs_newton=vs_newton,
         pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
         known=np.arange(0, 11, dtype=np.int32), unknown=np.arange(11, I_e.size, dtype=np.int32),
@@ -209,16 +218,26 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
     )
 
 
-def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newton_iter=None):
+def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newton_iter=None, pre=None):
     """One pass of the step map at a given (ψ_pl, conductor currents, FF').
 
-    Raises ``_NotAccepted`` when the coupled Newton does not reach a usable root.
+    ``pre`` is ``ev["pre"]`` of an earlier pass at the same point: the mask,
+    geometry, profiles and current-diffusion response are then reused and
+    only the coupled Newton runs again. Raises ``_NotAccepted`` when the
+    coupled Newton does not reach a usable root.
     """
+    if pre is None:
+        pre = _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y)
+    return _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter)
+
+
+def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
+    """Everything the coupled Newton holds fixed: mask, geometry, profiles, σ, a0/a1."""
     tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
-    psi_ext = np.asarray(external_flux(tables, I_e_iter[:13], I_e_iter[13:]))
+    psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:13], I_e_iter[13:]))
     psi = np.asarray(psi_pl) + psi_ext
     loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
-    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN = loc
+    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     if not bool(has):
         raise StepError("no magnetic axis in the step map")
     geo = geometry_from_equilibrium(
@@ -265,6 +284,19 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
     a0, a1, w0, w1, mass, a_conv = map(np.asarray, (a0, a1, w0, w1, mass, a_conv))
     ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
     prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
+    return dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
+                mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
+                geo=geo, kin=kin, ohm=ohm,
+                a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
+                u_old=u_old, s_src=s_src, prof=prof)
+
+
+def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
+    tables, cfg, sign, dt_ms = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms
+    R_A, Z_A, psi_A, psi_B = pre["R_A"], pre["Z_A"], pre["psi_A"], pre["psi_B"]
+    geo, kin, ohm, prof = pre["geo"], pre["kin"], pre["ohm"], pre["prof"]
+    w0, w1, mass, a_conv = pre["w0"], pre["w1"], pre["mass"], pre["a_conv"]
+    u_old, s_src = pre["u_old"], pre["s_src"]
     if guess is None:
         psi_g = np.asarray(state.psi_pl)
         psi_prev_g = np.asarray(state.psi_pl_prev if extrapolate else state.psi_pl)
@@ -281,18 +313,16 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
         I_e=np.asarray(state.I_e, dtype=np.float64), I_known_next=ctx.I_known, V_e=ctx.V_e, R_e=ctx.R_e,
         Iy=np.asarray(state.Iy), Iy_prev=iy_prev_g,
         idx_known=ctx.known, idx_unknown=ctx.unknown, dt=dt_ms * 1e-3,
-        a0=float(a0), a1=float(a1), sign_ip=sign, n_circ=13,
+        a0=pre["a0"], a1=pre["a1"], sign_ip=sign, n_circ=13,
         boundary={
-            "R_A": float(R_A), "Z_A": float(Z_A),
-            "psi_A": float(psi_A), "psi_B": float(psi_B),
-            "mask": np.asarray(mask),
-            "diverted": np.asarray(diverted),
+            "R_A": R_A, "Z_A": Z_A, "psi_A": psi_A, "psi_B": psi_B,
+            "mask": pre["mask"], "diverted": pre["diverted"], "lim_ok": pre["lim_ok"],
             "x_pts": np.zeros((4, 3), dtype=np.float64),
         },
         max_iter=int(newton_iter or cfg.get("solver", "newton_max_iter", default=8)),
         tol=float(cfg.get("solver", "tol", default=1e-8)),
         restart=int(cfg.get("solver", "gmres_restart", default=40)),
-        R_ref=float(R_A), solver=ctx.solver,
+        R_ref=float(R_A), solver=ctx.solver, vs=ctx.vs_newton,
     )
     rms = _residual_rms(out)
     inexact = newton_iter is not None and out.has_axis and np.isfinite(out.Ip)
@@ -307,7 +337,7 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
         )
     if abs(out.lam - 1.0) > 0.2:
         raise StepError(f"current multiplier λ={out.lam:.3f} left the trusted range")
-    u_new = np.asarray(dirichlet_u(jnp.asarray(w0), jnp.asarray(w1), -sign * float(out.psi_B)))
+    u_new = np.asarray(_dirichlet_u_jit(w0, w1, -sign * float(out.psi_B)))
     ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
@@ -315,20 +345,21 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
     return {
         "out": out, "geo": geo, "kin": kin, "ohm": ohm, "mass": mass, "a_conv": a_conv,
         "s_src": s_src, "u_new": u_new, "ff_new": ff_new, "I_new": I_new,
-        "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok),
+        "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok), "pre": pre,
     }
 
 
+@jax.jit
+def _ffprime_jit(K_half, u, mass, u_old, a_conv, s_src, dt, h, F, V, inv_r2, pprime, s):
+    q_half = half_fluxes(K_half, u, h)
+    q_edge = edge_flux(mass, K_half, u, u_old, a_conv, s_src, dt, h)
+    return ffprime_nodes(F, q_half, q_edge, V, inv_r2, pprime, s)
+
+
 def _ffprime_from(u, geo, mass, a_conv, s_src, u_old, pprime, dt_ms):
-    q_half = np.asarray(half_fluxes(jnp.asarray(geo.K_half), jnp.asarray(u), geo.h))
-    q_edge = float(edge_flux(
-        jnp.asarray(mass), jnp.asarray(geo.K_half), jnp.asarray(u),
-        jnp.asarray(u_old), jnp.asarray(a_conv), jnp.asarray(s_src),
-        float(dt_ms * 1e-3), geo.h,
-    ))
-    return np.asarray(ffprime_nodes_jit(
-        jnp.asarray(geo.F), jnp.asarray(q_half), q_edge, jnp.asarray(geo.V),
-        jnp.asarray(geo.inv_r2), jnp.asarray(pprime), jnp.asarray(geo.s),
+    return np.asarray(_ffprime_jit(
+        geo.K_half, u, mass, u_old, a_conv, s_src, float(dt_ms * 1e-3), geo.h,
+        geo.F, geo.V, geo.inv_r2, pprime, geo.s,
     ))
 
 
@@ -346,11 +377,6 @@ def _outer_loop(ctx, state, extrapolate):
     accept = float(cfg.get("solver", "outer_accept", default=1e-2))
     # Newton iterations per intermediate pass; the accepted pass is always solved to tolerance.
     n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
-    # Real VS controllers act within a fraction of a millisecond. With
-    # ``vs_pid.implicit`` the coil voltage is part of the fixed point, evaluated
-    # on the iterate's Z_A, which removes the one-step measurement delay of the
-    # explicit form; the vertical growth time here is only a few ms.
-    implicit_vs = bool((ctx.vs_cfg or {}).get("implicit", False))
     s_fix = np.linspace(0.0, 1.0, N_S)
     n_psi = int(np.asarray(state.psi_pl).size)
     n_cur = int(ctx.unknown.size)
@@ -379,18 +405,34 @@ def _outer_loop(ctx, state, extrapolate):
                 float(np.sqrt(np.mean(f[n_psi:n_psi + n_cur] ** 2))),
                 float(np.sqrt(np.mean(f[n_psi + n_cur:n_phys] ** 2))))
 
-    def run_eval(x, guess, n_newton):
+    def run_eval(x, guess, n_newton, pre=None):
         psi_pl, I_e_it, ff, v = unpack(x)
-        if implicit_vs:
+        if ctx.vs_mode == "outer":
             ctx.v_phys = v
             ctx.V_e[11] = v / ctx.vs_turns
-        ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_newton)
-        v_new, pid_new = ctx.v_phys, ctx.pid
-        if implicit_vs:
+        ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_newton, pre)
+        v_new = 0.0
+        if ctx.vs_mode == "outer":
             v_new, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
-        ev["vs"] = (v, pid_new) if implicit_vs else (ctx.v_phys, ctx.pid)
+            ev["vs"] = (v, pid_new)
+        elif ctx.vs_mode == "newton":
+            # The Newton already holds the coil voltage on this iterate's Z_A.
+            v_newton = float(ev["out"].v_vs)
+            _v, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
+            ctx.V_e[11] = v_newton / ctx.vs_turns
+            ev["vs"] = (v_newton, pid_new)
+        else:
+            ev["vs"] = (ctx.v_phys, ctx.pid)
         gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"], v_new)
+        ev["x"] = x
         return ev, gx
+
+    def strict(ev):
+        """The same pass with the Newton solved to ``tol`` (mask, geometry and profiles reused)."""
+        guess = {"psi_pl": ev["out"].psi_pl, "Iy": ev["out"].Iy, "lam": ev["out"].lam}
+        ev_s, _ = run_eval(ev["x"], guess, None, ev["pre"])
+        count[0] += int(ev_s["out"].n_newton)
+        return ev_s
 
     def attempt(accel, beta):
         x = x_start.copy()
@@ -414,9 +456,7 @@ def _outer_loop(ctx, state, extrapolate):
             if res < tol and (k == 0 or (d_ip < ip_tol and d_ax < axis_tol)):
                 n = k + 1
                 if not ev["strict"]:
-                    guess = {"psi_pl": ev["out"].psi_pl, "Iy": ev["out"].Iy, "lam": ev["out"].lam}
-                    ev, _ = run_eval(x, guess, None)
-                    count[0] += int(ev["out"].n_newton)
+                    ev = strict(ev)
                     n += 1
                 return ev, n, True, res
             x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
@@ -424,7 +464,8 @@ def _outer_loop(ctx, state, extrapolate):
 
     # After full commits the trajectory is smooth, so a linear extrapolation in
     # time starts the iteration O(Δt²) from the fixed point.
-    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], state.s_ff, state.ffprime, ctx.v_phys)
+    x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], *_ff_start(state),
+                 ctx.v_phys if ctx.vs_mode == "outer" else 0.0)
     iy_start = np.asarray(state.Iy)
     x_start = x_now.copy()
     if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_phys:
@@ -452,6 +493,15 @@ def _outer_loop(ctx, state, extrapolate):
             break
     if best is not None and best[3] <= accept:
         ev, n, picard, res, nt = best
+        if not ev["strict"]:
+            # An intermediate pass stops after outer_newton_iter Newton steps;
+            # commit only a pass whose circuit and Ip rows are solved to tol.
+            try:
+                ev = strict(ev)
+                n += 1
+                nt += int(ev["out"].n_newton)
+            except _NotAccepted:
+                pass
         return ev, {"n_outer": n, "outer_conv": False, "outer_res": res, "picard": picard,
                     "n_newton_tot": nt}
     raise StepError("outer iteration did not converge"
@@ -517,6 +567,7 @@ def _finish(ctx, state, ev, outer, mix):
         rho_mix=float(rho_mix),
         x_prev=_pack_phys(state) if mix == 1.0 else None,
         dt_prev=float(dt_ms),
+        ff_fp=_on_geo(geo.s, ev["ff_new"], _s_fix()) if mix == 1.0 else None,
     )
     rec = StepRecord(
         t_ms=ctx.t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
@@ -545,12 +596,44 @@ def _finish(ctx, state, ev, outer, mix):
     return new, rec
 
 
+def _s_fix() -> np.ndarray:
+    from cedes.equilibrium.profiles import N_S
+    return np.linspace(0.0, 1.0, N_S)
+
+
+def _ff_start(state):
+    """(s, FF') the outer iteration starts from: the last fixed point if known."""
+    if state.ff_fp is not None and np.size(state.ff_fp) == _s_fix().size:
+        return _s_fix(), np.asarray(state.ff_fp)
+    return np.asarray(state.s_ff), np.asarray(state.ffprime)
+
+
 def _pack_phys(state) -> np.ndarray:
     """(ψ_pl, unknown conductor currents, FF' on a fixed s mesh), unscaled."""
-    from cedes.equilibrium.profiles import N_S
-    s_fix = np.linspace(0.0, 1.0, N_S)
     return np.concatenate([np.ravel(state.psi_pl), np.asarray(state.I_e)[11:],
-                           _on_geo(state.s_ff, state.ffprime, s_fix)])
+                           _on_geo(*_ff_start(state), _s_fix())])
+
+
+def _vs_mode(vs_cfg, cfg) -> str:
+    """How the VS voltage enters the step: explicit, outer fixed point, or coupled Newton.
+
+    Real VS controllers act within a fraction of a millisecond, and without
+    the 25 % commit mix the vertical growth time is only a few ms, so the
+    explicit form (voltage from the previous step's Z_A) lags. ``implicit:
+    true`` puts the voltage into the outer fixed point, evaluated on each
+    iterate's Z_A. ``implicit: newton`` evaluates the law inside the coupled
+    Newton instead, so circuit and controller are solved together in every
+    pass; the law must then be continuous (no dead band), otherwise a step
+    sitting at the band edge has no root. Both need ``solver.outer: anderson``.
+    """
+    mode = vs_cfg.get("implicit", False)
+    if str(cfg.get("solver", "outer", default="legacy")) != "anderson" or mode in (False, None, "false"):
+        return "off"
+    if mode in (True, "true", "outer"):
+        return "outer"
+    if mode == "newton":
+        return "newton"
+    raise ValueError(f"vs_pid.implicit must be false, true (outer) or newton, got {mode!r}")
 
 
 def _sawtooth_cfg(cfg) -> dict:
@@ -639,7 +722,7 @@ def _knobs(cfg, t_ms):
 def _rho_ts(psi, tables, R_A, Z_A, psi_A, psi_B, mask, geo, cfg):
     Rts = float(cfg.get("transport", "ts", "R_m", default=0.8))
     Zts = float(cfg.get("transport", "ts", "Z_m", default=-0.02))
-    psi_ts = float(sample_psi(jnp.asarray(psi), tables.R, tables.Z, Rts, Zts))
+    psi_ts = float(_sample_psi_jit(jnp.asarray(psi), tables.R, tables.Z, Rts, Zts))
     den = psi_B - psi_A
     psiN = float(np.clip((psi_ts - psi_A) / (den if abs(den) > 1e-12 else 1e-12), 0.0, 1.0))
     s_ts = psiN ** 0.5

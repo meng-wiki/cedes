@@ -29,9 +29,12 @@ except OSError:  # pragma: no cover
 import jax
 
 jax.config.update("jax_enable_x64", True)
-if os.environ.get("CEDES_JAX_CACHE", "").strip() in ("1", "true", "yes") and _CACHE_DIR is not None:
+# The persistent compilation cache is on unless CEDES_JAX_CACHE=0: the step
+# functions take several seconds to compile, which is a large share of a
+# 100 ms window.
+if os.environ.get("CEDES_JAX_CACHE", "1").strip() not in ("0", "false", "no") and _CACHE_DIR is not None:
     jax.config.update("jax_compilation_cache_dir", str(_CACHE_DIR))
-    jax.config.update("jax_persistent_cache_min_compile_time_secs", 2.0)
+    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.1)
 else:
     try:
         jax.config.update("jax_persistent_cache_min_compile_time_secs", 1.0e9)
