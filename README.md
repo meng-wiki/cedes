@@ -279,6 +279,14 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 - 三炮 0 → 1220 ms 都一次跑通（无救援步，开关 1 在 510–513 ms，开关 2 在约 844 ms），墙钟 403–427 s。800 ms Ip（20 ms 平均）误差 +0.01%、+0.11%、+0.06%；R_out − EFIT 为 −0.080（14795）、−0.165（14793）、−0.156 m（14794），不满足 0.05 m 门限。
 - 拟合的 ECCD（14795）：560–600 ms 约 60 kA（DINA 表 50 kA），600–850 ms 90–120 kA（约 30% Ip，DINA 28–40 kA），900–1100 ms 约 0，1100–1200 ms 44 kA（DINA 65 kA）。600–850 ms 的量是 ζ 模型 ECCD 的约 10 倍，说明这一段缺的主要是欧姆电导，不是 ECCD。均匀 j 的 ECCD 把电流剖面拉平（800 ms li 0.75，S6 为 0.93），这是 R_out 偏小的主要原因。
 
+### 峰化 ECCD 沉积
+
+- `rampup.step.ip_fit.profile`：`uniform`（上一节，截面上均匀）或 `gaussian`。`gaussian` 时 \(j_{ECCD}\propto\exp(-(\rho-\rho_{dep})^2/2w^2)\)，按 \(\int j\,dS\) 归一到 \(I_{ECCD}\)（`ip_fit.deposition_fraction`），幅值仍由 PI 拟合 Ip。`rho_dep`、`width` 缺省时取 `ni_rho0`、`ni_width`。
+- 参数在 14795 上扫定后冻结，三炮同用 \(\rho_{dep}\)=0.25、w=0.30（S5 共振层估计 ρ≈0.2–0.25）。扫参（到 820 ms，800 ms 的 Ip 误差 / R_out − EFIT）：0.25/0.30 为 +0.40% / −0.020 m（li 0.87），0.25/0.40 为 −0.04% / −0.043 m，0/0.40 为 +0.47% / −0.012 m，0/0.55 为 −0.03% / −0.043 m；w ≤ 0.20 在约 525 ms 失败或等离子体顶到外壁。
+- 全程 0 → 1220 ms 三炮都跑通：800 ms Ip / R_out 误差 14795 +0.40% / −0.020 m，14793 −0.55% / −0.045 m，14794 +0.02% / −0.034 m，都在 0.05 m 内。平顶 R_out RMS 0.009–0.020 m；平顶 Ip RMS 5.8–7.8%（ECCD=0 时的欧姆过冲，均匀方案约 2%）。
+- 开关 2 过渡里拟合的标量变了时，拟合状态清零（`rampup._fit_scalar`）；ECRH 门控只作用于 `eccd`。
+- 画图：`discharge_figures` 从配置读取 `profile`、`rho_dep`、`width`，ECCD 图叠加沉积剖面；`--set` 可覆盖配置项。
+
 ## 文件
 
 `runs/`、`__pycache__/`、`.pytest_cache/` 和 `*.egg-info/` 由 `.gitignore` 排除。各包的 `__init__.py` 只标明包的职责，或把求解函数转发出来。
@@ -334,7 +342,7 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `transport/neoclassical.py` | Sauter 平行电导；Z_eff 只从电阻率配置读取 |
 | `transport/ts.py` | 读取汤姆孙散射时间序列（可去掉一段 Te 点），并做 12 ms 核回归 |
 | `coupling/state.py` | 一个时间步的全部数组，以及 npz 检查点的读写 |
-| `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni / eccd），高斯非感应源和截面上均匀的 ECCD 源 |
+| `coupling/ip_fit.py` | Ip 拟合器：PI 控制一个标量（chi_shape / sigma_corr / i_ni / eccd），高斯非感应源，截面上均匀或高斯沉积的 ECCD 源 |
 | `coupling/step.py` | 把几何、输运、扩散和 Newton 接成一个毫秒：Anderson 外迭代（或 legacy 的单遍加 25% 混合），再做锯齿钳制 |
 | `cde/sawtooth.py` | 锯齿：q₀ 钳制，以及螺旋通量守恒的 Kadomtsev 完全重联和 Te、ne 形状的体积平均混合 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
@@ -410,6 +418,6 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `tests/test_ni_current.py` | ECCD 手算值、慢化时间与密度标度、约束份额、共振层映射与谐波选择、剖面守恒、W 的平衡与衰减、通道与符号、I_EE 平滑上限、800 ms 存点上 `ni_source` 开关对比 |
 | `tests/test_rampup_s4.py` | 延拓阶梯与剖面归一、保持计数、开关 1 参数与回退、开关 2 判据、自适应步长、步配置合并；14795 开关 1 由判据触发、交接守恒与第一步 |
 | `tests/test_rampup_s6.py` | 设置过渡的插值与切换、合成 Ip 目标、800 ms 验收表（20 ms 平均、EFIT 对齐与缺测）、步减半与救援、参考模拟的窗口平均、近轴磁面修补 |
-| `tests/test_eccd_fit.py` | 均匀 ECCD 源的面积分数与电流守恒、`eccd` 拟合默认值、ECRH 开关门控、TS 去点后的线性过渡、NI 诊断开关 |
+| `tests/test_eccd_fit.py` | 均匀与高斯 ECCD 源的面积分数与电流守恒、高斯峰位、`eccd` 拟合默认值、ECRH 开关门控、TS 去点后的线性过渡、NI 诊断开关 |
 | `tests/test_vessel.py` | 材料分组、权重与倍率的合成数据还原、冻结标定在开发炮和留出炮上的 R² 与峰值、材料传感器配置 |
 | `tests/test_startup.py` | 相 A 的 RL 解析解与线性；14793/4/5 拾取回归（k、R²、涡流峰值）；传感器掩码与全局 k；偏置清洗；Townsend、共振层、击穿判据和数据事件 |
