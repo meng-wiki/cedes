@@ -19,6 +19,8 @@ Scalars
                 source whose amplitude is a function of time (the form used
                 by the EXL-50U reference simulations, where it is a hand-set
                 table); here the amplitude is fitted. Co-current only (x ≥ 0).
+                ``profile: gaussian`` with ``rho_dep``, ``width`` instead puts
+                a Gaussian j(ρ) about the deposition radius.
 """
 
 from __future__ import annotations
@@ -54,6 +56,8 @@ class FitSpec:
     width: float
     # eccd: gyrotron channels; the scalar is held at 0 while none of them is on.
     ecrh_channels: tuple = ()
+    # eccd: "uniform" (j constant over the cross-section) or "gaussian" (j(ρ) about rho0, width).
+    profile: str = "uniform"
 
 
 @dataclass
@@ -101,8 +105,9 @@ def fit_spec(cfg, t_ms: float) -> FitSpec | None:
         rate_per_ms=float(block.get("rate_per_ms", d["rate_per_ms"])),
         x_init=float(block.get("init", init)),
         sigma_base=float(block.get("sigma_base", 1.0)),
-        rho0=float(block.get("ni_rho0", 0.3)),
-        width=float(block.get("ni_width", 0.15)),
+        rho0=float(block.get("rho_dep", block.get("ni_rho0", 0.3))),
+        width=float(block.get("width", block.get("ni_width", 0.15))),
+        profile=str(block.get("profile", "uniform")),
         ecrh_channels=tuple(int(c) for c in (block.get("ecrh_channels") or ())),
     )
 
@@ -170,15 +175,34 @@ def poloidal_area(V, R_geo) -> float:
     return float(np.asarray(V)[-1] / (2.0 * np.pi * max(float(np.asarray(R_geo)[-1]), 1e-6)))
 
 
-def uniform_enclosed(rho, V, R_geo, I: float) -> np.ndarray:
-    """I_ECCD enclosed by each node for a uniform current density over the cross-section."""
-    return float(I) * area_fraction(V, R_geo)
+def deposition_fraction(rho, V, R_geo, rho_out=None, rho0: float | None = None,
+                        width: float | None = None) -> np.ndarray:
+    """Fraction of I_ECCD inside each ρ (nodes, or ``rho_out``).
+
+    ``width`` None: uniform current density over the cross-section, i.e. S(ρ)/S(1).
+    Otherwise the current density is a Gaussian in ρ, j ∝ exp(−(ρ−ρ0)²/2w²), and
+    the fraction is ∫ j dS / ∫ j dS over the whole cross-section.
+    """
+    rho = np.asarray(rho, dtype=np.float64)
+    rho_out = rho if rho_out is None else np.asarray(rho_out, dtype=np.float64)
+    if width is None:
+        return area_fraction(V, R_geo, rho_out, rho)
+    fine = np.linspace(0.0, 1.0, 2001)
+    S = area_fraction(V, R_geo, fine, rho)
+    j = np.exp(-0.5 * ((fine - float(rho0 or 0.0)) / max(float(width), 1e-3)) ** 2)
+    cum = np.concatenate([[0.0], np.cumsum(0.5 * (j[1:] + j[:-1]) * np.diff(S))])
+    return np.interp(rho_out, fine, cum / max(float(cum[-1]), 1e-300))
 
 
-def uniform_source(rho, F, V, R_geo, I: float) -> np.ndarray:
-    """s_j = ΔI_j / F_j on the control volumes for the uniform current density."""
+def uniform_enclosed(rho, V, R_geo, I: float, rho0: float | None = None, width: float | None = None) -> np.ndarray:
+    """I_ECCD enclosed by each node (uniform j, or Gaussian j(ρ) when ``width`` is given)."""
+    return float(I) * deposition_fraction(rho, V, R_geo, None, rho0, width)
+
+
+def uniform_source(rho, F, V, R_geo, I: float, rho0: float | None = None, width: float | None = None) -> np.ndarray:
+    """s_j = ΔI_j / F_j on the control volumes (uniform j, or Gaussian j(ρ) when ``width`` is given)."""
     rho = np.asarray(rho, dtype=np.float64)
     edges = np.concatenate([[0.0], 0.5 * (rho[1:] + rho[:-1]), [1.0]])
-    dI = float(I) * np.diff(area_fraction(V, R_geo, edges, rho))
+    dI = float(I) * np.diff(deposition_fraction(rho, V, R_geo, edges, rho0, width))
     F = np.asarray(F, dtype=np.float64)
     return dI / np.where(np.abs(F) > 1e-8, F, 1e-8)

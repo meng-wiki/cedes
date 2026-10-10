@@ -125,6 +125,10 @@ rampup:
       max: 1.0
       sigma_base: 1.0
       ecrh_channels: [0, 3]
+      # 沉积剖面同 configs/14795.yaml（在 14795 上定、冻结）。
+      profile: gaussian
+      rho_dep: 0.25
+      width: 0.30
     # S5 的物理估计只作诊断（apply: false），不进电流扩散。
     ni_current:
       enabled: true

@@ -126,6 +126,12 @@ rampup:
       sigma_base: 1.0
       # 两路回旋管都关（14795 在 1201.5 ms 之后）时 ECCD 置 0。
       ecrh_channels: [0, 3]
+      # 沉积剖面：Gaussian j(ρ)，中心取 S5 估计的共振位置（600–1100 ms ρ≈0.2–0.25），宽度在 14795 上扫参定
+      # （800 ms R_out − EFIT：w 0.10/0.20 失败或贴外壁，0.30 −0.020 m，0.40 −0.043 m；ρ_dep 0、w 0.40 为 −0.012 m）。
+      # profile: uniform 为截面上均匀分布（800 ms −0.080 m）。
+      profile: gaussian
+      rho_dep: 0.25
+      width: 0.30
     # S5 的物理估计（cedes/transport/ni_current.py：ECCD 按 ζ T/(n R) P，加高能电子 0D 储能模型），
     # apply: false 时只计算、写进 rampup.csv（I_eccd、I_ee），不进电流扩散，用来判断拟合的 ECCD 量级。
     ni_current:

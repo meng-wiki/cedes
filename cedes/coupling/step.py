@@ -214,7 +214,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
-        if spec.ecrh_channels and not _ecrh_on(experiment, t_next, spec.ecrh_channels):
+        if spec.scalar == "eccd" and spec.ecrh_channels and not _ecrh_on(experiment, t_next, spec.ecrh_channels):
             spec = replace(spec, lo=0.0, hi=0.0, rate_per_ms=1.0e3)
         fit_st = fit_update(spec, prev, err, dt_ms)
         knobs["sigma_scale"] = spec.sigma_base
@@ -315,7 +315,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
     ni_enc = None
     if ctx.i_ni != 0.0 and ctx.spec.scalar == "eccd":
-        ni_enc = uniform_enclosed(geo.rho, geo.V, geo.R_geo_s, ctx.i_ni)
+        ni_enc = uniform_enclosed(geo.rho, geo.V, geo.R_geo_s, ctx.i_ni, *_dep(ctx.spec))
     elif ctx.i_ni != 0.0:
         ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
     for c in ctx.ni_src:
@@ -345,7 +345,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     u_old = np.asarray(state.u, dtype=np.float64)
     s_src = np.zeros_like(u_old)
     if ctx.i_ni != 0.0 and ctx.spec.scalar == "eccd":
-        s_src = uniform_source(geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni)
+        s_src = uniform_source(geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni, *_dep(ctx.spec))
     elif ctx.i_ni != 0.0:
         s_src = gaussian_source(geo.rho, geo.F, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
     for c in ctx.ni_src:
@@ -697,6 +697,15 @@ def _finish(ctx, state, ev, outer, mix):
     if not (lo <= abs(out.Ip) <= hi):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
     return new, rec
+
+
+def _dep(spec) -> tuple:
+    """(rho0, width) of the ECCD current density; (None, None) for the uniform profile."""
+    if spec.profile == "gaussian":
+        return float(spec.rho0), float(spec.width)
+    if spec.profile != "uniform":
+        raise ValueError(f"ip_fit.profile must be uniform or gaussian, got {spec.profile!r}")
+    return None, None
 
 
 def _ecrh_on(experiment, t_ms: float, channels, threshold_kv: float = 10.0, ua_threshold_kv: float = 5.0) -> bool:

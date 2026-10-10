@@ -42,6 +42,29 @@ def test_uniform_profile_conserves_current():
     assert np.allclose(j, I / S[-1], rtol=1e-6)
 
 
+def test_gaussian_deposition_conserves_and_peaks():
+    rho, V, R, S = _circle()
+    F = np.full(rho.size, 0.6)
+    I = 5.0e4
+    enc = uniform_enclosed(rho, V, R, I, 0.25, 0.1)
+    assert enc[0] == 0.0 and enc[-1] == pytest.approx(I)
+    s = uniform_source(rho, F, V, R, I, 0.25, 0.1)
+    assert float(np.sum(s * F)) == pytest.approx(I)
+    edges = np.concatenate([[0.0], 0.5 * (rho[1:] + rho[:-1]), [1.0]])
+    j = s * F / np.diff(np.interp(edges, rho, S))
+    assert abs(rho[int(np.argmax(j))] - 0.25) < 0.03
+    # half the current inside ρ ≈ 0.25 + small shift from the area weight
+    assert 0.2 < float(np.interp(0.5 * I, enc, rho)) < 0.35
+
+
+def test_fit_spec_eccd_profile_keys():
+    cfg = Config(raw={"ip_fit": {"scalar": "eccd", "profile": "gaussian", "rho_dep": 0.2, "width": 0.12}},
+                 root=Path("."))
+    sp = fit_spec(cfg, 600.0)
+    assert sp.profile == "gaussian" and sp.rho0 == 0.2 and sp.width == 0.12
+    assert fit_spec(Config(raw={"ip_fit": {"scalar": "eccd"}}, root=Path(".")), 600.0).profile == "uniform"
+
+
 def test_fit_spec_eccd_defaults():
     cfg = Config(raw={"ip_fit": {"scalar": "eccd", "tau_ms": 5}}, root=Path("."))
     sp = fit_spec(cfg, 600.0)
@@ -77,3 +100,9 @@ def test_ts_drop_window_bridges_linearly(tmp_path):
 def test_ni_params_apply_flag():
     assert NIParams.from_cfg({"apply": False}).apply is False
     assert NIParams.from_cfg({}).apply is True
+
+
+def test_fit_scalar_of_config():
+    from cedes.startup.rampup import _fit_scalar
+    assert _fit_scalar(Config(raw={"ip_fit": {"scalar": "eccd"}}, root=Path("."))) == "eccd"
+    assert _fit_scalar(Config(raw={"ip_fit": "off"}, root=Path("."))) == "off"
