@@ -289,7 +289,15 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 - 三炮 0 → 1220 ms 都一次跑通（无救援步，开关 1 在 510–513 ms，开关 2 在约 844 ms），墙钟 403–427 s。800 ms Ip（20 ms 平均）误差 +0.01%、+0.11%、+0.06%；R_out − EFIT 为 −0.080（14795）、−0.165（14793）、−0.156 m（14794），不满足 0.05 m 门限。
 - 拟合的 ECCD（14795）：560–600 ms 约 60 kA（DINA 表 50 kA），600–850 ms 90–120 kA（约 30% Ip，DINA 28–40 kA），900–1100 ms 约 0，1100–1200 ms 44 kA（DINA 65 kA）。600–850 ms 的量是 ζ 模型 ECCD 的约 10 倍，说明这一段缺的主要是欧姆电导，不是 ECCD。均匀 j 的 ECCD 把电流剖面拉平（800 ms li 0.75，S6 为 0.93），这是 R_out 偏小的主要原因。
 
-五炮的 `rampup.step` 现已改回电导修正：`ip_fit.scalar: sigma_corr`（τ 5 ms、限速 0.3/ms、k_σ ∈ [0.3, 10]，与 S6 相同），`transport.profiles: ts_interp`。开关 1 之后每一步的 ρ 取上一步的磁面，`rho_<shot>.npz` 只在还没有上一步自由边界磁面时使用。`scalar: eccd` 和 `profiles: ts_fit` 仍可选用；回旋管关闭时把标量置 0 只作用于 `eccd`。
+五炮的 `rampup.step` 现已改回电导修正：`ip_fit.scalar: sigma_corr`（τ 5 ms、限速 0.3/ms、k_σ ∈ [0.3, 10]，与 S6 相同；14795 的上限改为 4，见下节），`transport.profiles: ts_interp`。开关 1 之后每一步的 ρ 取上一步的磁面，`rho_<shot>.npz` 只在还没有上一步自由边界磁面时使用。`scalar: eccd` 和 `profiles: ts_fit` 仍可选用；回旋管关闭时把标量置 0 只作用于 `eccd`。
+
+### 手动分段与均匀圆盘初猜
+
+`rampup.phases.mode: manual`（14795 的设置）不再用开关 1、开关 2 的判据，阶段时刻写在配置里：0–`breakdown_ms`（500）只有电路；`breakdown_ms`–`rampup_ms`（500–540）是相 B，等离子体是 `startup.phase_b.shape: disk` 的均匀电流圆盘，Ip = IP_EXP − 拾取，与电路自洽；`rampup_ms`（540）解第一个自由边界平衡并开始爬升步；`flattop_ms`（800）起 `rampup.flattop` 在 `flattop_blend_ms` 内过渡进来；`end_ms`（1200）结束。`mode: auto` 回到判据切换，判据代码不变。
+
+540 ms 的初猜（`cedes/startup/disk_start.py`）：半径 `rampup.disk.radius_m`（0.25 m）的圆内 j 均匀、圆外为 0，中心是相 B 在该时刻的中心（RP/Z 有效后跟测量），电流是该时刻的 Ip。圆盘的自由空间磁通加导体磁通已经有闭合磁面，15 道汤姆逊据此得到 √ψ_N 和 ρ_tor，按 `ts_interp` 插值的 Te、ne 给出 p′(s) 的形状和 p(0)。静态自由边界解从圆盘磁通起步：p′ = c_p × 这个形状，FF′ ∝ (1 − s⁴)^γ，λ 对准 Ip，c_p 对准 p(0)，γ 让电流质心对准 RP（RP 有效时）。`n_refine`（1）次在解出的磁面上重映 15 道 ρ 再解。第一步的 ρ 取这个平衡，之后每步取上一步的磁面。圆盘在目标电流下直接收敛时不走电流阶梯，否则从 40 kA 按 1.12 爬上去。
+
+`transport.ts_profile.hollow: keep` 关掉空心 Te 弦的中位数改写（默认 `flatten`）。`rampup.dt.rescue_lam_tol` 让最后一次救援同时放宽 `solver.lam_tol`。`python -m cedes.startup.manual_figures` 画 Ip、R_min、R_max、κ、Z、k_σ 和圆盘初猜图，并按阶段给误差表。
 
 ## 文件
 
@@ -363,13 +371,15 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `startup/sensors.py` | 合成 Ip：被动导体包围掩码（索引、名称、几何分组、路径轮廓）、全局 k 后备、击穿前窗口标定 |
 | `startup/breakdown.py` | Townsend、Lloyd 和 ECR 判据，ECRH 打开与 CS 下摆两个数据事件 |
 | `startup/__main__.py` | `python -m cedes.startup`：跑相 A，写 `phase_a.csv`、`summary.json` 和图 |
-| `startup/seed_current.py` | 固定形状的高斯种子电流：网格电流、与导体的互感、自由边界下的磁通、自感；RP/Z 有效性与种子中心 |
+| `startup/seed_current.py` | 固定形状的种子电流（高斯或均匀圆盘）：网格电流、与导体的互感、自由边界下的磁通、自感；RP/Z 有效性与种子中心 |
+| `startup/disk_start.py` | 手动阶段时刻；均匀圆盘初猜、15 道 ρ 与 p′ 形状、C0 静态解 |
+| `startup/manual_figures.py` | `python -m cedes.startup.manual_figures`：手动分段运行的 Ip、R_min、R_max、κ、Z、k_σ、圆盘初猜图和分段误差 |
 | `startup/zerod.py` | 相 B：种子电流进电路（Ip 与拾取自洽迭代），0D 的 ne、Te、n0（Voronov、Spitzer、IPB98） |
 | `startup/vessel.py` | S2：真空室材料分组、两组电阻倍率与两组传感器权重的多炮标定、留出炮检验 |
 | `startup/initial_eq.py` | S4：C0 初始平衡（种子磁通起步、电流延拓、压强与位置调整、临界电流） |
 | `startup/switching.py` | 开关 1 探测与判据、保持计数；开关 2 判据 |
 | `startup/handover.py` | 静态平衡 → `State`（电流剖面、压强、TS 的 Te/ne） |
-| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）→ 爬升推进（合成 Ip 目标、步救援）→ 开关 2 与设置过渡，写 `rampup.csv`、`rampup_summary.json` 和 800 ms 验收 |
+| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）或手动分段的圆盘 C0 → 爬升推进（合成 Ip 目标、步救援）→ 开关 2 或手动平顶时刻与设置过渡，写 `rampup.csv`、`rampup_summary.json`、`disk_start.npz` 和 800 ms 验收 |
 | `startup/report.py` | `python -m cedes.startup.report`：由运行目录算 800 ms 验收表、参考模拟对照，并画爬升图 |
 | `startup/discharge_figures.py` | `python -m cedes.startup.discharge_figures`：全程放电的 Ip、R_min、R_max、κ、Z、ECCD 图（各一个 SVG）和误差表 |
 | `startup/compare_runs.py` | 同一炮两次运行的 Ip、R_max、ECCD、li 对比图 |
