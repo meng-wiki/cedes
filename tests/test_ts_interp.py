@@ -196,3 +196,17 @@ def test_sqrt_psi_above_one_is_outside(tmp_path):
     assert rho[0] == pytest.approx(0.0)
     assert rho[1] == pytest.approx(0.5)
     assert np.isnan(rho[2])
+
+
+def test_hollow_keep_uses_the_measured_chord(tmp_path):
+    s_ch = np.array([0.05, 0.15, 0.25, 0.55, 0.70, 0.85])
+    _rho_map(tmp_path / "rho.npz", 6, s_ch)
+    hollow = [0.10, 0.12, 0.11, 0.40, 0.45, 0.50]
+    te = {0.02: hollow, 0.10: hollow}
+    ne = {0.02: [0.2] * 6, 0.10: [0.2] * 6}
+    _frame([0.02, 0.10], 6, te, ne).to_csv(tmp_path / "ts.csv", index=False)
+    ch = load_chord(str(tmp_path / "ts.csv"), str(tmp_path / "rho.npz"), flatten_hollow=False)
+    assert ch.hollow_times_ms() == []
+    for rho_ch in (None, s_ch):
+        kr, ky = ch.knots("te", 520.0, rho_ch)
+        assert ky[:-1] == pytest.approx(np.array(hollow) * 1.0e3)

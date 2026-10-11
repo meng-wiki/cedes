@@ -162,12 +162,12 @@ def _sensor_pickup(ctx, I_e) -> float:
 
 
 def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
-                  rescue_min_ms: float | None = None):
+                  rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None):
     """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
 
     Rescue (``halved`` is then ``"rescued"``): a step that still fails at ``dt_min`` keeps
     halving down to ``rescue_min_ms``, and the last one is retried with ``solver.outer_accept``
-    raised to ``rescue_accept``.
+    raised to ``rescue_accept`` (and ``solver.lam_tol`` to ``rescue_lam_tol`` when given).
     """
     dt = float(dt_ms)
     halved = False
@@ -180,7 +180,11 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
         except StepError as exc:
             if dt / 2.0 < floor - 1e-9:
                 if rescue_accept is not None:
-                    raw = _merge(scfg.raw, {"solver": {"outer_accept": float(rescue_accept)}})
+                    relax = {"outer_accept": float(rescue_accept)}
+                    if rescue_lam_tol is not None:
+                        relax["lam_tol"] = max(float(rescue_lam_tol),
+                                               float(scfg.get("solver", "lam_tol", default=0.2)))
+                    raw = _merge(scfg.raw, {"solver": relax})
                     try:
                         st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
                                           Config(raw=raw, root=scfg.root), ctx["R_phys"], dt)
@@ -247,6 +251,7 @@ class Stepper:
         self.profiles = []
         self.rescue_accept = None
         self.rescue_min_ms = None
+        self.rescue_lam_tol = None
 
     def shapes(self, t_ms: float) -> dict:
         c = self.scfg
@@ -264,7 +269,7 @@ class Stepper:
             self.target.offset = _sensor_pickup(self.ctx, state.I_e)
             ctx = {**self.ctx, "experiment": self.target}
         st, recs, halved = step_adaptive(state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
-                                         self.rescue_min_ms)
+                                         self.rescue_min_ms, self.rescue_lam_tol)
         r = recs[-1]
         if self.ni is not None:
             sh = self.shapes(st.t_ms)
@@ -361,6 +366,8 @@ def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, ve
     stp.rescue_accept = None if ra in (None, False) else float(ra)
     rm = dt_cfg.get("rescue_min_ms")
     stp.rescue_min_ms = None if rm in (None, False) else float(rm)
+    rl = dt_cfg.get("rescue_lam_tol")
+    stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
     out = {"ctx": ctx, "switch1": pr, "handover": table, "probes": [], "fallbacks": [],
            "state": state, "stepper": stp, "t_switch1": state.t_ms, "disk": info, "phases": ph.__dict__,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_c0}
@@ -417,6 +424,8 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
         stp.rescue_accept = None if ra in (None, False) else float(ra)
         rm = dt_cfg.get("rescue_min_ms")
         stp.rescue_min_ms = None if rm in (None, False) else float(rm)
+        rl = dt_cfg.get("rescue_lam_tol")
+        stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
         try:
             while state.t_ms < t_sw + sw1.watch_ms - 1e-9:
                 state, r = stp.step(state, adaptive_dt(stp.rows, dt_max, dt_min, frac), dt_min)

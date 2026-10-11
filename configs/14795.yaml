@@ -64,6 +64,9 @@ startup:
   # Ip = IP_EXP − 拾取，与电路迭代自洽；0D 只给 ne、Te 的量级，与 compare_ms 时的 TS 对比。
   # 预充气压没有测量，取多档（文献中 ST 的 ECRH 启动典型为 1e-3 Pa 量级）。
   phase_b:
+    # gauss（sigma_m）或 disk（均匀 j，半径 disk_radius_m，与 rampup.disk 一致）。
+    shape: disk
+    disk_radius_m: 0.25
     sigma_m: 0.12
     measured_centre: true
     compare_ms: 520
@@ -82,12 +85,23 @@ startup:
 rampup:
   # 开关 2 在 14795 上由“平台后 50 ms”强制（约 844 ms），之后是平顶；IP_REF 平顶约到 1220 ms，再往后是下降段。
   t_end_ms: 1220
+  # 手动分段（同参考模拟用固定时钟）：0–500 ms 只有电路，500–540 ms 击穿段（相 B，等离子体是
+  # 下面 disk 的均匀电流圆盘，Ip = IP_EXP − 拾取），540 ms 由圆盘初猜解第一个自由边界平衡并开始
+  # 爬升段，800 ms 起平顶段（rampup.flattop 在 flattop_blend_ms 内过渡进来），1200 ms 结束。
+  # 这条路径不用开关 1/开关 2 的判据；mode: auto 回到判据切换（switch1、switch2 两段仍有效）。
+  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, end_ms: 1200, flattop_blend_ms: 20}
+  # 均匀电流圆盘：半径 radius_m，中心默认取相 B 在 540 ms 的中心（RP/Z 有效后跟测量）。
+  # n_refine：在解出的磁面上重映 15 道 ρ、重算 p′ 形状再解的次数。
+  disk: {radius_m: 0.25, n_refine: 1}
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
   c0: {}
   # 救援：在 min_ms 仍失败的步继续减半到 rescue_min_ms，最后一次把 outer_accept 放宽到 rescue_accept（记为 rescued）。
   # 14793 在开关 1 后（510–515 ms）和 560–600 ms 等离子体被压向内侧时需要。
-  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625}
+  # rescue_lam_tol：最后那次救援同时把 solver.lam_tol 放宽到这个值（平顶 0.2 时，1139 ms 前后锯齿每 2 ms
+  # 崩塌一次，被拆成半步的那一步 λ 偏 0.24–0.26 就停）。
+  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625,
+       rescue_lam_tol: 0.35}
   ip_target: synthetic
   # 开关 2（方案 5.7 节）：Ip ≥ 0.95 I_flat（IP_REF 平台）、40 ms 爬升率 < 2/s、li 与 q95 稳定、GS 健康，
   # 连续 20 ms；平台后 50 ms 强制。之后 20 ms 内把 rampup.step 线性过渡到 rampup.flattop，步长固定 1 ms。
@@ -114,7 +128,7 @@ rampup:
       alpha_te: 2.0
       beta_te: 1.0
     # 解释模式：S6 的电导修正 k_σ = sigma_base × x 跟踪合成 Ip（IP_EXP − 拾取）。
-    # τ 5 ms、限速 0.3/ms、范围 [0.3, 10]、初值 1，与 S6 相同。ECCD 不再承担 Ip 拟合；
+    # τ 5 ms、限速 0.3/ms、范围 [0.3, 4]、初值 1（S6 是 [0.3, 10]）。ECCD 不再承担 Ip 拟合；
     # 下面的 ni_current 仍只作诊断。自由运行用 --set rampup.step.ip_fit=off。
     # 若改回 scalar: eccd，ecrh_channels 只在那个标量上把两路回旋管都关的时刻置 0。
     ip_fit:
@@ -122,7 +136,10 @@ rampup:
       tau_ms: 5
       rate_per_ms: 0.3
       min: 0.3
-      max: 10.0
+      # 上限 4（S6 是 10）：手动分段下 560–585 ms 合成 Ip 比实验低 15–20 kA，k_σ 从 4 升到 9 只多 4 kA，
+      # 等离子体却接近理想导体（li 0.42、q0 8），584.6 ms 那一步 λ 出界。上限 4 时同段 Ip 少 2–3%，
+      # 600 ms 不再过冲（+6% → −0.3%），一直跑到 1200 ms。
+      max: 4.0
       sigma_base: 1.0
     # S5 的物理估计（cedes/transport/ni_current.py：ECCD 按 ζ T/(n R) P，加高能电子 0D 储能模型），
     # apply: false 时只计算、写进 rampup.csv（I_eccd、I_ee），不进电流扩散，用来判断拟合的 ECCD 量级。

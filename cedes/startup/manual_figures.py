@@ -34,10 +34,10 @@ def _phases(s) -> list[tuple[float, str]]:
 
 def _marks(ax, s, frac=0.97):
     lo, hi = ax.get_ylim()
-    for t, lab in _phases(s):
+    for k, (t, lab) in enumerate(_phases(s)):
         if ax.get_xlim()[0] <= t <= ax.get_xlim()[1]:
             ax.axvline(t, color="0.4", ls=":", lw=1.2)
-            ax.text(t, lo + frac * (hi - lo), f" {lab}", color="0.3", fontsize=13, va="top")
+            ax.text(t, lo + (frac - 0.07 * (k % 2)) * (hi - lo), f" {lab}", color="0.3", fontsize=13, va="top")
 
 
 def _end_note(ax, s, df):

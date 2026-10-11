@@ -56,11 +56,11 @@ def test_manual_phases_parse_and_validate():
     assert ds.ManualPhases.from_cfg(Config(raw={"rampup": {}}, root=ROOT)) is None
     assert ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {"mode": "auto"}}}, root=ROOT)) is None
     ph = ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
-        "mode": "manual", "breakdown_ms": 500, "rampup_ms": 540, "flattop_ms": 800, "end_ms": 1200}}}))
+        "mode": "manual", "breakdown_ms": 500, "rampup_ms": 540, "flattop_ms": 800, "end_ms": 1200}}}, root=ROOT))
     assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.end_ms) == (500.0, 540.0, 800.0, 1200.0)
     with pytest.raises(ValueError):
         ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
-            "mode": "manual", "breakdown_ms": 540, "rampup_ms": 500}}}))
+            "mode": "manual", "breakdown_ms": 540, "rampup_ms": 500}}}, root=ROOT))
 
 
 def test_14795_uses_manual_phases_and_disk():
@@ -84,3 +84,26 @@ def test_run_dispatches_to_manual(monkeypatch):
     cfg = Config(raw={"rampup": {"phases": {"mode": "manual"}}}, root=ROOT)
     assert ru.run(cfg, 1200.0, None, False) == {"manual": True}
     assert seen["ph"].rampup_ms == 540.0
+
+
+def test_rescue_relaxes_lam_tol_only_on_the_last_try(monkeypatch):
+    from cedes.coupling.step import StepError
+    seen = []
+
+    def fake_advance(state, tj, solver, exp, ts, cfg, R_phys, dt):
+        lam_tol = float(cfg.get("solver", "lam_tol", default=0.2))
+        seen.append((dt, lam_tol, float(cfg.get("solver", "outer_accept", default=0.01))))
+        if lam_tol < 0.35:
+            raise StepError("λ left the trusted range")
+        return state, "rec"
+
+    monkeypatch.setattr(ru, "advance", fake_advance)
+    ctx = {"tj": None, "solver": None, "experiment": None, "ts": None, "R_phys": None}
+    cfg = Config(raw={"solver": {"lam_tol": 0.2, "outer_accept": 0.01}}, root=ROOT)
+    st, recs, halved = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125,
+                                        rescue_lam_tol=0.35)
+    assert halved == "rescued" and recs == ["rec"]
+    assert [x[0] for x in seen] == [1.0, 0.5, 0.25, 0.125, 0.125]
+    assert seen[-1][1:] == (0.35, 0.1) and all(x[1] == 0.2 for x in seen[:-1])
+    with pytest.raises(StepError):
+        ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125)
