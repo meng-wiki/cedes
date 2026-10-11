@@ -71,6 +71,7 @@ def run(cfg: Config) -> dict:
         cfg.path(cfg.get("experiment", "csv")), turns, t_offset_ms=t_off,
         disconnected=tuple(cfg.get("experiment", "disconnected_circuits", default=[4, 5])),
         ip_cleaning=str(cfg.get("experiment", "ip_cleaning", default="none")),
+        held_samples=str(cfg.get("experiment", "held_samples", default="keep")),
     )
     t0, t1 = float(st.get("t0_ms", 0.0)), float(st.get("t1_ms", 520.0))
     dt = float(st.get("dt_ms", 1.0))

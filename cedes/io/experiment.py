@@ -3,6 +3,13 @@
 Coil channels contain isolated spikes of several hundred amperes. A five-point
 median removes those spikes and recovers the current that is consistent with
 the stored equilibrium; the underlying samples still come from the shot file.
+
+Held samples. In some shot files (14795: 107 of the 700 rows in 500–1200 ms) a
+row repeats the previous one exactly in every coil channel and in IP_EXP at
+once, while Z_EXP and VS_IEXP move on. The coil currents then have zero dI/dt
+for one millisecond and twice the rate in the next, which the circuit sees as
+a loop-voltage spike. ``held_samples="interpolate"`` replaces those rows of the
+coil, IP_EXP and TF channels by linear interpolation between the rows around them.
 """
 
 from __future__ import annotations
@@ -16,6 +23,29 @@ import pandas as pd
 from cedes.constants import MU0, TWOPI
 
 COIL_COLS = ["CS_EXP"] + [f"PS{i}_EXP" for i in range(1, 11)]
+HELD_COLS = COIL_COLS + ["IP_EXP", "TF_EXP"]
+HELD_MODES = ("keep", "interpolate")
+
+
+def held_rows(df: pd.DataFrame) -> np.ndarray:
+    """Rows equal to the previous row in every coil channel and in IP_EXP."""
+    cols = [c for c in COIL_COLS + ["IP_EXP"] if c in df.columns]
+    Y = df[cols].to_numpy(dtype=np.float64)
+    return np.concatenate([[False], np.all(np.diff(Y, axis=0) == 0.0, axis=1)])
+
+
+def interpolate_held(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """``df`` with the held rows of ``HELD_COLS`` replaced by linear interpolation in time."""
+    held = held_rows(df)
+    if not np.any(held):
+        return df, 0
+    out = df.copy()
+    t = df["time"].to_numpy(dtype=np.float64)
+    for c in HELD_COLS:
+        if c in df.columns:
+            y = df[c].to_numpy(dtype=np.float64)
+            out[c] = np.interp(t, t[~held], y[~held])
+    return out, int(held.sum())
 
 
 def _median_filter(y: np.ndarray, width: int = 5) -> np.ndarray:
@@ -77,9 +107,17 @@ class Experiment:
 
 
 def load_experiment(csv_path: Path, turns: np.ndarray, t_offset_ms: float = 500.0,
-                    disconnected: tuple[int, ...] = (4, 5), ip_cleaning: str = "none") -> Experiment:
-    """``ip_cleaning``: see ``clean_ip``. Shots without a start-up offset keep ``none``."""
+                    disconnected: tuple[int, ...] = (4, 5), ip_cleaning: str = "none",
+                    held_samples: str = "keep") -> Experiment:
+    """``ip_cleaning``: see ``clean_ip``. Shots without a start-up offset keep ``none``.
+
+    ``held_samples``: ``keep`` or ``interpolate`` (see the module docstring).
+    """
     df = pd.read_csv(csv_path)
+    if held_samples not in HELD_MODES:
+        raise ValueError(f"experiment.held_samples must be one of {HELD_MODES}, got {held_samples!r}")
+    if held_samples == "interpolate":
+        df, _ = interpolate_held(df)
     t_ms = df["time"].to_numpy(dtype=np.float64) * 1.0e3 + float(t_offset_ms)
     coils = np.column_stack([
         _median_filter(df[c].to_numpy(dtype=np.float64)) for c in COIL_COLS

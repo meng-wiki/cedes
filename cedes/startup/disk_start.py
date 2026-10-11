@@ -96,6 +96,33 @@ def _shape_of(pprime: np.ndarray) -> np.ndarray:
     return np.abs(pprime) / pk
 
 
+def ramp_pressure(tj, solver, I_e, res, p0: float, F_edge: float, par, sign: float, max_ratio: float = 1.3,
+                  min_ratio: float = 1.02, n_eval: int = 40):
+    """c_p towards axis pressure ``p0`` in steps of at most ``max_ratio``; a failed step is retried at its square root.
+
+    ``meta["pressure_error"]`` is the relative error left (the last good solution is kept).
+    """
+    cur, step, n = res, float(max_ratio), 0
+    while n < n_eval:
+        p_now = ie.axis_pressure(cur)
+        if p_now <= 0.0 or abs(p0 / p_now - 1.0) < 0.01:
+            break
+        want = p0 / p_now
+        r = float(np.clip(want, 1.0 / step, step))
+        nxt = ie.evaluate(tj, solver, I_e, cur.Ip, cur.gamma, cur.c_p * r, F_edge, cur.eq.psi_pl, cur.eq.lam,
+                          par, sign, p_shape=cur.p_shape)
+        n += 1
+        if nxt.ok:
+            cur = nxt
+            continue
+        step = float(np.sqrt(step))
+        if step < min_ratio:
+            cur.meta["pressure_failed"] = True
+            break
+    cur.meta["pressure_error"] = float(ie.axis_pressure(cur) / float(p0) - 1.0) if p0 else 0.0
+    return cur
+
+
 def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Params, disk: DiskParams):
     """C0 at ``t_ms`` from the uniform disk. Returns (C0Result, info for the report and figures)."""
     from cedes.coupling.step import chord_on_flux, ts_channels
@@ -153,7 +180,7 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
         if rp_ok:
             cur = ie.fit_position(tj, solver, I_e, cur, rp, F_edge, par, sign)
         # Pressure last: it is measured, while RP this early may sit outside what γ can reach.
-        cur = ie.set_pressure(tj, solver, I_e, cur, p0, F_edge, par, sign, n_pass=24, max_ratio=1.5)
+        cur = ramp_pressure(tj, solver, I_e, cur, p0, F_edge, par, sign)
         on_eq = chord_on_flux(cur.eq.psi, tj, sign, np.asarray(cur.spec.s_nodes),
                               np.asarray(cur.spec.ffprime) * cur.eq.lam, F_edge, channels)
         if on_eq is None:
