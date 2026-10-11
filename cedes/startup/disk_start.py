@@ -61,13 +61,17 @@ class DiskParams:
     # None: the phase-B centre at rampup_ms (measured RP/Z once valid, else (0.6, 0)).
     centre_m: tuple | None = None
     n_refine: int = 1
+    # Static-solve limits. The chord p' sits near the edge, where the limiter contact can move between
+    # Newton iterates; the residual then stalls at ~1e-4 of the flux scale instead of reaching C0's 2.5e-5.
+    max_newton: int = 60
+    accept_rms: float = 1.0e-4
 
     @classmethod
     def from_cfg(cls, block: dict | None) -> "DiskParams":
         b = dict(block or {})
         c = b.get("centre_m")
         return cls(float(b.get("radius_m", 0.25)), None if c is None else (float(c[0]), float(c[1])),
-                   int(b.get("n_refine", 1)))
+                   int(b.get("n_refine", 1)), int(b.get("max_newton", 60)), float(b.get("accept_rms", 1.0e-4)))
 
 
 def chord_pressure(scfg: Config, t_ms: float, chord_geo: dict, sign_ip: float):
@@ -105,7 +109,9 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
     t_off = float(getattr(exp, "t_offset_ms", 500.0))
     F_edge = exp.F_edge(t_off, t_off + 40.0, n_tf=int(cfg.get("machine", "n_tf_turns", default=24)))
     R_c, Z_c = disk.centre_m if disk.centre_m is not None else (float(pb.R0[i]), float(pb.Z0[i]))
-    par = ie.C0Params(**{**c0.__dict__, "shape": "disk", "disk_radius": float(disk.radius_m)})
+    par = ie.C0Params(**{**c0.__dict__, "shape": "disk", "disk_radius": float(disk.radius_m),
+                         "max_newton": max(int(c0.max_newton), int(disk.max_newton)),
+                         "accept_rms": max(float(c0.accept_rms), float(disk.accept_rms))})
     channels = ts_channels(scfg)
     if channels is None:
         raise ValueError("the disk start needs transport.ts.channels for the Thomson chord")
@@ -123,37 +129,52 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
                "R_A": on_disk["R_A"], "Z_A": on_disk["Z_A"]}]
     rp_ok = rp_valid_for(exp, t_ms)
     rp = float(np.interp(t_ms, exp.t_ms, exp.Rp))
-    res, seen, direct = None, [], False
+    res, seen, direct, refine_failed = None, [], False, None
     for k in range(1 + max(int(disk.n_refine), 0)):
         shape = _shape_of(pp)
-        c_p = ie.initial_cp(Ip)
         if res is None:
-            res, seen = ie.continuation(tj, solver, I_e, Ip, c0.gamma, c_p, F_edge, par, R0=R_c, Z0=Z_c,
-                                        sign_ip=sign, p_shape=shape, direct=True)
-            direct = bool(res is not None and res.meta.get("direct", False))
+            cur, seen = ie.continuation(tj, solver, I_e, Ip, c0.gamma, ie.initial_cp(Ip), F_edge, par, R0=R_c,
+                                        Z0=Z_c, sign_ip=sign, p_shape=shape, direct=True)
+            direct = bool(cur is not None and cur.meta.get("direct", False))
+            if cur is None or not cur.ok or abs(cur.Ip - Ip) > 1e-6 * max(abs(Ip), 1.0):
+                raise RuntimeError(f"disk start: no static equilibrium at {t_ms:.1f} ms (currents {seen})")
         else:
-            res = ie.evaluate(tj, solver, I_e, Ip, res.gamma, res.c_p, F_edge, res.eq.psi_pl, res.eq.lam, par,
-                              sign, p_shape=shape)
-        if res is None or not res.ok or abs(res.Ip - Ip) > 1e-6 * max(abs(Ip), 1.0):
-            raise RuntimeError(f"disk start: no static equilibrium at {t_ms:.1f} ms (pass {k}, currents {seen})")
-        res = ie.set_pressure(tj, solver, I_e, res, p0, F_edge, par, sign)
+            # A refined shape is approached in up to three blends from the accepted one.
+            cur = None
+            for w in (1.0, 0.5, 0.25):
+                trial = ie.evaluate(tj, solver, I_e, Ip, res.gamma, res.c_p, F_edge, res.eq.psi_pl, res.eq.lam,
+                                    par, sign, p_shape=w * shape + (1.0 - w) * np.asarray(res.p_shape))
+                if trial.ok:
+                    cur = trial
+                    break
+            if cur is None:
+                refine_failed = k
+                break
         if rp_ok:
-            res = ie.fit_position(tj, solver, I_e, res, rp, F_edge, par, sign)
-        on_eq = chord_on_flux(res.eq.psi, tj, sign, np.asarray(res.spec.s_nodes),
-                              np.asarray(res.spec.ffprime) * res.eq.lam, F_edge, channels)
+            cur = ie.fit_position(tj, solver, I_e, cur, rp, F_edge, par, sign)
+        # Pressure last: it is measured, while RP this early may sit outside what γ can reach.
+        cur = ie.set_pressure(tj, solver, I_e, cur, p0, F_edge, par, sign, n_pass=24, max_ratio=1.5)
+        on_eq = chord_on_flux(cur.eq.psi, tj, sign, np.asarray(cur.spec.s_nodes),
+                              np.asarray(cur.spec.ffprime) * cur.eq.lam, F_edge, channels)
         if on_eq is None:
-            raise RuntimeError(f"disk start: the C0 surfaces at {t_ms:.1f} ms are not usable (pass {k})")
-        pp, p0, kin = chord_pressure(scfg, t_ms, on_eq, sign)
-        passes.append({"source": f"c0_pass{k}", "rho_ch": on_eq["rho_ch"], "s_ch": on_eq["s_ch"], "p0_Pa": p0,
-                       "Te0_eV": float(kin["Te"][0]), "ne0": float(kin["ne"][0]),
-                       "R_A": on_eq["R_A"], "Z_A": on_eq["Z_A"], "p0_eq_Pa": ie.axis_pressure(res),
+            if res is None:
+                raise RuntimeError(f"disk start: the C0 surfaces at {t_ms:.1f} ms are not usable")
+            refine_failed = k
+            break
+        res = cur
+        passes.append({"source": f"c0_pass{k}", "rho_ch": on_eq["rho_ch"], "s_ch": on_eq["s_ch"],
+                       "p0_target_Pa": p0, "p0_eq_Pa": ie.axis_pressure(res),
+                       "pressure_error": res.meta.get("pressure_error"),
                        "gamma": res.gamma, "lam": float(res.eq.lam), "R_in": res.R_in, "R_out": res.R_out,
-                       "area": res.area, "R_cur": res.R_cur})
-    res.meta.update({"trigger": "manual", "disk": True, "direct": direct, "ladder": seen, "rp_ok": bool(rp_ok), "RP_m": rp})
+                       "area": res.area, "R_cur": res.R_cur, "R_A": on_eq["R_A"], "Z_A": on_eq["Z_A"]})
+        pp, p0, kin = chord_pressure(scfg, t_ms, on_eq, sign)
+        passes[-1].update({"p0_next_Pa": p0, "Te0_eV": float(kin["Te"][0]), "ne0": float(kin["ne"][0])})
+    res.meta.update({"trigger": "manual", "disk": True, "direct": direct, "ladder": seen, "rp_ok": bool(rp_ok),
+                     "RP_m": rp, "refine_failed_pass": refine_failed})
     info = {
         "t_ms": float(t_ms), "Ip_A": Ip, "R_c": float(R_c), "Z_c": float(Z_c), "radius_m": float(disk.radius_m),
         "j_disk_A_m2": Ip / (np.pi * float(disk.radius_m) ** 2),
-        "ladder": seen, "direct": direct,
+        "ladder": seen, "direct": direct, "refine_failed_pass": refine_failed,
         "psi_disk": psi_disk_pl + psi_ext, "disk_axis": (on_disk["R_A"], on_disk["Z_A"]),
         "disk_psi_AB": (on_disk["psi_A"], on_disk["psi_B"]), "disk_mask": on_disk["mask"],
         "Iy_disk": np.asarray(Iy_disk), "channels": channels, "passes": passes,

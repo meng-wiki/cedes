@@ -107,3 +107,27 @@ def test_rescue_relaxes_lam_tol_only_on_the_last_try(monkeypatch):
     assert seen[-1][1:] == (0.35, 0.1) and all(x[1] == 0.2 for x in seen[:-1])
     with pytest.raises(StepError):
         ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125)
+
+
+def test_disk_start_14795_maps_the_chord_and_hands_over():
+    from cedes.startup import initial_eq as ie
+    cfg = Config.load(ROOT / "configs/14795.yaml", [])
+    ph = ds.ManualPhases.from_cfg(cfg)
+    cab = Config(raw=ru._merge(cfg.raw, {"startup": {"phase_b": {"t_bd_ms": ph.breakdown_ms}}}), root=cfg.root)
+    ctx = ru.prepare(cab, ph.rampup_ms)
+    assert ctx["phase_b"].meta["t_bd_ms"] == 500.0 and ctx["phase_b"].meta["kind"] == "disk"
+    res, info = ds.c0_from_disk(ctx, cfg, ru.step_config(cfg), ph.rampup_ms, ie.C0Params(),
+                                ds.DiskParams.from_cfg(cfg.get("rampup", "disk")))
+    i = ctx["phase_b"].at(540.0)
+    assert res.ok and res.Ip == pytest.approx(ctx["phase_b"].Ip[i], rel=1e-6)
+    disk, c0 = info["passes"][0], info["passes"][-1]
+    assert np.isfinite(disk["rho_ch"]).sum() >= 8
+    assert np.all(np.isfinite(c0["rho_ch"])) and float(np.nanmin(c0["rho_ch"])) < 0.1
+    assert abs(c0["pressure_error"]) < 0.05
+    state, _geo, table = ru.handover(ctx, cfg, sw_probe(res))
+    assert table["Ip_rel"] < 1e-5 and table["passive_identical"]
+
+
+def sw_probe(res):
+    from cedes.startup import switching as sw
+    return sw.Probe(540.0, float(res.Ip), float("nan"), res, {}, True, {"trigger": "manual"})

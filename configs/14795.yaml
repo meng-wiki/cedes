@@ -91,8 +91,9 @@ rampup:
   # 这条路径不用开关 1/开关 2 的判据；mode: auto 回到判据切换（switch1、switch2 两段仍有效）。
   phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, end_ms: 1200, flattop_blend_ms: 20}
   # 均匀电流圆盘：半径 radius_m，中心默认取相 B 在 540 ms 的中心（RP/Z 有效后跟测量）。
-  # n_refine：在解出的磁面上重映 15 道 ρ、重算 p′ 形状再解的次数。
-  disk: {radius_m: 0.25, n_refine: 1}
+  # n_refine：在解出的磁面上重映 15 道 ρ、重算 p′ 形状再解的次数。14795 取 0：p′ 集中在 ρ>0.8，换形状后
+  # 静态解只在把新旧形状按 1/4 混合时收敛，压强也只到目标的 56%；第一步本来就按 C0 磁面重映、5 ms 内过渡。
+  disk: {radius_m: 0.25, n_refine: 0}
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
   c0: {}
