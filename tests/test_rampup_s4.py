@@ -89,7 +89,8 @@ def test_step_config_merges_without_touching_shot_config():
 
 
 def test_switch1_and_handover_14795():
-    cfg = Config.load(ROOT / "configs/14795.yaml")
+    # The criteria path as frozen in S4: Gaussian seed, held shot-file rows kept.
+    cfg = Config.load(ROOT / "configs/14795.yaml", ["experiment.held_samples=keep", "startup.phase_b.shape=gauss"])
     ctx = ru.prepare(cfg, 518.0)
     pr = ru.find_switch1(ctx, cfg, 500.0, sw.Switch1Params(), ie.C0Params())
     assert pr.meta["trigger"] == "criteria" and 508.0 <= pr.t_ms <= 516.0
