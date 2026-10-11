@@ -27,6 +27,10 @@ experiment:
   # 只用于 14079、14379、14385、14386 这类 t_exp<0 有 10–28 kA 偏置的炮；这三炮的
   # t_exp<0 读数是涡流拾取，要保留来标定合成 Ip。
   ip_cleaning: none
+  # 炮文件里有整行重复的采样（14795 的 500–1200 ms 有 107/700 行）：所有线圈道和 IP_EXP 同时等于上一行，
+  # Z_EXP、VS_IEXP 照常变化。电路看到的是 1 ms 的 dI/dt = 0 加下一 ms 的两倍，即环电压尖峰；平顶上
+  # 1133.5、1140.5 ms 两行附近的步在多组设置下都失败。interpolate 用前后行线性插值替换这些行；keep 不动。
+  held_samples: interpolate
   # 炮文件的 time 列不是反演时刻。非零的 Rmin/Rmax/kappa 按出现顺序
   # 放到这个网格上：600–1400 ms，每 10 ms，跳过 700 ms。
   efit:
@@ -118,8 +122,10 @@ rampup:
       outer_max_iter: 16
       outer_accept: 0.03
     vs_pid:
-      # 558 ms 之前 VS 用测量电流，与相 A/B 一致。
+      # start_ms 之前 VS 用测量电流，与相 A/B 一致。手动分段从 540 ms 的第一个自由边界平衡起就闭环
+      # （原来 558 ms）：540–558 ms 开环时 Z_A 漂到 +20–30 mm，558 ms 一闭环 VS 电流就跳到约 −8.5 kA·匝。
       measured_before_start: true
+      start_ms: 540
     transport:
       te_shape: analytic
       # 去掉 σ 修正后 Te 形状决定欧姆电导，回到默认 α=2、β=1（S6 的 β=2 是配 σ 修正为 R_out 选的）。
