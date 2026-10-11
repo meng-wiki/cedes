@@ -323,8 +323,63 @@ def adaptive_dt(rows: list, dt_max: float = 1.0, dt_min: float = 0.25, frac: flo
     return float(np.clip(frac * abs(b.Ip) / rate, dt_min, dt_max))
 
 
+def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
+    """Configured phase times: phase A to ``breakdown_ms``, phase B to ``rampup_ms``, the disk C0, then the loop.
+
+    The switch-1 and switch-2 criteria are not evaluated; see ``cedes.startup.disk_start``.
+    """
+    from cedes.startup import disk_start as ds
+    tic0 = time.perf_counter()
+    ru = cfg.get("rampup", default={}) or {}
+    c0 = ie.C0Params.from_cfg(ru.get("c0"))
+    disk = ds.DiskParams.from_cfg(ru.get("disk"))
+    cfg_ab = Config(raw=_merge(cfg.raw, {"startup": {"phase_b": {"t_bd_ms": ph.breakdown_ms}}}), root=cfg.root)
+    ctx = prepare(cfg_ab, ph.rampup_ms)
+    scfg = step_config(cfg)
+    dt_cfg = ru.get("dt", {}) or {}
+    dt_max = float(dt_cfg.get("max_ms", 1.0))
+    dt_min = float(dt_cfg.get("min_ms", 0.25))
+    frac = float(dt_cfg.get("frac", 0.02))
+    tic = time.perf_counter()
+    res, info = ds.c0_from_disk(ctx, cfg, scfg, ph.rampup_ms, c0, disk)
+    wall_c0 = time.perf_counter() - tic
+    pr = sw.Probe(float(ctx["phase_b"].t_ms[ctx["phase_b"].at(ph.rampup_ms)]), float(res.Ip), float("nan"),
+                  res, {"manual": True}, True, {"trigger": "manual"})
+    state, geo, table = handover(ctx, cfg, pr)
+    table["disk"] = {k: info[k] for k in ("R_c", "Z_c", "radius_m", "j_disk_A_m2", "ladder", "direct")}
+    table["disk"]["passes"] = info["passes"]
+    if verbose:
+        print(f"manual phases: breakdown {ph.breakdown_ms:g}, ramp-up {ph.rampup_ms:g}, flat-top {ph.flattop_ms:g}, "
+              f"end {ph.end_ms:g} ms")
+        print(f"C0 from disk at {pr.t_ms:.1f} ms: Ip={res.Ip/1e3:.1f} kA disk=({info['R_c']:.3f}, {info['Z_c']:.3f}) "
+              f"a={info['radius_m']:.3f} m direct={info['direct']} area={res.area:.2f} m² R_in={res.R_in:.3f} "
+              f"R_out={res.R_out:.3f} γ={res.gamma:.2f} λ={res.eq.lam:.3f} ({wall_c0:.1f} s)")
+    target = PlasmaIpTarget(ctx["experiment"]) if str(ru.get("ip_target", "synthetic")) == "synthetic" else None
+    rec0 = handover_record(state, res)
+    stp = Stepper(ctx, scfg, ni_model(scfg, ctx, rec0, state.t_ms), rec0, target)
+    ra = dt_cfg.get("rescue_accept")
+    stp.rescue_accept = None if ra in (None, False) else float(ra)
+    rm = dt_cfg.get("rescue_min_ms")
+    stp.rescue_min_ms = None if rm in (None, False) else float(rm)
+    out = {"ctx": ctx, "switch1": pr, "handover": table, "probes": [], "fallbacks": [],
+           "state": state, "stepper": stp, "t_switch1": state.t_ms, "disk": info, "phases": ph.__dict__,
+           "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_c0}
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph)
+    out["wall_total_s"] = time.perf_counter() - tic0
+    if out_dir is not None:
+        write_outputs(out, cfg, Path(out_dir))
+    return out
+
+
 def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
-    """Phase A/B, switch 1 with fallback, then the ramp-up loop to ``t_end_ms``."""
+    """Phase A/B, switch 1 with fallback, then the ramp-up loop to ``t_end_ms``.
+
+    ``rampup.phases.mode: manual`` uses the configured phase times instead (``run_manual``).
+    """
+    from cedes.startup.disk_start import ManualPhases
+    ph = ManualPhases.from_cfg(cfg)
+    if ph is not None:
+        return run_manual(cfg, ph, t_end_ms, out_dir, verbose)
     tic0 = time.perf_counter()
     ru = cfg.get("rampup", default={}) or {}
     sw1 = sw.Switch1Params.from_cfg(ru.get("switch1"))
@@ -392,8 +447,11 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
 
 
 def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, dt_min: float, frac: float,
-         verbose: bool = True) -> dict:
-    """Ramp-up steps from the handover to ``t_end_ms``: adaptive step, switch 2, then the blend to flat-top settings."""
+         verbose: bool = True, manual=None) -> dict:
+    """Ramp-up steps from the handover to ``t_end_ms``: adaptive step, switch 2, then the blend to flat-top settings.
+
+    ``manual`` (``ManualPhases``): the flat-top starts at ``flattop_ms`` (steps land on it), no criteria.
+    """
     ctx = out["ctx"]
     state = out["state"]
     stp = out["stepper"]
@@ -403,6 +461,9 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
     # Insensitivity tests only: switch at this CEDES time regardless of the criteria.
     force_ms = (ru.get("switch2") or {}).get("force_ms")
     force_ms = None if force_ms is None else float(force_ms)
+    if manual is not None:
+        force_ms = float(manual.flattop_ms)
+        sw2.blend_ms = float(manual.flattop_blend_ms)
     fcfg_raw = _merge(scfg.raw, ru.get("flattop", {}) or {})
     dt_flat = float((ru.get("dt") or {}).get("flattop_ms", 1.0))
     I_flat, t_plateau = sw.ip_flat(ctx["experiment"])
@@ -417,6 +478,8 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
             w = (state.t_ms - s2["t_ms"]) / max(sw2.blend_ms, 1e-9)
             stp.scfg = Config(raw=blend_config(scfg.raw, fcfg_raw, w), root=scfg.root)
             dt = dt_flat
+        if manual is not None and s2["t_ms"] is None and state.t_ms < force_ms - 1e-9:
+            dt = min(dt, force_ms - state.t_ms)
         dt = min(dt, t_end_ms - state.t_ms)
         tic = time.perf_counter()
         t_prev = state.t_ms
@@ -430,7 +493,12 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
         walls.append(time.perf_counter() - tic)
         hist.append({"t_ms": r.t_ms, "Ip": r.Ip, "li": r.li1, "q95": r.q95, "n_newton": r.n_newton,
                      "lam": r.lam, "halved": stp.halved[-1]})
-        if s2["t_ms"] is None:
+        if s2["t_ms"] is None and manual is not None:
+            if r.t_ms >= force_ms - 1e-9:
+                s2 = {"t_ms": r.t_ms, "trigger": "manual", "conditions": None}
+                if verbose:
+                    print(f"flat-top at {r.t_ms:.1f} ms (manual), Ip={r.Ip/1e3:.1f} kA")
+        elif s2["t_ms"] is None:
             c = sw.switch2_conditions(hist, r.t_ms, I_flat, sw2, newton_ref)
             t_true = (t_true if t_true is not None else r.t_ms) if c["all"] else None
             if force_ms is not None:
@@ -538,9 +606,17 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         "n_steps": int(len(df)),
     }
     summary["n_rescued"] = int(sum(1 for h in out["stepper"].halved if h == "rescued"))
-    for k in ("switch2", "acceptance", "failed"):
+    for k in ("switch2", "acceptance", "failed", "phases"):
         if k in out:
             summary[k] = out[k]
+    if "disk" in out:
+        d = out["disk"]
+        np.savez(od / "disk_start.npz", psi_disk=d["psi_disk"], psi_c0=d["psi_c0"], Iy_disk=d["Iy_disk"],
+                 disk_mask=d["disk_mask"], c0_mask=d["c0_mask"], R_ch=d["channels"][0], Z_ch=d["channels"][1],
+                 rho_disk=d["passes"][0]["rho_ch"], rho_c0=d["passes"][-1]["rho_ch"],
+                 disk=np.array([d["R_c"], d["Z_c"], d["radius_m"], d["Ip_A"], d["t_ms"]]),
+                 disk_axis=np.array(d["disk_axis"]), disk_psi_AB=np.array(d["disk_psi_AB"]),
+                 c0_axis=np.array(d["c0_axis"]), c0_psi_AB=np.array(d["c0_psi_AB"]))
     (od / "rampup_summary.json").write_text(json.dumps(_jsonable(summary), indent=2, ensure_ascii=False))
     pr = out["stepper"].profiles
     if pr:
@@ -560,7 +636,10 @@ def main(argv=None) -> None:
     ap.add_argument("--set", action="append", default=[], dest="sets")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
-    t_end = args.t_end if args.t_end is not None else float(cfg.get("rampup", "t_end_ms", default=800.0))
+    from cedes.startup.disk_start import ManualPhases
+    ph = ManualPhases.from_cfg(cfg)
+    t_end = args.t_end if args.t_end is not None else (
+        ph.end_ms if ph is not None else float(cfg.get("rampup", "t_end_ms", default=800.0)))
     run(cfg, t_end, Path(args.out))
 
 

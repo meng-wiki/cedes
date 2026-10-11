@@ -973,10 +973,13 @@ def ts_chord(cfg):
     rho = str(cfg.path(block["rho"]))
     edge_te = float(block.get("edge_te_eV", 0.0))
     edge_ne = float(block.get("edge_ne", 0.0))
-    key = (raw, rho, edge_te, edge_ne)
+    hollow = str(block.get("hollow", "flatten"))
+    if hollow not in ("flatten", "keep"):
+        raise ValueError(f"transport.ts_profile.hollow must be flatten or keep, got {hollow!r}")
+    key = (raw, rho, edge_te, edge_ne, hollow)
     if key not in _TS_CHORDS:
         from cedes.transport.ts_interp import load_chord
-        _TS_CHORDS[key] = load_chord(raw, rho, edge_te, edge_ne)
+        _TS_CHORDS[key] = load_chord(raw, rho, edge_te, edge_ne, hollow == "flatten")
     return _TS_CHORDS[key]
 
 
@@ -1001,22 +1004,36 @@ def _rho_channels_prev(state, tables, channels):
     ie = np.asarray(state.I_e)
     psi_ext = np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
     psi = np.asarray(state.psi_pl) + psi_ext
-    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(state.sign_ip)))
-    has, R_A, Z_A, psi_A, psi_B, diverted, _mask, _psiN, _lim_ok = loc
+    got = chord_on_flux(psi, tables, float(state.sign_ip), np.asarray(state.s_ff), np.asarray(state.ffprime),
+                        float(state.F_edge), channels)
+    return None if got is None else got["rho_ch"]
+
+
+def chord_on_flux(psi, tables, sign_ip, s_ff, ffprime, F_edge, channels):
+    """Axis, LCFS, geometry and the chord's √ψ_N and ρ_tor on a total flux ``psi``.
+
+    None when there is no closed surface or ρ_tor is not monotonic.
+    """
+    if channels is None:
+        return None
+    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(sign_ip)))
+    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, _lim_ok = loc
     if not bool(has):
         return None
-    ff = np.asarray(state.ffprime)
+    ff = np.asarray(ffprime, dtype=np.float64)
     geo = geometry_from_equilibrium(
         jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
         float(psi_A), float(psi_B), bool(diverted),
-        make_profile(np.asarray(state.s_ff), np.zeros_like(ff), ff, 1.0, float(state.F_edge)),
+        make_profile(np.asarray(s_ff, dtype=np.float64), np.zeros_like(ff), ff, 1.0, float(F_edge)),
         1.0,
     )
     if not geo.monotonic:
         return None
     s_ch = _s_channels(psi, tables, float(psi_A), float(psi_B), channels)
     from cedes.transport.ts_interp import rho_from_s
-    return rho_from_s(s_ch, np.asarray(geo.s), np.asarray(geo.rho))
+    return {"rho_ch": rho_from_s(s_ch, np.asarray(geo.s), np.asarray(geo.rho)), "s_ch": s_ch, "geo": geo,
+            "R_A": float(R_A), "Z_A": float(Z_A), "psi_A": float(psi_A), "psi_B": float(psi_B),
+            "mask": np.asarray(mask), "diverted": bool(diverted)}
 
 
 def _s_channels(psi, tables, psi_A, psi_B, channels):
