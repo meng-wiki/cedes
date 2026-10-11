@@ -103,8 +103,7 @@ rampup:
   c0: {}
   # 救援：在 min_ms 仍失败的步继续减半到 rescue_min_ms，最后一次把 outer_accept 放宽到 rescue_accept（记为 rescued）。
   # 14793 在开关 1 后（510–515 ms）和 560–600 ms 等离子体被压向内侧时需要。
-  # rescue_lam_tol：最后那次救援同时把 solver.lam_tol 放宽到这个值（平顶 0.2 时，1139 ms 前后锯齿每 2 ms
-  # 崩塌一次，被拆成半步的那一步 λ 偏 0.24–0.26 就停）。
+  # rescue_lam_tol：最后那次救援同时把 solver.lam_tol 放宽到这个值（平顶是 0.2）。
   dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625,
        rescue_lam_tol: 0.35}
   ip_target: synthetic
