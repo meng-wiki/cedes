@@ -1,0 +1,86 @@
+"""Manual phase times and the uniform-disk start of the first free-boundary solve."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from cedes.config import Config
+from cedes.startup import disk_start as ds
+from cedes.startup import rampup as ru
+from cedes.startup.seed_current import SeedShape, disk_fraction, seed_weights
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def tables():
+    from cedes.io.adapters.tokamak_config import load_machine
+    from cedes.machine.tables import build_tables
+    m = load_machine(ROOT / "data/exl50u/machine/tokamak_config.dat", ROOT / "data/exl50u/machine/gridrange.flat")
+    return build_tables(m, cache_dir=ROOT / "data/exl50u/tables_cache")
+
+
+def test_disk_is_uniform_inside_and_zero_outside(tables):
+    R0, Z0, a = 0.6, -0.04, 0.25
+    w = seed_weights(tables, SeedShape(R0, Z0, kind="disk", radius=a)).reshape(
+        np.asarray(tables.RR)[1:-1, 1:-1].shape)
+    RR = np.asarray(tables.RR)[1:-1, 1:-1]
+    ZZ = np.asarray(tables.ZZ)[1:-1, 1:-1]
+    d = np.hypot(RR - R0, ZZ - Z0)
+    h = 0.75 * max(float(tables.dR), float(tables.dZ))
+    assert w.sum() == pytest.approx(1.0)
+    assert np.all(w[d > a + h] == 0.0)
+    core = w[d < a - h]
+    assert np.ptp(core) == pytest.approx(0.0, abs=1e-15)
+    cell = float(tables.dR) * float(tables.dZ)
+    assert core[0] / cell == pytest.approx(1.0 / (np.pi * a * a), rel=0.02)
+    assert float(np.sum(w * RR)) == pytest.approx(R0, abs=2e-3)
+    assert float(np.sum(w * ZZ)) == pytest.approx(Z0, abs=2e-3)
+
+
+def test_disk_fraction_area_matches_circle(tables):
+    a = 0.2
+    f = disk_fraction(tables, 0.7, 0.0, a)
+    assert float(f.sum()) * float(tables.dR) * float(tables.dZ) == pytest.approx(np.pi * a * a, rel=0.01)
+
+
+def test_unknown_seed_kind_raises(tables):
+    with pytest.raises(ValueError):
+        seed_weights(tables, SeedShape(0.6, 0.0, kind="ring"))
+
+
+def test_manual_phases_parse_and_validate():
+    assert ds.ManualPhases.from_cfg(Config(raw={"rampup": {}}, root=ROOT)) is None
+    assert ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {"mode": "auto"}}}, root=ROOT)) is None
+    ph = ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
+        "mode": "manual", "breakdown_ms": 500, "rampup_ms": 540, "flattop_ms": 800, "end_ms": 1200}}}))
+    assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.end_ms) == (500.0, 540.0, 800.0, 1200.0)
+    with pytest.raises(ValueError):
+        ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
+            "mode": "manual", "breakdown_ms": 540, "rampup_ms": 500}}}))
+
+
+def test_14795_uses_manual_phases_and_disk():
+    cfg = Config.load(ROOT / "configs/14795.yaml", [])
+    ph = ds.ManualPhases.from_cfg(cfg)
+    assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.end_ms) == (500.0, 540.0, 800.0, 1200.0)
+    disk = ds.DiskParams.from_cfg(cfg.get("rampup", "disk"))
+    assert disk.radius_m == pytest.approx(cfg.get("startup", "phase_b", "disk_radius_m"))
+    assert cfg.get("startup", "phase_b", "shape") == "disk"
+
+
+def test_run_dispatches_to_manual(monkeypatch):
+    seen = {}
+
+    def fake(cfg, ph, t_end, out_dir, verbose):
+        seen["ph"] = ph
+        return {"manual": True}
+
+    monkeypatch.setattr(ru, "run_manual", fake)
+    monkeypatch.setattr(ru, "prepare", lambda *a, **k: pytest.fail("the criteria path must not run"))
+    cfg = Config(raw={"rampup": {"phases": {"mode": "manual"}}}, root=ROOT)
+    assert ru.run(cfg, 1200.0, None, False) == {"manual": True}
+    assert seen["ph"].rampup_ms == 540.0
