@@ -91,9 +91,12 @@ rampup:
   t_end_ms: 1220
   # 手动分段（同参考模拟用固定时钟）：0–500 ms 只有电路，500–540 ms 击穿段（相 B，等离子体是
   # 下面 disk 的均匀电流圆盘，Ip = IP_EXP − 拾取），540 ms 由圆盘初猜解第一个自由边界平衡并开始
-  # 爬升段，800 ms 起平顶段（rampup.flattop 在 flattop_blend_ms 内过渡进来），1200 ms 结束。
+  # 爬升段，800 ms 起平顶段（rampup.flattop 在 flattop_blend_ms 内过渡进来）。
+  # 1200 ms 起下降段：线圈电流仍用实验值（CS 为主），Ip 由电路和电流扩散下降，不把 Ip 设成实验曲线；
+  # k_σ 继续按解释模式贴合成 Ip。平顶末把状态写到 checkpoint_flattop，下降段可从那里续跑。
+  # 结束时刻取炮文件里 Ip 已经明显掉下去的采样：1426.5→1430.5 ms 从 148 kA 掉到 4 kA，停在 1430 ms。
   # 这条路径不用开关 1/开关 2 的判据；mode: auto 回到判据切换（switch1、switch2 两段仍有效）。
-  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, end_ms: 1200, flattop_blend_ms: 20}
+  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, rampdown_ms: 1200, end_ms: 1430, flattop_blend_ms: 20}
   # 均匀电流圆盘：半径 radius_m，中心默认取相 B 在 540 ms 的中心（RP/Z 有效后跟测量）。
   # n_refine：在解出的磁面上重映 15 道 ρ、重算 p′ 形状再解的次数。14795 取 0：p′ 集中在 ρ>0.8，换形状后
   # 静态解只在把新旧形状按 1/4 混合时收敛，压强也只到目标的 56%；第一步本来就按 C0 磁面重映、5 ms 内过渡。
@@ -112,6 +115,9 @@ rampup:
   switch2: {newton_ref: 2}
   flattop:
     solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 8, outer_accept: 0.01}
+  # 下降段只放宽电流门限，让扩散出来的 Ip 可以落到平顶门限 50 kA 以下。不另给 Ip 目标。
+  rampdown:
+    solver: {ip_range_kA: [1, 800]}
   step:
     solver:
       # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
