@@ -59,21 +59,22 @@ class PhaseBResult:
         return int(np.argmin(np.abs(self.t_ms - float(t_ms))))
 
 
-def plasma_linkage(tables, R0, Z0, sigma: float) -> np.ndarray:
+def plasma_linkage(tables, R0, Z0, sigma: float, kind: str = "gauss", radius: float = 0.25) -> np.ndarray:
     """M_ep(t) for every sample [H], shape (n_t, n_e); centres repeat, so they are cached."""
     out = np.empty((np.size(R0), np.asarray(tables.M_ey).shape[0]))
     cache: dict = {}
     for i, (r, z) in enumerate(zip(np.round(R0, 4), np.round(Z0, 4))):
         key = (float(r), float(z))
         if key not in cache:
-            cache[key] = mutual_with_conductors(tables, SeedShape(key[0], key[1], sigma))
+            cache[key] = mutual_with_conductors(tables, SeedShape(key[0], key[1], sigma, kind, radius))
         out[i] = cache[key]
     return out
 
 
 def coupled_circuits(tables, experiment, R_e, sensor, t0_ms: float, t1_ms: float, dt_ms: float,
                      t_bd_ms: float, sigma: float = 0.12, use_measured_centre: bool = True,
-                     n_iter: int = 12, tol_A: float = 1.0, Ip_override=None) -> PhaseBResult:
+                     n_iter: int = 12, tol_A: float = 1.0, Ip_override=None, kind: str = "gauss",
+                     radius: float = 0.25) -> PhaseBResult:
     """Circuits from ``t0_ms`` with the interpretive plasma current switched on at ``t_bd_ms``.
 
     ``R_e`` single-turn resistances (with the vessel multipliers). Before
@@ -86,7 +87,7 @@ def coupled_circuits(tables, experiment, R_e, sensor, t0_ms: float, t1_ms: float
     series = experiment.coils_series(include_vs=True)
     I_known = np.column_stack([np.interp(t, experiment.t_ms, series[:, j]) for j in range(series.shape[1])])
     R0, Z0 = seed_centre(experiment, t, use_measured=use_measured_centre)
-    M_ep = plasma_linkage(tables, R0, Z0, sigma)
+    M_ep = plasma_linkage(tables, R0, Z0, sigma, kind, radius)
     u = unknown_index(np.asarray(tables.M_ee).shape[0], KNOWN)
     on = t >= t_bd_ms
     sign = 1.0
@@ -115,7 +116,8 @@ def coupled_circuits(tables, experiment, R_e, sensor, t0_ms: float, t1_ms: float
             break
     pick = sensor.pickup(I_e[:, N_CIRC:])
     return PhaseBResult(t, I_e, Ip, R0, Z0, pick,
-                        {"t_bd_ms": float(t_bd_ms), "sigma": float(sigma), "iterations": hist,
+                        {"t_bd_ms": float(t_bd_ms), "sigma": float(sigma), "kind": kind, "radius": float(radius),
+                         "iterations": hist,
                          "sign_ip": sign, "dt_ms": float(dt_ms)})
 
 

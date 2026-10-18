@@ -71,6 +71,7 @@ def run(cfg: Config) -> dict:
         cfg.path(cfg.get("experiment", "csv")), turns, t_offset_ms=t_off,
         disconnected=tuple(cfg.get("experiment", "disconnected_circuits", default=[4, 5])),
         ip_cleaning=str(cfg.get("experiment", "ip_cleaning", default="none")),
+        held_samples=str(cfg.get("experiment", "held_samples", default="keep")),
     )
     t0, t1 = float(st.get("t0_ms", 0.0)), float(st.get("t1_ms", 520.0))
     dt = float(st.get("dt_ms", 1.0))
@@ -160,7 +161,8 @@ def run_phase_b(cfg, a: dict, t_on: float) -> dict:
     tic = time.perf_counter()
     pb = zd.coupled_circuits(tables, exp, a["R_e"], a["sensor"], t0, t1, dt, t_bd,
                              sigma=float(b.get("sigma_m", 0.12)),
-                             use_measured_centre=bool(b.get("measured_centre", True)))
+                             use_measured_centre=bool(b.get("measured_centre", True)),
+                             kind=str(b.get("shape", "gauss")), radius=float(b.get("disk_radius_m", 0.25)))
     wall_c = time.perf_counter() - tic
     par = zd.ZeroDParams.from_cfg(b.get("zerod"))
     V_v = zd.vessel_volume(tables)

@@ -118,8 +118,10 @@ class RhoMap:
 class ChordProfiles:
     """Raw chord plus the equilibrium map. Values are Te in eV and ne in m⁻³."""
 
-    def __init__(self, frame: pd.DataFrame, rho_map: RhoMap, edge_te: float = 0.0, edge_ne: float = 0.0):
+    def __init__(self, frame: pd.DataFrame, rho_map: RhoMap, edge_te: float = 0.0, edge_ne: float = 0.0,
+                 flatten_hollow: bool = True):
         df = frame.sort_values(["time", "channel"])
+        self.flatten_hollow = bool(flatten_hollow)
         self.t_ms = np.unique(np.round(T_OFFSET_MS + 1.0e3 * df["time"].to_numpy(dtype=np.float64), 3))
         n_t, n_ch = len(self.t_ms), int(df["channel"].nunique())
         self.n_ch = n_ch
@@ -163,6 +165,8 @@ class ChordProfiles:
         """Hollow times of the stored map. The live path reclassifies the interpolated chord."""
         y, ok, rho = self.y["te"], self._point_ok("te"), self._rho
         out = np.zeros(len(self.t_ms), dtype=bool)
+        if not self.flatten_hollow:
+            return out
         for i in range(len(self.t_ms)):
             m = ok[i]
             if int(m.sum()) == 0:
@@ -197,7 +201,7 @@ class ChordProfiles:
             rho_ch = np.asarray(rho_ch, dtype=np.float64)
             ok = self._base_ok[q] & np.isfinite(rho_ch)
             y = self.y_raw[q].copy()
-            if q == "te":
+            if q == "te" and self.flatten_hollow:
                 for i in range(y.shape[0]):
                     m = ok[i]
                     if int(m.sum()) and _hollow(rho_ch[m], y[i, m]):
@@ -297,5 +301,7 @@ class ChordProfiles:
         return y, d
 
 
-def load_chord(raw_csv: str, rho_npz: str, edge_te: float = 0.0, edge_ne: float = 0.0) -> ChordProfiles:
-    return ChordProfiles(pd.read_csv(raw_csv), RhoMap.load(rho_npz), edge_te, edge_ne)
+def load_chord(raw_csv: str, rho_npz: str, edge_te: float = 0.0, edge_ne: float = 0.0,
+               flatten_hollow: bool = True) -> ChordProfiles:
+    """``flatten_hollow`` False keeps a hollow Te chord as measured (rule 7 off)."""
+    return ChordProfiles(pd.read_csv(raw_csv), RhoMap.load(rho_npz), edge_te, edge_ne, flatten_hollow)

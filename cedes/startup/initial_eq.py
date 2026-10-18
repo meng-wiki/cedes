@@ -46,6 +46,9 @@ class C0Params:
     max_newton: int = 30
     tol: float = 1e-9
     accept_rms: float = 2.5e-5
+    # Seed of the first free-boundary solve: "gauss" (σ above) or "disk" (uniform j, radius disk_radius).
+    shape: str = "gauss"
+    disk_radius: float = 0.25
 
     @classmethod
     def from_cfg(cls, block: dict | None) -> "C0Params":
@@ -53,19 +56,29 @@ class C0Params:
         kw = {}
         for k, v in b.items():
             if k in cls.__dataclass_fields__:
-                kw[k] = tuple(float(x) for x in v) if isinstance(v, (list, tuple)) else float(v)
+                if isinstance(v, str):
+                    kw[k] = v
+                else:
+                    kw[k] = tuple(float(x) for x in v) if isinstance(v, (list, tuple)) else float(v)
         return cls(**kw)
+
+    def seed(self, R0: float, Z0: float) -> SeedShape:
+        return SeedShape(float(R0), float(Z0), self.sigma, self.shape, self.disk_radius)
 
 
 IP_UNIT = 5.0e5
 
 
-def profile(Ip: float, gamma: float, c_p: float, F_edge: float, alpha: float = 2.0):
-    """FF' is normalised to mean 1 on s and scaled with Ip/IP_UNIT, so λ stays O(1)."""
+def profile(Ip: float, gamma: float, c_p: float, F_edge: float, alpha: float = 2.0, p_shape=None):
+    """FF' is normalised to mean 1 on s and scaled with Ip/IP_UNIT, so λ stays O(1).
+
+    p' = c_p · ``p_shape`` on ``S_NODES``; the default shape is 1 − s².
+    """
     s = S_NODES
     f = np.maximum(1.0 - s ** (2.0 * alpha), 0.0) ** gamma
     f = f / max(float(np.mean(f)), 1e-12)
-    return make_profile(s, c_p * (1.0 - s ** 2), abs(float(Ip)) / IP_UNIT * f, Ip, F_edge)
+    shp = (1.0 - s ** 2) if p_shape is None else np.asarray(p_shape, dtype=np.float64)
+    return make_profile(s, c_p * shp, abs(float(Ip)) / IP_UNIT * f, Ip, F_edge)
 
 
 def initial_cp(Ip: float) -> float:
@@ -89,6 +102,7 @@ class C0Result:
     n_newton: int
     R_cur: float = float("nan")
     meta: dict = field(default_factory=dict)
+    p_shape: np.ndarray | None = None
 
     @property
     def R_mid(self) -> float:
@@ -117,8 +131,9 @@ def axis_clearance(tables, R_A: float, Z_A: float) -> float:
 
 
 def evaluate(tables, solver, I_e, Ip: float, gamma: float, c_p: float, F_edge: float,
-             psi_pl, lam: float, par: C0Params, sign_ip: float = 1.0, R_ref: float = 0.7) -> C0Result:
-    spec = profile(Ip, gamma, c_p, F_edge, par.alpha)
+             psi_pl, lam: float, par: C0Params, sign_ip: float = 1.0, R_ref: float = 0.7,
+             p_shape=None) -> C0Result:
+    spec = profile(Ip, gamma, c_p, F_edge, par.alpha, p_shape)
     eq = solve_static(tables, spec, I_e[:13], I_e[13:], psi_pl, sign_ip=sign_ip, lam=lam,
                       R_ref=R_ref, max_iter=int(par.max_newton), tol=par.tol, solver=solver)
     rms = _rms(eq, tables)
@@ -127,7 +142,7 @@ def evaluate(tables, solver, I_e, Ip: float, gamma: float, c_p: float, F_edge: f
               and par.lam_bounds[0] <= abs(eq.lam) <= par.lam_bounds[1] and np.isfinite(eq.Ip))
     clear = axis_clearance(tables, eq.R_A, eq.Z_A) if eq.has_axis else 0.0
     return C0Result(eq, spec, gamma, c_p, Ip, ok, rms, area, r_in, r_out, clear, int(eq.n_newton),
-                    current_centroid(tables, eq.Iy))
+                    current_centroid(tables, eq.Iy), p_shape=p_shape)
 
 
 def current_centroid(tables, Iy) -> float:
@@ -138,26 +153,37 @@ def current_centroid(tables, Iy) -> float:
     return float(np.sum(RR * Iy) / s) if s != 0.0 and RR.size == Iy.size else float("nan")
 
 
-def seed_flux(tables, solver, R0: float, Z0: float, Ip: float, sigma: float):
-    return plasma_flux(tables, solver, seed_current(tables, SeedShape(R0, Z0, sigma), Ip))
+def seed_flux(tables, solver, R0: float, Z0: float, Ip: float, sigma: float, shape: SeedShape | None = None):
+    """ψ_pl of the seed; ``shape`` (with its own centre) overrides the Gaussian of width ``sigma``."""
+    shp = SeedShape(R0, Z0, sigma) if shape is None else shape
+    return plasma_flux(tables, solver, seed_current(tables, shp, Ip))
 
 
 def continuation(tables, solver, I_e, Ip_target: float, gamma: float, c_p: float, F_edge: float,
-                 par: C0Params, start=None, R0: float = 0.6, Z0: float = 0.0, sign_ip: float = 1.0):
+                 par: C0Params, start=None, R0: float = 0.6, Z0: float = 0.0, sign_ip: float = 1.0,
+                 p_shape=None, direct: bool = False):
     """Follow the static solution from ``start`` (a C0Result) or from the seed at ``Ip_start``.
 
     Returns (last result, list of currents visited). The ladder stops at the
     first failure; the last good result is returned with ``ok`` false then.
+    ``direct`` first tries the seed at the full target current and climbs only if that fails.
     """
+    seed = par.seed(R0, Z0)
+    if direct and (start is None or not start.ok):
+        psi = seed_flux(tables, solver, R0, Z0, Ip_target, par.sigma, seed)
+        r = evaluate(tables, solver, I_e, Ip_target, gamma, c_p, F_edge, psi, 1.0, par, sign_ip, p_shape=p_shape)
+        if r.ok:
+            r.meta["direct"] = True
+            return r, [float(Ip_target)]
     if start is not None and start.ok:
         psi, lam, I0 = np.asarray(start.eq.psi_pl), float(start.eq.lam), float(start.Ip)
     else:
         I0 = min(float(par.Ip_start), abs(Ip_target)) * np.sign(Ip_target)
-        psi, lam = seed_flux(tables, solver, R0, Z0, I0, par.sigma), 1.0
+        psi, lam = seed_flux(tables, solver, R0, Z0, I0, par.sigma, seed), 1.0
     ladder = _ladder(I0, Ip_target, par.ratio)
     last, seen = None, []
     for Ip in ladder:
-        r = evaluate(tables, solver, I_e, Ip, gamma, c_p, F_edge, psi, lam, par, sign_ip)
+        r = evaluate(tables, solver, I_e, Ip, gamma, c_p, F_edge, psi, lam, par, sign_ip, p_shape=p_shape)
         seen.append(float(Ip))
         if not r.ok:
             if last is None:
@@ -201,7 +227,7 @@ def set_pressure(tables, solver, I_e, res: C0Result, p0: float, F_edge: float, p
         if abs(ratio - 1.0) < 0.02:
             break
         nxt = evaluate(tables, solver, I_e, cur.Ip, cur.gamma, cur.c_p * ratio, F_edge, cur.eq.psi_pl,
-                       cur.eq.lam, par, sign_ip)
+                       cur.eq.lam, par, sign_ip, p_shape=cur.p_shape)
         if not nxt.ok:
             cur.meta["pressure_failed"] = True
             break
@@ -219,7 +245,8 @@ def fit_position(tables, solver, I_e, res: C0Result, R_target: float, F_edge: fl
     g = float(np.clip(res.gamma * (2.0 if pts[0][1] > 0 else 0.5), lo, hi))
     base = res
     for _ in range(max_eval):
-        r = evaluate(tables, solver, I_e, res.Ip, g, res.c_p, F_edge, base.eq.psi_pl, base.eq.lam, par, sign_ip)
+        r = evaluate(tables, solver, I_e, res.Ip, g, res.c_p, F_edge, base.eq.psi_pl, base.eq.lam, par, sign_ip,
+                     p_shape=res.p_shape)
         if not r.ok:
             # step back halfway towards the last good γ
             g = 0.5 * (g + pts[-1][0])
@@ -247,7 +274,7 @@ def critical_current(tables, solver, I_e, R0: float, Z0: float, gamma: float, c_
                      min_area: float = 0.05) -> float:
     """Lowest current on ``ladder`` with a closed static solution started from the seed (``inf`` if none)."""
     for Ip in ladder:
-        psi = seed_flux(tables, solver, R0, Z0, sign_ip * Ip, par.sigma)
+        psi = seed_flux(tables, solver, R0, Z0, sign_ip * Ip, par.sigma, par.seed(R0, Z0))
         r = evaluate(tables, solver, I_e, sign_ip * Ip, gamma, c_p, F_edge, psi, 1.0, par, sign_ip)
         if r.ok and r.area >= min_area:
             return float(Ip)

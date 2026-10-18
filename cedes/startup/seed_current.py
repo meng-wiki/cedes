@@ -1,9 +1,15 @@
-"""Fixed-shape plasma current on the grid: Gaussian ring current, its flux and couplings.
+"""Fixed-shape plasma current on the grid: Gaussian or uniform-disk ring current, its flux and couplings.
 
 Before closed flux surfaces exist the plasma is represented by a toroidal
-current of fixed shape, j_φ ∝ exp(-((R-R0)² + (Z-Z0)²) / 2σ²) inside the
-limiter, scaled to a total current I_p. It couples to the conductors through
-``M_ey`` (mutual inductance per unit current on each interior grid node).
+current of fixed shape inside the limiter, scaled to a total current I_p:
+
+* ``kind="gauss"``: j_φ ∝ exp(-((R-R0)² + (Z-Z0)²) / 2σ²).
+* ``kind="disk"``: j_φ uniform on the circle of radius ``radius`` about (R0, Z0),
+  zero outside. Each node carries j times the part of its cell inside the circle
+  (sub-sampled), so the current moves smoothly when the centre moves.
+
+It couples to the conductors through ``M_ey`` (mutual inductance per unit
+current on each interior grid node).
 """
 
 from __future__ import annotations
@@ -19,19 +25,42 @@ RP_VALID = (0.45, 0.9)
 Z_VALID = 0.15
 
 
+SEED_KINDS = ("gauss", "disk")
+DISK_SUBCELLS = 8
+
+
 @dataclass(frozen=True)
 class SeedShape:
     R0: float = 0.6
     Z0: float = 0.0
     sigma: float = 0.12
+    kind: str = "gauss"
+    radius: float = 0.25
+
+
+def disk_fraction(tables, R0: float, Z0: float, radius: float, n_sub: int = DISK_SUBCELLS) -> np.ndarray:
+    """Part of each interior cell (centred on its node) inside the circle, on the interior grid."""
+    R = np.asarray(tables.R, dtype=np.float64)[1:-1]
+    Z = np.asarray(tables.Z, dtype=np.float64)[1:-1]
+    dR, dZ = float(tables.dR), float(tables.dZ)
+    off = (np.arange(n_sub) + 0.5) / n_sub - 0.5
+    rs = (R[:, None] + dR * off[None, :] - R0) ** 2
+    zs = (Z[:, None] + dZ * off[None, :] - Z0) ** 2
+    inside = (rs[:, None, :, None] + zs[None, :, None, :]) <= radius ** 2
+    return inside.mean(axis=(2, 3))
 
 
 def seed_weights(tables, shape: SeedShape) -> np.ndarray:
     """Interior-node current fractions (sum 1), zero outside the limiter."""
+    if shape.kind not in SEED_KINDS:
+        raise ValueError(f"seed kind must be one of {SEED_KINDS}, got {shape.kind!r}")
     RR = np.asarray(tables.RR)[1:-1, 1:-1]
     ZZ = np.asarray(tables.ZZ)[1:-1, 1:-1]
     inside = np.asarray(tables.inside_limiter)[1:-1, 1:-1] > 0.5
-    w = np.exp(-((RR - shape.R0) ** 2 + (ZZ - shape.Z0) ** 2) / (2.0 * shape.sigma ** 2)) * inside
+    if shape.kind == "disk":
+        w = disk_fraction(tables, shape.R0, shape.Z0, shape.radius) * inside
+    else:
+        w = np.exp(-((RR - shape.R0) ** 2 + (ZZ - shape.Z0) ** 2) / (2.0 * shape.sigma ** 2)) * inside
     s = float(w.sum())
     if s <= 0.0:
         raise ValueError(f"seed shape {shape} has no weight inside the limiter")

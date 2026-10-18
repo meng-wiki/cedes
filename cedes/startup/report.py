@@ -28,6 +28,7 @@ def experiment_of(cfg: Config):
         t_offset_ms=float(cfg.get("experiment", "t_offset_ms", default=500.0)),
         disconnected=tuple(cfg.get("experiment", "disconnected_circuits", default=[4, 5])),
         ip_cleaning=str(cfg.get("experiment", "ip_cleaning", default="none")),
+        held_samples=str(cfg.get("experiment", "held_samples", default="keep")),
     )
 
 
