@@ -1,0 +1,28 @@
+================================================================================
+ EXL-50U 14793 全程模拟 — 阶段里程碑总结
+================================================================================
+
+  时间窗:  t_dina ∈ [0, 1250] ms = t_exp [-500, +750] ms
+  Phase A: t_dina  0 ~ 500 ms  (纯电路, equil 内 dopp_in)
+  Phase B: t_dina 500 ~ 540 ms  (击穿+0D, equil)
+  Phase C/D: t_dina 540 ~ 1250 ms  (1D 平衡, equil2)
+  ECRH off: t_dina ~ 710 ms
+  PF3/4: 全程断开 (R=1e10, V=0)
+  PF7-10: t_dina 0 ~ 487 ms 断开
+
+  仿真数据点: 802 (t_dina [1.0, 802.0] ms)
+  Ip max:     502.0 kA
+  覆盖 phase: ['A', 'B', 'C', 'D']
+
+[SUCCESS]
+  仿真完整跑完 0~1250 ms, 输出 GIF + EQDSK 序列.
+
+[NEXT STEPS]
+  1. 检查 full_compare_currents.png Phase A 段 PF 电流 与实测一致性
+  2. 若 Phase B 失败, 调试方向:
+     - init.dat 0D 初值 (p, T_e, T_i) 改用 EXL-50U 实测击穿值
+     - n_d.dat 击穿密度曲线参考 EXL-50U 击穿实验
+     - 必要时回退到 ITER 默认 phase_times (修改 dina_data.dat,
+       去掉 phase_times 段) 让 phase A 拉长到 1098 ms,
+       与 ITER 校准一致 (但与 EXL-50U csv 时间不齐)
+  3. 若 Phase C 收敛, 输出 flux_evolution.gif 给用户审阅
