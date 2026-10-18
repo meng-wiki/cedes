@@ -302,6 +302,20 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampdown_14795 \
 
 不写 `rampdown_ms` 时它等于 `end_ms`，没有单独的下降段。`mode: auto` 回到判据切换，判据代码不变。
 
+### 电压驱动与控制器
+
+电流驱动（线圈电流取实验波形）仍是 14795 的默认。另外一条是电压驱动：控制器给出下一步的 6 个电源电压，模拟器用这些电压推进电路，不再用这 11 个线圈的实验电流。6 路是 CS，以及 PF1+PF2、PF3+PF4、PF5+PF6、PF7+PF8、PF9+PF10；一对里的两个线圈用同一个电压。垂直场线圈仍走自己的电压律。
+
+`cedes.control.interface.Session` 有三步。`init` 读配置，不积分。`restart` 从检查点接着跑，不从 0 ms 重来。`step` 读当前观测（Ip 相对目标的误差、R_min、R_max、κ、上一步的 6 路电压和线圈电流），控制器返回下一步 6 路电压，模拟器前进一步。
+
+```bash
+python -m cedes.control.ip_pid configs/14795.yaml \
+    --checkpoint runs/flattop_14795_800/checkpoint_800ms --t-end 1200 \
+    --out runs/ip_control_14795
+```
+
+这个示例只跑 14795 的 800–1200 ms，把等离子体 Ip 控在 500 kA。六路都是电压 PI，跟踪每匝电流：PF 的目标是实验电流，先做 20 ms 平滑（PF3+PF4 断开，目标为 0，第一步电压也是 0），CS 的目标是实验 CS 电流再加一个由 Ip 误差慢慢积分出来的偏移。Ip 低于 500 kA 时把 CS 电流目标往下拉。R_min 或 R_max 顶到限制器附近时，PF9+PF10 的电流目标再往下拉，电压跟着走。第一步用检查点时刻的电源电压作初值，之后不重放电源电压波形。这一段把 k_σ 停在检查点的值上，否则解释模式会把 Ip 贴回实验曲线，电压就不起作用。k_σ 冻住以后，电流乘子 λ 要自己带走剖面偏差，六路线圈电流也成了未知量，所以这一段会话里用 `solver.lam_tol` 0.5、外迭代 16 次（爬升段的预算）。炮文件里的 0.2、8 次外迭代、圆盘半径和 k_σ 上限都没有改。
+
 540 ms 的初猜（`cedes/startup/disk_start.py`）：半径 `rampup.disk.radius_m`（0.25 m）的圆内 j 均匀、圆外为 0，中心是相 B 在该时刻的中心（RP/Z 有效后跟测量），电流是该时刻的 Ip。圆盘的自由空间磁通加导体磁通已经有闭合磁面，15 道汤姆逊据此得到 √ψ_N 和 ρ_tor，按 `ts_interp` 插值的 Te、ne 给出 p′(s) 的形状和 p(0)。静态自由边界解从圆盘磁通起步：p′ = c_p × 这个形状，FF′ ∝ (1 − s⁴)^γ，λ 对准 Ip，c_p 对准 p(0)，γ 让电流质心对准 RP（RP 有效时）。`n_refine`（1）次在解出的磁面上重映 15 道 ρ 再解。第一步的 ρ 取这个平衡，之后每步取上一步的磁面。圆盘在目标电流下直接收敛时不走电流阶梯，否则从 40 kA 按 1.12 爬上去。
 
 `transport.ts_profile.hollow: keep` 关掉空心 Te 弦的中位数改写（默认 `flatten`）。`rampup.dt.rescue_lam_tol` 让最后一次救援同时放宽 `solver.lam_tol`。`python -m cedes.startup.manual_figures` 画 Ip、R_min、R_max、κ、Z、k_σ 和圆盘初猜图，并按阶段给误差表。
@@ -369,6 +383,10 @@ python -m cedes.startup.rampup configs/14795.yaml --out runs/rampdown_14795 \
 | `cde/sawtooth.py` | 锯齿：q₀ 钳制，以及螺旋通量守恒的 Kadomtsev 完全重联和 Te、ne 形状的体积平均混合 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
 | `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
+| `control/drive.py` | 把 6 路电源电压写成线圈电压；未点名的线圈仍用实验电流 |
+| `control/interface.py` | 控制器的 `init` / `restart` / `step` |
+| `control/ip_pid.py` | 14795 平顶段把 Ip 控在 500 kA 的 6 路 PI 示例 |
+| `control/ip_figures.py` | 上述示例的 Ip、六路电压、R_min、R_max、κ 图 |
 
 ### `cedes/startup/`
 
