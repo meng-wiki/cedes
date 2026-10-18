@@ -58,15 +58,24 @@ def test_manual_phases_parse_and_validate():
     ph = ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
         "mode": "manual", "breakdown_ms": 500, "rampup_ms": 540, "flattop_ms": 800, "end_ms": 1200}}}, root=ROOT))
     assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.end_ms) == (500.0, 540.0, 800.0, 1200.0)
+    assert ph.rampdown_ms == 1200.0
+    ph2 = ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
+        "mode": "manual", "breakdown_ms": 500, "rampup_ms": 540, "flattop_ms": 800,
+        "rampdown_ms": 1200, "end_ms": 1430}}}, root=ROOT))
+    assert ph2.rampdown_ms == 1200.0 and ph2.end_ms == 1430.0
     with pytest.raises(ValueError):
         ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
             "mode": "manual", "breakdown_ms": 540, "rampup_ms": 500}}}, root=ROOT))
+    with pytest.raises(ValueError):
+        ds.ManualPhases.from_cfg(Config(raw={"rampup": {"phases": {
+            "mode": "manual", "rampdown_ms": 700, "end_ms": 800}}}, root=ROOT))
 
 
 def test_14795_uses_manual_phases_and_disk():
     cfg = Config.load(ROOT / "configs/14795.yaml", [])
     ph = ds.ManualPhases.from_cfg(cfg)
-    assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.end_ms) == (500.0, 540.0, 800.0, 1200.0)
+    assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.rampdown_ms, ph.end_ms) == (
+        500.0, 540.0, 800.0, 1200.0, 1430.0)
     disk = ds.DiskParams.from_cfg(cfg.get("rampup", "disk"))
     assert disk.radius_m == pytest.approx(cfg.get("startup", "phase_b", "disk_radius_m"))
     assert cfg.get("startup", "phase_b", "shape") == "disk"
@@ -133,6 +142,89 @@ def test_disk_start_14795_maps_the_chord_and_hands_over():
 def sw_probe(res):
     from cedes.startup import switching as sw
     return sw.Probe(540.0, float(res.Ip), float("nan"), res, {}, True, {"trigger": "manual"})
+
+
+def test_three_shots_keep_the_14795_disk_and_ksigma_cap():
+    """Ramp-down is added on the frozen 14795 disk radius and k_σ cap. End times come from each CSV."""
+    expect = {14793: 1420.0, 14794: 1382.0, 14795: 1430.0}
+    for shot, end in expect.items():
+        cfg = Config.load(ROOT / f"configs/{shot}.yaml", [])
+        ph = ds.ManualPhases.from_cfg(cfg)
+        assert (ph.rampdown_ms, ph.end_ms) == (1200.0, end)
+        assert cfg.get("rampup", "disk", "radius_m") == pytest.approx(0.25)
+        assert cfg.get("startup", "phase_b", "disk_radius_m") == pytest.approx(0.25)
+        assert cfg.get("rampup", "step", "ip_fit", "max") == pytest.approx(4.0)
+        assert cfg.get("rampup", "step", "ip_fit", "scalar") == "sigma_corr"
+        assert cfg.get("rampup", "rampdown", "solver", "ip_range_kA") == [1, 800]
+        assert cfg.get("rampup", "ip_target") == "synthetic"
+
+
+def test_rampdown_step_lands_on_1200_and_then_follows_ip():
+    rows = [type("R", (), {"t_ms": 1198.0, "Ip": 5.0e5})(), type("R", (), {"t_ms": 1199.0, "Ip": 5.0e5})()]
+    dt = ru.next_dt(1199.0, 1430.0, rows, in_flattop=True, in_rampdown=False, flattop_ms=800.0,
+                    rampdown_ms=1200.0, dt_max=1.0, dt_min=0.25, frac=0.02, dt_flat=1.0)
+    assert dt == pytest.approx(1.0)
+    # A fast Ip drop asks for a shorter step; the flat-top 1 ms clock is not kept.
+    rows = [type("R", (), {"t_ms": 1200.0, "Ip": 4.0e5})(), type("R", (), {"t_ms": 1201.0, "Ip": 2.0e5})()]
+    dt = ru.next_dt(1201.0, 1430.0, rows, in_flattop=True, in_rampdown=True, flattop_ms=800.0,
+                    rampdown_ms=1200.0, dt_max=1.0, dt_min=0.25, frac=0.02, dt_flat=1.0)
+    assert dt == pytest.approx(0.25)
+    # A resume has no previous step, so the first ramp-down step keeps the flat-top 1 ms clock.
+    dt0 = ru.next_dt(1200.0, 1430.0, [], in_flattop=True, in_rampdown=True, flattop_ms=800.0,
+                     rampdown_ms=1200.0, dt_max=1.0, dt_min=0.25, frac=0.02, dt_flat=1.0)
+    assert dt0 == pytest.approx(1.0)
+
+
+def test_flattop_checkpoint_is_a_copy(tmp_path):
+    from cedes.coupling.state import State
+    from cedes.control.vs_pid import PidState
+    state = State(
+        t_ms=1200.0, psi_pl=np.ones((2, 2)), psi_pl_prev=np.ones((2, 2)),
+        I_e=np.arange(4.0), Iy=np.arange(3.0), Iy_prev=np.arange(3.0),
+        lam=1.0, u=np.linspace(0, 1, 4), Phi_b=0.1,
+        s_ff=np.linspace(0, 1, 4), ffprime=np.ones(4),
+        s_ck=np.linspace(0, 1, 3), pprime_ck=np.ones(3), pid=PidState(),
+        alpha_te=2.0, beta_te=1.0, te0=400.0, ne0=1e19, r0=1.0, t0_ms=800.0,
+        R_A=0.8, Z_A=0.0, psi_A=0.05, psi_B=0.01, sign_ip=1.0, F_edge=0.6,
+        ip=5.0e5, fit_x=1.8,
+    )
+    path = ru._save_flattop_checkpoint(state, tmp_path / "checkpoint_flattop")
+    state.t_ms = 1201.0
+    state.psi_pl[:] = 0.0
+    state.fit_x = 9.0
+    got = State.load(path.parent)
+    assert got.t_ms == pytest.approx(1200.0)
+    assert got.fit_x == pytest.approx(1.8)
+    assert np.all(got.psi_pl == 1.0)
+
+
+def test_resume_does_not_replay_startup(monkeypatch, tmp_path):
+    from cedes.control.vs_pid import PidState
+    from cedes.coupling.state import State
+    z = np.zeros(2)
+    state = State(
+        t_ms=1200.0, psi_pl=np.ones((2, 2)), psi_pl_prev=np.ones((2, 2)),
+        I_e=np.arange(4.0), Iy=z, Iy_prev=z, lam=1.0, u=z, Phi_b=0.1,
+        s_ff=z, ffprime=z, s_ck=z, pprime_ck=z, pid=PidState(),
+        alpha_te=2.0, beta_te=1.0, te0=400.0, ne0=1e19, r0=1.0, t0_ms=800.0,
+        R_A=0.8, Z_A=0.0, psi_A=0.05, psi_B=0.01, sign_ip=1.0, F_edge=0.6,
+        ip=5.0e5, table_hash="", fit_x=1.7,
+    )
+    state.save(tmp_path / "checkpoint_flattop")
+    monkeypatch.setattr(ru, "prepare", lambda *a, **k: pytest.fail("startup must not run"))
+    monkeypatch.setattr(ru, "run_manual", lambda *a, **k: pytest.fail("startup must not run"))
+    monkeypatch.setattr(ru, "host_context", lambda cfg: {"experiment": object(), "tables": None})
+
+    def fake_loop(out, cfg, scfg, t_end, *a, **k):
+        assert out["resumed"] is True and out["state"].t_ms == pytest.approx(1200.0)
+        assert out["state"].fit_x == pytest.approx(1.7)
+        assert k.get("resume_flat") is True and t_end == pytest.approx(1430.0)
+        out["wall_loop_s"] = 0.0
+        return out
+
+    monkeypatch.setattr(ru, "loop", fake_loop)
+    cfg = Config.load(ROOT / "configs/14795.yaml", [])
+    ru.run_resume(cfg, tmp_path / "checkpoint_flattop", 1430.0, None, verbose=False)
 
 
 def test_held_rows_are_interpolated(tmp_path):

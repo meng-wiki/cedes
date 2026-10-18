@@ -293,7 +293,28 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 
 ### 手动分段与均匀圆盘初猜
 
-`rampup.phases.mode: manual`（14795 的设置）不再用开关 1、开关 2 的判据，阶段时刻写在配置里：0–`breakdown_ms`（500）只有电路；`breakdown_ms`–`rampup_ms`（500–540）是相 B，等离子体是 `startup.phase_b.shape: disk` 的均匀电流圆盘，Ip = IP_EXP − 拾取，与电路自洽；`rampup_ms`（540）解第一个自由边界平衡并开始爬升步；`flattop_ms`（800）起 `rampup.flattop` 在 `flattop_blend_ms` 内过渡进来；`end_ms`（1200）结束。`mode: auto` 回到判据切换，判据代码不变。
+`rampup.phases.mode: manual`（14795 的设置）不再用开关 1、开关 2 的判据，阶段时刻写在配置里：0–`breakdown_ms`（500）只有电路；`breakdown_ms`–`rampup_ms`（500–540）是相 B，等离子体是 `startup.phase_b.shape: disk` 的均匀电流圆盘，Ip = IP_EXP − 拾取，与电路自洽；`rampup_ms`（540）解第一个自由边界平衡并开始爬升步；`flattop_ms`（800）起 `rampup.flattop` 在 `flattop_blend_ms` 内过渡进来；`rampdown_ms`（1200）起是下降段，到 `end_ms` 结束。下降段的线圈电流仍取实验值，等离子体电流由电路和电流扩散自己下降，不把 Ip 写成实验曲线；解释模式下 k_σ 仍贴合成 Ip。步子改回按 Ip 变化自适应，并正好落在 `rampdown_ms` 上。到达该时刻时把整份状态写到输出目录的 `checkpoint_flattop/`（磁通、导体电流、剖面、垂直控制和 k_σ）。之后可以用 `--resume-from` 只跑下降段，不必从 0 ms 重来：
+
+```bash
+python -m cedes.startup.rampup configs/14795.yaml --out runs/rampdown_14795 \
+    --resume-from runs/manual_14795/checkpoint_flattop
+```
+
+不写 `rampdown_ms` 时它等于 `end_ms`，没有单独的下降段。`mode: auto` 回到判据切换，判据代码不变。
+
+### 电压驱动与控制器
+
+电流驱动（线圈电流取实验波形）仍是 14795 的默认。另外一条是电压驱动：控制器给出下一步的 6 个电源电压，模拟器用这些电压推进电路，不再用这 11 个线圈的实验电流。6 路是 CS，以及 PF1+PF2、PF3+PF4、PF5+PF6、PF7+PF8、PF9+PF10；一对里的两个线圈用同一个电压。垂直场线圈仍走自己的电压律。
+
+`cedes.control.interface.Session` 有三步。`init` 读配置，不积分。`restart` 从检查点接着跑，不从 0 ms 重来。`step` 读当前观测（Ip 相对目标的误差、R_min、R_max、κ、上一步的 6 路电压和线圈电流），控制器返回下一步 6 路电压，模拟器前进一步。
+
+```bash
+python -m cedes.control.ip_pid configs/14795.yaml \
+    --checkpoint runs/flattop_14795_800/checkpoint_800ms --t-end 1200 \
+    --out runs/ip_control_14795
+```
+
+这个示例只跑 14795 的 800–1200 ms，把等离子体 Ip 控在 500 kA。六路都是电压 PI，跟踪每匝电流：PF 的目标是实验电流，先做 20 ms 平滑（PF3+PF4 断开，目标为 0，第一步电压也是 0），CS 的目标是实验 CS 电流再加一个由 Ip 误差慢慢积分出来的偏移。Ip 低于 500 kA 时把 CS 电流目标往下拉。R_min 或 R_max 顶到限制器附近时，PF9+PF10 的电流目标再往下拉，电压跟着走。第一步用检查点时刻的电源电压作初值，之后不重放电源电压波形。这一段把 k_σ 停在检查点的值上，否则解释模式会把 Ip 贴回实验曲线，电压就不起作用。k_σ 冻住以后，电流乘子 λ 要自己带走剖面偏差，六路线圈电流也成了未知量，所以这一段会话里用 `solver.lam_tol` 0.5、外迭代 16 次（爬升段的预算）。炮文件里的 0.2、8 次外迭代、圆盘半径和 k_σ 上限都没有改。
 
 540 ms 的初猜（`cedes/startup/disk_start.py`）：半径 `rampup.disk.radius_m`（0.25 m）的圆内 j 均匀、圆外为 0，中心是相 B 在该时刻的中心（RP/Z 有效后跟测量），电流是该时刻的 Ip。圆盘的自由空间磁通加导体磁通已经有闭合磁面，15 道汤姆逊据此得到 √ψ_N 和 ρ_tor，按 `ts_interp` 插值的 Te、ne 给出 p′(s) 的形状和 p(0)。静态自由边界解从圆盘磁通起步：p′ = c_p × 这个形状，FF′ ∝ (1 − s⁴)^γ，λ 对准 Ip，c_p 对准 p(0)，γ 让电流质心对准 RP（RP 有效时）。`n_refine`（1）次在解出的磁面上重映 15 道 ρ 再解。第一步的 ρ 取这个平衡，之后每步取上一步的磁面。圆盘在目标电流下直接收敛时不走电流阶梯，否则从 40 kA 按 1.12 爬上去。
 
@@ -362,6 +383,10 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `cde/sawtooth.py` | 锯齿：q₀ 钳制，以及螺旋通量守恒的 Kadomtsev 完全重联和 Te、ne 形状的体积平均混合 |
 | `numerics/anderson.py` | Anderson 加速（Walker 和 Ni 2011），带重启和条件数保护 |
 | `control/vs_pid.py` | 由磁轴高度计算垂直稳定场电压 |
+| `control/drive.py` | 把 6 路电源电压写成线圈电压；未点名的线圈仍用实验电流 |
+| `control/interface.py` | 控制器的 `init` / `restart` / `step` |
+| `control/ip_pid.py` | 14795 平顶段把 Ip 控在 500 kA 的 6 路 PI 示例 |
+| `control/ip_figures.py` | 上述示例的 Ip、六路电压、R_min、R_max、κ 图 |
 
 ### `cedes/startup/`
 
@@ -379,7 +404,7 @@ python -m cedes.startup.discharge_figures configs/14795.yaml runs/full_14795 --o
 | `startup/initial_eq.py` | S4：C0 初始平衡（种子磁通起步、电流延拓、压强与位置调整、临界电流） |
 | `startup/switching.py` | 开关 1 探测与判据、保持计数；开关 2 判据 |
 | `startup/handover.py` | 静态平衡 → `State`（电流剖面、压强、TS 的 Te/ne） |
-| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）或手动分段的圆盘 C0 → 爬升推进（合成 Ip 目标、步救援）→ 开关 2 或手动平顶时刻与设置过渡，写 `rampup.csv`、`rampup_summary.json`、`disk_start.npz` 和 800 ms 验收 |
+| `startup/rampup.py` | `python -m cedes.startup.rampup`：相 A/B → 开关 1（含回退）或手动分段的圆盘 C0 → 爬升推进（合成 Ip 目标、步救援）→ 开关 2 或手动平顶时刻与设置过渡 → 下降段（实验线圈电流驱动，平顶末检查点，`--resume-from` 续跑），写 `rampup.csv`、`rampup_summary.json`、`disk_start.npz` 和 800 ms 验收 |
 | `startup/report.py` | `python -m cedes.startup.report`：由运行目录算 800 ms 验收表、参考模拟对照，并画爬升图 |
 | `startup/discharge_figures.py` | `python -m cedes.startup.discharge_figures`：全程放电的 Ip、R_min、R_max、κ、Z、ECCD 图（各一个 SVG）和误差表 |
 | `startup/compare_runs.py` | 同一炮两次运行的 Ip、R_max、ECCD、li 对比图 |
