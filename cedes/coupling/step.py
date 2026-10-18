@@ -137,7 +137,8 @@ class _NotAccepted(Exception):
     pass
 
 
-def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True):
+def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True,
+            voltages=None):
     """Advance ``state`` by ``dt_ms``. Returns the new state and a record.
 
     ``solver.outer: legacy`` is one geometry pass with FF' lagged a step and a
@@ -148,7 +149,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     """
     if run_mode(cfg) == "predictive":
         experiment = without_ip(experiment)
-    ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms)
+    ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages)
     mode = str(cfg.get("solver", "outer", default="legacy"))
     if mode == "legacy":
         try:
@@ -157,7 +158,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         except _NotAccepted as exc:
             if extrapolate:
                 return advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms,
-                               extrapolate=False)
+                               extrapolate=False, voltages=voltages)
             raise StepError(str(exc)) from exc
         outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
                  "n_newton_tot": int(ev["out"].n_newton)}
@@ -170,7 +171,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     return _finish(ctx, state, ev, outer, mix)
 
 
-def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
+def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages=None):
     from types import SimpleNamespace
     from cedes.config import require_alpha, require_beta
     from cedes.control.vs_pid import law, vs_voltage
@@ -257,16 +258,19 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms):
         n_known = 12
         I_known = np.append(I_known, float(np.interp(t_next, experiment.t_ms, experiment.vs_current)) * float(turns[11]))
         vs_mode, vs_newton = "off", None
+    from cedes.control.drive import apply_coil_voltages
+    known, unknown, I_known, V_e, volt_idx = apply_coil_voltages(
+        I_known, V_e, turns, I_e.size, n_known, voltages)
     channels = ts_channels(cfg)
     # ρ of the chord is the equilibrium already committed in ``state``, not the one this step solves.
     rho_ch_prev = _rho_channels_prev(state, tables, channels) if knobs.get("ts_chord") is not None else None
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
-        v_phys=v_phys, pid=pid, I_known=I_known, V_e=V_e,
+        v_phys=v_phys, pid=pid, I_known=I_known, V_e=V_e, volt_idx=volt_idx,
         vs_cfg=vs_cfg, vs_turns=max(float(turns[11]), 1.0), vs_mode=vs_mode, vs_newton=vs_newton,
         pid0=state.pid,
         R_e=_reduced_resistance(R_phys, turns),
-        known=np.arange(0, n_known, dtype=np.int32), unknown=np.arange(n_known, I_e.size, dtype=np.int32),
+        known=known, unknown=unknown,
         ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
         knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
@@ -427,7 +431,8 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
-    I_new[:ctx.I_known.size] = ctx.I_known
+    if ctx.known.size:
+        I_new[ctx.known] = ctx.I_known
     return {
         "out": out, "geo": geo, "kin": kin, "ohm": ohm, "mass": mass, "a_conv": a_conv,
         "s_src": s_src, "u_new": u_new, "ff_new": ff_new, "I_new": I_new,
@@ -466,31 +471,50 @@ def _outer_loop(ctx, state, extrapolate):
     n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
     s_fix = np.linspace(0.0, 1.0, N_S)
     n_psi = int(np.asarray(state.psi_pl).size)
-    n_cur = int(np.asarray(state.I_e).size) - 11
-    n_phys = n_psi + n_cur + N_S
+    n_base = int(np.asarray(state.I_e).size) - 11
+    n_volt = int(np.size(ctx.volt_idx))
+    n_prefix = n_psi + n_base + N_S
     sc = (max(abs(float(state.psi_A) - float(state.psi_B)), 1e-6),
           # Conductor currents matter through their flux; 1 % of Ip is the natural unit.
           max(float(np.sqrt(np.mean(np.asarray(state.I_e)[11:] ** 2))), 1.0e-2 * abs(float(state.ip)), 1.0e2),
           max(float(np.sqrt(np.mean(np.asarray(state.ffprime) ** 2))), 1e-6),
           max(float(ctx.vs_cfg.get("vmax", 150.0)), 1.0))
-    scale = np.concatenate([np.full(n_psi, sc[0]), np.full(n_cur, sc[1]), np.full(N_S, sc[2]), [sc[3]]])
+    parts = [np.full(n_psi, sc[0]), np.full(n_base, sc[1]), np.full(N_S, sc[2])]
+    if n_volt:
+        # Voltage-driven coil currents sit after FF' so a current-driven checkpoint still matches the prefix.
+        coil_sc = max(sc[1], float(np.sqrt(np.mean(np.asarray(state.I_e)[ctx.volt_idx] ** 2))), 1.0e4)
+        parts.append(np.full(n_volt, coil_sc))
+    parts.append([sc[3]])
+    scale = np.concatenate(parts)
 
-    def pack(psi_pl, I_unk, s, ff, v):
-        return np.concatenate([np.ravel(psi_pl), np.ravel(I_unk), _on_geo(s, ff, s_fix), [v]]) / scale
+    def pack(psi_pl, I_unk, s, ff, v, I_volt=None):
+        bits = [np.ravel(psi_pl), np.ravel(I_unk), _on_geo(s, ff, s_fix)]
+        if n_volt:
+            bits.append(np.ravel(I_volt))
+        bits.append(np.array([v], dtype=np.float64))
+        return np.concatenate(bits) / scale
 
     def unpack(x):
         y = x * scale
         psi_pl = y[:n_psi].reshape(np.shape(state.psi_pl))
         I_e = np.asarray(state.I_e, dtype=np.float64).copy()
-        I_e[11:] = y[n_psi:n_psi + n_cur]
-        I_e[:ctx.I_known.size] = ctx.I_known
-        return psi_pl, I_e, y[n_psi + n_cur:n_phys], float(y[-1])
+        I_e[11:] = y[n_psi:n_psi + n_base]
+        if n_volt == 0:
+            I_e[:ctx.I_known.size] = ctx.I_known
+        else:
+            if ctx.known.size:
+                I_e[ctx.known] = ctx.I_known
+            I_e[ctx.volt_idx] = y[n_prefix:n_prefix + n_volt]
+        return psi_pl, I_e, y[n_psi + n_base:n_prefix], float(y[-1])
 
     def blocks(f):
         # The coil voltage converges with Z_A (axis criterion); it is not a separate test.
+        cur = f[n_psi:n_psi + n_base]
+        if n_volt:
+            cur = np.concatenate([cur, f[n_prefix:n_prefix + n_volt]])
         return (float(np.sqrt(np.mean(f[:n_psi] ** 2))),
-                float(np.sqrt(np.mean(f[n_psi:n_psi + n_cur] ** 2))),
-                float(np.sqrt(np.mean(f[n_psi + n_cur:n_phys] ** 2))))
+                float(np.sqrt(np.mean(cur ** 2))),
+                float(np.sqrt(np.mean(f[n_psi + n_base:n_prefix] ** 2))))
 
     def run_eval(x, guess, n_newton, pre=None):
         psi_pl, I_e_it, ff, v = unpack(x)
@@ -510,7 +534,8 @@ def _outer_loop(ctx, state, extrapolate):
             ev["vs"] = (v_newton, pid_new)
         else:
             ev["vs"] = (ctx.v_phys, ctx.pid)
-        gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"], v_new)
+        i_volt = None if n_volt == 0 else ev["I_new"][ctx.volt_idx]
+        gx = pack(ev["out"].psi_pl, ev["I_new"][11:], ev["geo"].s, ev["ff_new"], v_new, i_volt)
         ev["x"] = x
         return ev, gx
 
@@ -551,14 +576,15 @@ def _outer_loop(ctx, state, extrapolate):
 
     # After full commits the trajectory is smooth, so a linear extrapolation in
     # time starts the iteration O(Δt²) from the fixed point.
+    i_volt0 = None if n_volt == 0 else np.asarray(state.I_e)[ctx.volt_idx]
     x_now = pack(state.psi_pl, np.asarray(state.I_e)[11:], *_ff_start(state),
-                 ctx.v_phys if ctx.vs_mode == "outer" else 0.0)
+                 ctx.v_phys if ctx.vs_mode == "outer" else 0.0, i_volt0)
     iy_start = np.asarray(state.Iy)
     x_start = x_now.copy()
-    if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_phys:
-        x_prev = np.asarray(state.x_prev) / scale[:n_phys]
+    if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_prefix:
+        x_prev = np.asarray(state.x_prev) / scale[:n_prefix]
         r = ctx.dt_ms / max(float(state.dt_prev), 1e-9)
-        x_start[:n_phys] = x_now[:n_phys] + r * (x_now[:n_phys] - x_prev)
+        x_start[:n_prefix] = x_now[:n_prefix] + r * (x_now[:n_prefix] - x_prev)
         iy_start = np.asarray(state.Iy) + r * (np.asarray(state.Iy) - np.asarray(state.Iy_prev))
     m = int(cfg.get("solver", "anderson_m", default=4))
     a_beta = float(cfg.get("solver", "anderson_beta", default=0.5))
@@ -650,6 +676,9 @@ def _finish(ctx, state, ev, outer, mix):
     iy_c = (1.0 - mix) * np.asarray(state.Iy) + mix * np.asarray(out.Iy)
     I_c = I_new.copy()
     I_c[11:] = (1.0 - mix) * np.asarray(state.I_e)[11:] + mix * I_new[11:]
+    if mix != 1.0 and np.size(ctx.volt_idx):
+        vidx = ctx.volt_idx
+        I_c[vidx] = (1.0 - mix) * np.asarray(state.I_e)[vidx] + mix * I_new[vidx]
     ff_old = np.asarray(_on_geo(state.s_ff, state.ffprime, geo.s))
     ff_c = ff_old + mix * (ff_new - ff_old)
     fit_st = ctx.fit_st

@@ -163,7 +163,8 @@ def _sensor_pickup(ctx, I_e) -> float:
 
 
 def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
-                  rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None):
+                  rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None,
+                  voltages=None):
     """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
 
     Rescue (``halved`` is then ``"rescued"``): a step that still fails at ``dt_min`` keeps
@@ -172,13 +173,17 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
     """
     dt = float(dt_ms)
     halved = False
+    first_exc = None
     floor = dt_min if rescue_min_ms is None else min(dt_min, float(rescue_min_ms))
+    drive = {} if voltages is None else {"voltages": voltages}
     while True:
         try:
             st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"], scfg,
-                              ctx["R_phys"], dt)
+                              ctx["R_phys"], dt, **drive)
             return st, [rec], halved
         except StepError as exc:
+            if first_exc is None:
+                first_exc = exc
             if dt / 2.0 < floor - 1e-9:
                 if rescue_accept is not None:
                     relax = {"outer_accept": float(rescue_accept)}
@@ -188,11 +193,11 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
                     raw = _merge(scfg.raw, {"solver": relax})
                     try:
                         st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
-                                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt)
+                                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt, **drive)
                         return st, [rec], "rescued"
                     except StepError:
                         pass
-                raise StepError(f"failed at dt={dt:.3f} ms: {exc}") from exc
+                raise StepError(f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}") from exc
             dt /= 2.0
             halved = "rescued" if dt < dt_min - 1e-9 else True
 
@@ -259,7 +264,7 @@ class Stepper:
         return {k: float(c.at("transport", k, t_ms=t_ms, default=d))
                 for k, d in (("alpha_te", 2.0), ("beta_te", 1.0), ("alpha_ne", 2.0), ("beta_ne", 1.0))}
 
-    def step(self, state, dt_ms: float, dt_min: float):
+    def step(self, state, dt_ms: float, dt_min: float, voltages=None):
         comps = []
         if self.ni is not None and self.rec is not None:
             comps = self.ni.components(state.t_ms, self.rec, state.F_edge, **self.shapes(state.t_ms))
@@ -270,7 +275,7 @@ class Stepper:
             self.target.offset = _sensor_pickup(self.ctx, state.I_e)
             ctx = {**self.ctx, "experiment": self.target}
         st, recs, halved = step_adaptive(state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
-                                         self.rescue_min_ms, self.rescue_lam_tol)
+                                         self.rescue_min_ms, self.rescue_lam_tol, voltages=voltages)
         r = recs[-1]
         if self.ni is not None:
             sh = self.shapes(st.t_ms)
