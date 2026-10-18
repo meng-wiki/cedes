@@ -7,7 +7,12 @@ configuration instead of the switch-1 and switch-2 criteria:
 * ``breakdown_ms … rampup_ms``: phase B. The plasma is a fixed-shape current
   (``startup.phase_b.shape``) carrying IP_EXP − pickup, coupled to the circuits.
 * ``rampup_ms``: C0 below, then ``coupling.step.advance`` with ``rampup.step``.
-* ``flattop_ms … end_ms``: ``rampup.flattop`` merged in over ``flattop_blend_ms``.
+* ``flattop_ms … rampdown_ms``: ``rampup.flattop`` merged in over ``flattop_blend_ms``.
+* ``rampdown_ms … end_ms``: the same free-boundary step, now in the ramp-down.
+  Coil currents stay the measured ones (CS in particular). Plasma current is
+  not prescribed; it follows the circuit and the current diffusion. ``k_σ``
+  keeps fitting the synthetic Ip when ``ip_fit`` is on. The state at
+  ``rampdown_ms`` is written out so a later process can continue from there.
 
 C0 from a disk. Uniform toroidal current density on a circle of radius ``a_d``
 about (R_c, Z_c), zero outside, carries I_p(rampup_ms). Its free-space flux plus
@@ -40,6 +45,7 @@ class ManualPhases:
     breakdown_ms: float = 500.0
     rampup_ms: float = 540.0
     flattop_ms: float = 800.0
+    rampdown_ms: float = 1200.0
     end_ms: float = 1200.0
     flattop_blend_ms: float = 20.0
 
@@ -50,8 +56,13 @@ class ManualPhases:
             return None
         kw = {k: float(v) for k, v in block.items() if k in cls.__dataclass_fields__}
         ph = cls(**kw)
-        if not (0.0 <= ph.breakdown_ms < ph.rampup_ms < ph.flattop_ms <= ph.end_ms):
-            raise ValueError(f"rampup.phases must satisfy breakdown < rampup < flattop ≤ end, got {ph}")
+        # Omitted rampdown_ms means the run still ends at end_ms, with no separate ramp-down.
+        if "rampdown_ms" not in block:
+            ph.rampdown_ms = ph.end_ms
+        if not (0.0 <= ph.breakdown_ms < ph.rampup_ms < ph.flattop_ms <= ph.rampdown_ms <= ph.end_ms):
+            raise ValueError(
+                "rampup.phases must satisfy breakdown < rampup < flattop ≤ rampdown ≤ end, "
+                f"got {ph}")
         return ph
 
 

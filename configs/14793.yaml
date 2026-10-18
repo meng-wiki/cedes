@@ -30,6 +30,8 @@ experiment:
   # 只用于 14079、14379、14385、14386 这类 t_exp<0 有 10–28 kA 偏置的炮；这三炮的
   # t_exp<0 读数是涡流拾取，要保留来标定合成 Ip。
   ip_cleaning: none
+  # 与 14795 相同：线圈道和 IP_EXP 同时重复上一行时，按前后行线性插值，避免 1 ms 的环电压尖峰。
+  held_samples: interpolate
   # 炮文件的 time 列不是反演时刻。非零的 Rmin/Rmax/kappa 按出现顺序放到下面的网格上。
   # EFIT 时间轴取自 DINA-IMAS 的 14793 配置（只用其配置数据）：600–1620 ms 每 10 ms，
   # 缺 720、1400、1420–1610 → 81 点。
@@ -68,6 +70,9 @@ startup:
   # Ip = IP_EXP − 拾取，与电路迭代自洽；0D 只给 ne、Te 的量级，与 compare_ms 时的 TS 对比。
   # 预充气压没有测量，取多档（文献中 ST 的 ECRH 启动典型为 1e-3 Pa 量级）。
   phase_b:
+    # 与 14795 相同的均匀电流圆盘（半径不另调）。
+    shape: disk
+    disk_radius_m: 0.25
     sigma_m: 0.12
     measured_centre: true
     compare_ms: 520
@@ -84,20 +89,27 @@ startup:
 # 爬升段（python -m cedes.startup.rampup，S4 起）：相 A/B 电路 → 开关 1（种子电流 → 自由边界平衡 C0）
 # → coupling.step.advance。rampup.step 合并进本文件后作为爬升段的步配置（平顶段配置不变）。
 rampup:
-  # 开关 2 在平台后 50 ms 强制（约 844 ms），之后是平顶；IP_REF 平顶约到 1220 ms。
-  t_end_ms: 1220
+  # 手动分段与 14795 相同（圆盘半径 0.25 m、k_σ 上限 4 不另调）。下降段结束时刻按本炮 CSV：
+  # 1416.5→1419.5 ms Ip 从 158 kA 掉到 4.5 kA，停在 1420 ms。
+  t_end_ms: 1420
+  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, rampdown_ms: 1200, end_ms: 1420, flattop_blend_ms: 20}
+  disk: {radius_m: 0.25, n_refine: 0}
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
   c0: {}
   # 救援：在 min_ms 仍失败的步继续减半到 rescue_min_ms，最后一次把 outer_accept 放宽到 rescue_accept（记为 rescued）。
   # 14793 在开关 1 后（510–515 ms）和 560–600 ms 等离子体被压向内侧时需要。
-  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625}
+  dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625,
+       rescue_lam_tol: 0.35}
   ip_target: synthetic
   # 开关 2（方案 5.7 节）：Ip ≥ 0.95 I_flat（IP_REF 平台）、40 ms 爬升率 < 2/s、li 与 q95 稳定、GS 健康，
   # 连续 20 ms；平台后 50 ms 强制。之后 20 ms 内把 rampup.step 线性过渡到 rampup.flattop，步长固定 1 ms。
   switch2: {newton_ref: 2}
   flattop:
     solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 8, outer_accept: 0.01}
+  # 下降段只放宽电流门限。Ip 仍由电路和电流扩散给出，k_σ 贴合成 Ip。
+  rampdown:
+    solver: {ip_range_kA: [1, 800]}
   step:
     solver:
       # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
@@ -107,20 +119,21 @@ rampup:
       outer_max_iter: 16
       outer_accept: 0.03
     vs_pid:
-      # 558 ms 之前 VS 用测量电流，与相 A/B 一致。
+      # 与 14795 相同：从 540 ms 的第一个自由边界平衡起闭环。
       measured_before_start: true
+      start_ms: 540
     transport:
       te_shape: analytic
       # α=2、β=1，与 configs/14795.yaml 相同（去掉 σ 修正后回到默认形状）。
       alpha_te: 2.0
       beta_te: 1.0
-    # 解释模式：电导修正 k_σ 跟踪合成 Ip（与 configs/14795.yaml 相同）。ECCD 不承担 Ip 拟合。
+    # 解释模式：电导修正 k_σ 跟踪合成 Ip。上限 4 是 14795 上已经跑通的值，这里不另调。
     ip_fit:
       scalar: sigma_corr
       tau_ms: 5
       rate_per_ms: 0.3
       min: 0.3
-      max: 10.0
+      max: 4.0
       sigma_base: 1.0
     # S5 的物理估计只作诊断（apply: false），不进电流扩散。
     ni_current:
@@ -145,11 +158,13 @@ vs_pid:
   # kp 单位 V/m（10 V/mm）。ki 单位 V/(m·s)，用来消掉过零后的残余偏移。
   # 微分按 (Δe)/Δt_ms 计算，kd=30000 时 1 mm/ms 约对应 30 V，再经 deriv_tau_s 低通。
   # 限幅仍是物理电压 ±150 V，再除以 4 匝送进回路。续跑后第一步不限斜率。
-  kp: 10000
+  # 与 14795 平顶上已经稳住的控制律相同（kp 25000、kd 20000、死区 0、implicit: newton）。
+  # 旧的 kp 10000、死区 1 mm 在 14795 平顶末会振荡或发生垂直位移。
+  kp: 25000
   ki: 200000
-  kd: 30000
+  kd: 20000
   vmax: 150
-  deadband_m: 0.001
+  deadband_m: 0.0
   # 微分低通 1 ms、斜率 100 V/ms：原来的 6 ms、40 V/ms 是在 25% 提交混合（约 4 ms 人为滞后）
   # 下试出来的，完整提交后垂直模在约 1170 ms 跑掉。精确复现旧行为用
   # --set vs_pid.deriv_tau_s=0.006 --set vs_pid.slew_v_per_ms=40 --set vs_pid.implicit=false
@@ -159,9 +174,8 @@ vs_pid:
   sign: 1
   z_ref_m: 0.0
   init: reset
-  # solver.outer: anderson 时在外迭代内用当前迭代的 Z_A 计算电压（隐式，无 1 ms 测量延迟）。
-  # 去掉 25% 混合后垂直模的增长时间只有几 ms，显式 PID 在约 1090 ms 后失稳。
-  implicit: true
+  # newton：控制律在耦合 Newton 内按当前迭代的 Z_A 求值（与 14795 相同）。
+  implicit: newton
 solver:
   newton_max_iter: 24
   tol: 1.0e-8

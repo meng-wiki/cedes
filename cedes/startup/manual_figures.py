@@ -27,7 +27,11 @@ BASE_C = "tab:blue"
 def _phases(s) -> list[tuple[float, str]]:
     ph = s.get("phases") or {}
     if ph:
-        return [(ph["breakdown_ms"], "breakdown"), (ph["rampup_ms"], "ramp-up"), (ph["flattop_ms"], "flat-top")]
+        marks = [(ph["breakdown_ms"], "breakdown"), (ph["rampup_ms"], "ramp-up"), (ph["flattop_ms"], "flat-top")]
+        rd, end = ph.get("rampdown_ms"), ph.get("end_ms")
+        if rd is not None and end is not None and float(rd) < float(end) - 1e-6:
+            marks.append((float(rd), "ramp-down"))
+        return marks
     out = [(s.get("t_switch1_ms"), "switch 1"), ((s.get("switch2") or {}).get("t_ms"), "switch 2")]
     return [(t, lab) for t, lab in out if t is not None]
 
@@ -61,8 +65,9 @@ def ip_figure(df, pb, s, exp, base, path, t_range, base_label):
     ax.set_ylim(bottom=min(0.0, ax.get_ylim()[0]))
     ax.legend(loc="lower right", fontsize=13)
     ax.grid(alpha=0.3)
-    ax.set_title(f"#{s['shot']}  Ip: circuits → breakdown → ramp-up → flat-top")
+    ax.set_title(f"#{s['shot']}  Ip: circuits → breakdown → ramp-up → flat-top → ramp-down")
     _marks(ax, s)
+    _end_note(ax, s, df)
     rel = (df.Ip_synth / df.ip_exp.where(np.abs(df.ip_exp) > 1e3) - 1.0) * 100.0
     bx.plot(df.t_ms, rel, color=RUN_C, lw=1.5, label="manual phases")
     if base is not None:
@@ -217,8 +222,12 @@ def write_all(cfg: Config, run_dir: Path, out_dir: Path, base_dir: Path | None =
     err = {}
     t_end = float(df.t_ms.iloc[-1])
     if ph:
-        for name, (a, b) in {"rampup": (ph["rampup_ms"], ph["flattop_ms"]), "flattop": (ph["flattop_ms"], ph["end_ms"]),
-                             "all": (ph["rampup_ms"], ph["end_ms"])}.items():
+        rd = float(ph.get("rampdown_ms", ph["end_ms"]))
+        windows = {"rampup": (ph["rampup_ms"], ph["flattop_ms"]), "flattop": (ph["flattop_ms"], rd),
+                   "all": (ph["rampup_ms"], ph["end_ms"])}
+        if rd < float(ph["end_ms"]) - 1e-6:
+            windows["rampdown"] = (rd, ph["end_ms"])
+        for name, (a, b) in windows.items():
             if a < t_end:
                 err[name] = errors(df, exp, efit, (a, min(b, t_end)))
                 m = (df.t_ms >= a) & (df.t_ms <= b)

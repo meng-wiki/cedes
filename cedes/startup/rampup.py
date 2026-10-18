@@ -1,6 +1,7 @@
 """Start-up driver: phase A/B circuits, switch 1, C0 handover and the ramp-up time loop.
 
     python -m cedes.startup.rampup configs/14795.yaml --out runs/rampup_14795 [--t-end 800]
+    python -m cedes.startup.rampup configs/14795.yaml --out runs/rd_14795 --resume-from runs/rampup_14795/checkpoint_flattop
 
 The flat-top step (``coupling.step.advance``) is used unchanged after switch
 1; the ramp-up differs only in configuration (``rampup.step`` is merged into
@@ -328,6 +329,75 @@ def adaptive_dt(rows: list, dt_max: float = 1.0, dt_min: float = 0.25, frac: flo
     return float(np.clip(frac * abs(b.Ip) / rate, dt_min, dt_max))
 
 
+def next_dt(t_ms: float, t_end_ms: float, rows: list, *, in_flattop: bool, in_rampdown: bool,
+            flattop_ms: float | None, rampdown_ms: float | None,
+            dt_max: float, dt_min: float, frac: float, dt_flat: float) -> float:
+    """Step length [ms]. Flat-top is fixed; ramp-down follows the Ip change and lands on its start.
+
+    The ramp-down does not prescribe Ip. A shorter step is only there because the
+    measured coil currents (CS in particular) change the loop voltage quickly.
+    """
+    if in_rampdown and len(rows) < 2:
+        # No rate yet (a resume). Keep the flat-top clock so the first step stays on the same grid.
+        dt = float(dt_flat)
+    elif in_rampdown or not in_flattop:
+        dt = adaptive_dt(rows, dt_max, dt_min, frac)
+    else:
+        dt = float(dt_flat)
+    if flattop_ms is not None and not in_flattop and t_ms < flattop_ms - 1e-9:
+        dt = min(dt, flattop_ms - t_ms)
+    if rampdown_ms is not None and t_ms < rampdown_ms - 1e-9:
+        dt = min(dt, rampdown_ms - t_ms)
+    return float(min(dt, t_end_ms - t_ms))
+
+
+def host_context(cfg: Config) -> dict:
+    """Tables, the shot file, Thomson data and the Ip sensor, without integrating from 0 ms.
+
+    The sensor weights are the configured material weights. Building them does not
+    rerun phase A. Resistance scaling of the passive conductors matches ``prepare``.
+    """
+    from cedes.io.adapters.tokamak_config import load_machine
+    from cedes.io.experiment import load_experiment, load_turns
+    from cedes.machine.tables import build_tables
+    from cedes.startup.__main__ import vessel_r_scale
+    from cedes.startup.vessel import material_groups, material_sensor
+    from cedes.transport.ts import load_ts
+    st = cfg.get("startup", default={}) or {}
+    machine = load_machine(cfg.path(cfg.get("machine", "config")), cfg.path(cfg.get("machine", "gridrange")))
+    tables = build_tables(machine, cache_dir=cfg.path(cfg.get("machine", "tables_cache", default="data/exl50u/tables_cache")))
+    turns = load_turns(cfg.path(cfg.get("machine", "pf_turns")))
+    t_off = float(cfg.get("experiment", "t_offset_ms", default=500.0))
+    exp = load_experiment(
+        cfg.path(cfg.get("experiment", "csv")), turns, t_offset_ms=t_off,
+        disconnected=tuple(cfg.get("experiment", "disconnected_circuits", default=[4, 5])),
+        ip_cleaning=str(cfg.get("experiment", "ip_cleaning", default="none")),
+        held_samples=str(cfg.get("experiment", "held_samples", default="keep")),
+    )
+    ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot,
+                 cfg.get("transport", "ts", "te_drop_ms", default=None))
+    mat = (st.get("sensor") or {}).get("material") or {}
+    if "k_in" not in mat or "k_out" not in mat:
+        raise ValueError("resuming needs startup.sensor.material.k_in and k_out")
+    sensor = material_sensor(material_groups(machine.passives), float(mat["k_in"]), float(mat["k_out"]))
+    tj = tables.to_jax()
+    R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
+    r = vessel_r_scale(st, machine.passives)
+    if r is not None:
+        R_phys[13:] = R_phys[13:] * np.asarray(r)
+    return {"tables": tables, "tj": tj, "solver": solver_for(tj), "experiment": exp, "ts": ts,
+            "R_phys": R_phys, "sensor": sensor, "machine": machine, "wall_ab_s": 0.0}
+
+
+def _arm_rescue(stp: Stepper, dt_cfg: dict) -> None:
+    ra = dt_cfg.get("rescue_accept")
+    stp.rescue_accept = None if ra in (None, False) else float(ra)
+    rm = dt_cfg.get("rescue_min_ms")
+    stp.rescue_min_ms = None if rm in (None, False) else float(rm)
+    rl = dt_cfg.get("rescue_lam_tol")
+    stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
+
+
 def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
     """Configured phase times: phase A to ``breakdown_ms``, phase B to ``rampup_ms``, the disk C0, then the loop.
 
@@ -362,16 +432,12 @@ def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, ve
     target = PlasmaIpTarget(ctx["experiment"]) if str(ru.get("ip_target", "synthetic")) == "synthetic" else None
     rec0 = handover_record(state, res)
     stp = Stepper(ctx, scfg, ni_model(scfg, ctx, rec0, state.t_ms), rec0, target)
-    ra = dt_cfg.get("rescue_accept")
-    stp.rescue_accept = None if ra in (None, False) else float(ra)
-    rm = dt_cfg.get("rescue_min_ms")
-    stp.rescue_min_ms = None if rm in (None, False) else float(rm)
-    rl = dt_cfg.get("rescue_lam_tol")
-    stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
+    _arm_rescue(stp, dt_cfg)
     out = {"ctx": ctx, "switch1": pr, "handover": table, "probes": [], "fallbacks": [],
            "state": state, "stepper": stp, "t_switch1": state.t_ms, "disk": info, "phases": ph.__dict__,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_c0}
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph)
+    ckpt = None if out_dir is None else Path(out_dir) / "checkpoint_flattop"
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, checkpoint_dir=ckpt)
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
@@ -420,12 +486,7 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
         if str(ru.get("ip_target", "synthetic")) == "synthetic":
             target = PlasmaIpTarget(ctx["experiment"])
         stp = Stepper(ctx, scfg, ni_model(scfg, ctx, rec0, t_sw), rec0, target)
-        ra = dt_cfg.get("rescue_accept")
-        stp.rescue_accept = None if ra in (None, False) else float(ra)
-        rm = dt_cfg.get("rescue_min_ms")
-        stp.rescue_min_ms = None if rm in (None, False) else float(rm)
-        rl = dt_cfg.get("rescue_lam_tol")
-        stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
+        _arm_rescue(stp, dt_cfg)
         try:
             while state.t_ms < t_sw + sw1.watch_ms - 1e-9:
                 state, r = stp.step(state, adaptive_dt(stp.rows, dt_max, dt_min, frac), dt_min)
@@ -455,11 +516,23 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
     return out
 
 
+def _save_flattop_checkpoint(state, directory: Path) -> Path:
+    """Write a copy of the flat-top-end state. The live state keeps evolving afterwards."""
+    snap = copy.deepcopy(state)
+    path = snap.save(directory)
+    return path
+
+
 def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, dt_min: float, frac: float,
-         verbose: bool = True, manual=None) -> dict:
+         verbose: bool = True, manual=None, checkpoint_dir: Path | None = None,
+         resume_flat: bool = False) -> dict:
     """Ramp-up steps from the handover to ``t_end_ms``: adaptive step, switch 2, then the blend to flat-top settings.
 
     ``manual`` (``ManualPhases``): the flat-top starts at ``flattop_ms`` (steps land on it), no criteria.
+    From ``rampdown_ms`` the step length follows the Ip change again, ``rampup.rampdown`` is merged
+    onto the flat-top settings, and the state at that time is saved when ``checkpoint_dir`` is set.
+    Coil currents stay the measured ones. Plasma current is not set to the experimental curve.
+    ``resume_flat``: the loaded state is already on the flat-top, so the blend is not repeated.
     """
     ctx = out["ctx"]
     state = out["state"]
@@ -470,38 +543,59 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
     # Insensitivity tests only: switch at this CEDES time regardless of the criteria.
     force_ms = (ru.get("switch2") or {}).get("force_ms")
     force_ms = None if force_ms is None else float(force_ms)
+    rampdown_ms = None
     if manual is not None:
         force_ms = float(manual.flattop_ms)
+        rampdown_ms = float(manual.rampdown_ms)
         sw2.blend_ms = float(manual.flattop_blend_ms)
     fcfg_raw = _merge(scfg.raw, ru.get("flattop", {}) or {})
+    rd_raw = _merge(fcfg_raw, ru.get("rampdown", {}) or {})
     dt_flat = float((ru.get("dt") or {}).get("flattop_ms", 1.0))
     I_flat, t_plateau = sw.ip_flat(ctx["experiment"])
     t_latest = t_plateau + sw2.latest_after_plateau_ms
     hist, walls = [], []
     t_true = None
-    s2 = {"t_ms": None, "trigger": None, "conditions": None}
+    if resume_flat:
+        s2 = {"t_ms": float(force_ms if force_ms is not None else state.t_ms), "trigger": "resume",
+              "conditions": None}
+    else:
+        s2 = {"t_ms": None, "trigger": None, "conditions": None}
+    # Already at or past the ramp-down start: this process did not cross it, so it does not rewrite the checkpoint.
+    crossed = rampdown_ms is not None and state.t_ms >= rampdown_ms - 1e-9
     while state.t_ms < t_end_ms - 1e-9:
-        if s2["t_ms"] is None:
-            dt = adaptive_dt(stp.rows, dt_max, dt_min, frac)
-        else:
+        in_flat = s2["t_ms"] is not None
+        in_rd = rampdown_ms is not None and state.t_ms >= rampdown_ms - 1e-9
+        if in_rd:
+            stp.scfg = Config(raw=rd_raw, root=scfg.root)
+        elif in_flat:
             w = (state.t_ms - s2["t_ms"]) / max(sw2.blend_ms, 1e-9)
             stp.scfg = Config(raw=blend_config(scfg.raw, fcfg_raw, w), root=scfg.root)
-            dt = dt_flat
-        if manual is not None and s2["t_ms"] is None and state.t_ms < force_ms - 1e-9:
-            dt = min(dt, force_ms - state.t_ms)
-        dt = min(dt, t_end_ms - state.t_ms)
+        dt = next_dt(state.t_ms, t_end_ms, stp.rows, in_flattop=in_flat, in_rampdown=in_rd,
+                     flattop_ms=force_ms if manual is not None else None, rampdown_ms=rampdown_ms,
+                     dt_max=dt_max, dt_min=dt_min, frac=frac, dt_flat=dt_flat)
         tic = time.perf_counter()
         t_prev = state.t_ms
         try:
             state, r = stp.step(state, dt, dt_min)
         except StepError as exc:
-            out["failed"] = {"t_ms": float(state.t_ms), "reason": str(exc)}
+            out["failed"] = {"t_ms": float(state.t_ms), "reason": str(exc),
+                             "phase": "rampdown" if in_rd else ("flattop" if in_flat else "rampup")}
             if verbose:
                 print(f"step failed at {state.t_ms:.2f} ms: {exc}", flush=True)
             break
         walls.append(time.perf_counter() - tic)
         hist.append({"t_ms": r.t_ms, "Ip": r.Ip, "li": r.li1, "q95": r.q95, "n_newton": r.n_newton,
                      "lam": r.lam, "halved": stp.halved[-1]})
+        if rampdown_ms is not None and not crossed and state.t_ms >= rampdown_ms - 1e-9:
+            crossed = True
+            out["rampdown_ms"] = float(state.t_ms)
+            if checkpoint_dir is not None:
+                path = _save_flattop_checkpoint(state, checkpoint_dir)
+                out["checkpoint_flattop"] = str(path.parent)
+                if verbose:
+                    print(f"flat-top checkpoint at {state.t_ms:.1f} ms → {path.parent}", flush=True)
+            elif verbose:
+                print(f"ramp-down from {state.t_ms:.1f} ms", flush=True)
         if s2["t_ms"] is None and manual is not None:
             if r.t_ms >= force_ms - 1e-9:
                 s2 = {"t_ms": r.t_ms, "trigger": "manual", "conditions": None}
@@ -529,9 +623,12 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
     out["state"] = state
     out["wall_loop_s"] = float(np.sum(walls))
     out["switch2"] = {**s2, "I_flat_A": I_flat, "t_plateau_ms": t_plateau}
-    if state.t_ms >= 800.0 + 10.0 - 1e-6:
+    df_acc = table_of(out)
+    # The 800 ms window is only meaningful when this process actually stepped through it.
+    # A ramp-down resume starts later; interpolating that table back to 800 ms clamps to the checkpoint.
+    if (len(df_acc) and float(df_acc.t_ms.iloc[0]) <= 790.0 and float(state.t_ms) >= 810.0 - 1e-6):
         from cedes.compare import efit_for
-        out["acceptance"] = acceptance(table_of(out), ctx["experiment"], efit_for(ctx["experiment"], cfg))
+        out["acceptance"] = acceptance(df_acc, ctx["experiment"], efit_for(ctx["experiment"], cfg))
     return out
 
 
@@ -600,23 +697,28 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     df = table_of(out)
     df.to_csv(od / "rampup.csv", index=False)
     import pandas as pd
-    pb, exp = out["ctx"]["phase_b"], out["ctx"]["experiment"]
-    keep = pb.t_ms <= out["t_switch1"] + 1e-9
-    pd.DataFrame({"t_ms": pb.t_ms[keep], "Ip": pb.Ip[keep], "pickup": pb.pickup[keep],
-                  "R0": pb.R0[keep], "Z0": pb.Z0[keep],
-                  "ip_exp": np.interp(pb.t_ms[keep], exp.t_ms, exp.Ip),
-                  "rp_exp": np.interp(pb.t_ms[keep], exp.t_ms, exp.Rp)}).to_csv(od / "phase_b_tail.csv", index=False)
+    pb = out["ctx"].get("phase_b")
+    exp = out["ctx"]["experiment"]
+    if pb is not None and out.get("t_switch1") is not None:
+        keep = pb.t_ms <= out["t_switch1"] + 1e-9
+        pd.DataFrame({"t_ms": pb.t_ms[keep], "Ip": pb.Ip[keep], "pickup": pb.pickup[keep],
+                      "R0": pb.R0[keep], "Z0": pb.Z0[keep],
+                      "ip_exp": np.interp(pb.t_ms[keep], exp.t_ms, exp.Ip),
+                      "rp_exp": np.interp(pb.t_ms[keep], exp.t_ms, exp.Rp)}).to_csv(od / "phase_b_tail.csv", index=False)
     from cedes.startup.__main__ import _jsonable
     summary = {
-        "shot": cfg.shot, "t_switch1_ms": out["t_switch1"], "switch1_trigger": out["switch1"].meta.get("trigger"),
-        "handover": out["handover"], "fallbacks": out["fallbacks"], "probes": out["probes"],
-        "wall_s": {"phase_ab": out["wall_ab_s"], "switch1": out["wall_switch_s"],
+        "shot": cfg.shot, "t_switch1_ms": out.get("t_switch1"),
+        "switch1_trigger": (out.get("switch1").meta.get("trigger") if out.get("switch1") is not None else "resume"),
+        "handover": out.get("handover") or {}, "fallbacks": out.get("fallbacks") or [],
+        "probes": out.get("probes") or [],
+        "wall_s": {"phase_ab": out.get("wall_ab_s", 0.0), "switch1": out.get("wall_switch_s", 0.0),
                    "loop": out.get("wall_loop_s", 0.0), "total": out.get("wall_total_s", 0.0)},
         "n_steps": int(len(df)),
+        "resumed": bool(out.get("resumed")),
     }
     summary["n_rescued"] = int(sum(1 for h in out["stepper"].halved if h == "rescued"))
-    for k in ("switch2", "acceptance", "failed", "phases"):
-        if k in out:
+    for k in ("switch2", "acceptance", "failed", "phases", "checkpoint_flattop", "checkpoint_from", "rampdown_ms"):
+        if k in out and out[k] is not None:
             summary[k] = out[k]
     if "disk" in out:
         d = out["disk"]
@@ -637,11 +739,59 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     out["state"].save(od / f"checkpoint_{int(round(out['state'].t_ms))}ms")
 
 
+def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | None = None,
+               verbose: bool = True) -> dict:
+    """Continue from a flat-top checkpoint. Phase A/B and the ramp to ``rampdown_ms`` are not repeated.
+
+    The checkpoint is the state written at ``rampdown_ms`` (time, flux, conductor currents,
+    profiles, VS controller, k_σ). Coil currents after that time still come from the shot file.
+    Plasma current is not replaced by the experimental curve.
+    """
+    from cedes.coupling.state import State
+    from cedes.run import _hash_tables
+    from cedes.startup.disk_start import ManualPhases
+    tic0 = time.perf_counter()
+    state = State.load(checkpoint)
+    ctx = host_context(cfg)
+    if state.table_hash:
+        digest = _hash_tables(ctx["tables"])
+        if digest != state.table_hash:
+            raise SystemExit(f"table hash {digest} does not match checkpoint {state.table_hash}")
+    ph = ManualPhases.from_cfg(cfg)
+    ru = cfg.get("rampup", default={}) or {}
+    scfg = step_config(cfg)
+    dt_cfg = ru.get("dt", {}) or {}
+    dt_max = float(dt_cfg.get("max_ms", 1.0))
+    dt_min = float(dt_cfg.get("min_ms", 0.25))
+    frac = float(dt_cfg.get("frac", 0.02))
+    target = PlasmaIpTarget(ctx["experiment"]) if str(ru.get("ip_target", "synthetic")) == "synthetic" else None
+    # The non-inductive diagnostic does not enter the equations (apply: false) and is not in the checkpoint.
+    stp = Stepper(ctx, scfg, None, None, target)
+    _arm_rescue(stp, dt_cfg)
+    if verbose:
+        print(f"resume at {state.t_ms:.1f} ms from {checkpoint}, Ip={state.ip/1e3:.1f} kA, "
+              f"k_σ={state.fit_x:.3f}, to {t_end_ms:g} ms", flush=True)
+    out = {
+        "ctx": ctx, "state": state, "stepper": stp, "resumed": True,
+        "t_switch1": None, "switch1": None, "handover": {}, "probes": [], "fallbacks": [],
+        "wall_ab_s": 0.0, "wall_switch_s": 0.0,
+        "phases": None if ph is None else ph.__dict__,
+        "checkpoint_from": str(checkpoint),
+    }
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, resume_flat=True)
+    out["wall_total_s"] = time.perf_counter() - tic0
+    if out_dir is not None:
+        write_outputs(out, cfg, Path(out_dir))
+    return out
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("config")
     ap.add_argument("--out", required=True)
     ap.add_argument("--t-end", type=float, default=None, help="end time [CEDES ms]")
+    ap.add_argument("--resume-from", default=None,
+                    help="flat-top checkpoint directory; continue without replaying from 0 ms")
     ap.add_argument("--set", action="append", default=[], dest="sets")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
@@ -649,7 +799,10 @@ def main(argv=None) -> None:
     ph = ManualPhases.from_cfg(cfg)
     t_end = args.t_end if args.t_end is not None else (
         ph.end_ms if ph is not None else float(cfg.get("rampup", "t_end_ms", default=800.0)))
-    run(cfg, t_end, Path(args.out))
+    if args.resume_from:
+        run_resume(cfg, Path(args.resume_from), t_end, Path(args.out))
+    else:
+        run(cfg, t_end, Path(args.out))
 
 
 if __name__ == "__main__":
