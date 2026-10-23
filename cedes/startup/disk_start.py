@@ -21,7 +21,11 @@ surfaces, the 15 Thomson channels get √ψ_N and ρ_tor, and the chord Te, ne
 (``ts_interp``: linear in ρ, 0 at ρ = 1) give the shape of p'(s) and the axis
 pressure p(0). The static free-boundary solve then starts from the disk flux with
 p' = c_p × that shape and FF' ∝ (1 − s⁴)^γ; λ matches I_p, c_p matches p(0)
-and γ moves the current centroid onto RP. ``n_refine`` more passes map the chord
+and γ moves the current centroid onto RP. ``rampup.c0.passives: flux_conserving``
+(default ``fixed``) lets the vessel and circuit 13 respond as ideal conductors
+across that relaxation, which is what a 520 ms handover needs. The plasma
+current target is then IP_EXP minus the pickup of those new passive currents,
+repeated a few times. ``n_refine`` more passes map the chord
 on the solved surfaces and solve again from the last solution. The first time
 step then maps the chord on the accepted C0 surfaces, as every later step does on
 the previous step's surfaces.
@@ -108,7 +112,7 @@ def _shape_of(pprime: np.ndarray) -> np.ndarray:
 
 
 def ramp_pressure(tj, solver, I_e, res, p0: float, F_edge: float, par, sign: float, max_ratio: float = 1.3,
-                  min_ratio: float = 1.02, n_eval: int = 40):
+                  min_ratio: float = 1.02, n_eval: int = 40, solve=None):
     """c_p towards axis pressure ``p0`` in steps of at most ``max_ratio``; a failed step is retried at its square root.
 
     ``meta["pressure_error"]`` is the relative error left (the last good solution is kept).
@@ -120,8 +124,9 @@ def ramp_pressure(tj, solver, I_e, res, p0: float, F_edge: float, par, sign: flo
             break
         want = p0 / p_now
         r = float(np.clip(want, 1.0 / step, step))
-        nxt = ie.evaluate(tj, solver, I_e, cur.Ip, cur.gamma, cur.c_p * r, F_edge, cur.eq.psi_pl, cur.eq.lam,
-                          par, sign, p_shape=cur.p_shape)
+        ev = ie.evaluate if solve is None else solve
+        nxt = ev(tj, solver, I_e, cur.Ip, cur.gamma, cur.c_p * r, F_edge, cur.eq.psi_pl, cur.eq.lam,
+                 par, sign, p_shape=cur.p_shape)
         n += 1
         if nxt.ok:
             cur = nxt
@@ -132,6 +137,92 @@ def ramp_pressure(tj, solver, I_e, res, p0: float, F_edge: float, par, sign: flo
             break
     cur.meta["pressure_error"] = float(ie.axis_pressure(cur) / float(p0) - 1.0) if p0 else 0.0
     return cur
+
+
+def passive_mode(cfg: Config) -> str:
+    """``rampup.c0.passives``: ``fixed`` (default) or ``flux_conserving``."""
+    mode = str((cfg.get("rampup", "c0", default=None) or {}).get("passives", "fixed"))
+    if mode not in ("fixed", "flux_conserving"):
+        raise ValueError(f"rampup.c0.passives must be fixed or flux_conserving, got {mode!r}")
+    return mode
+
+
+def make_flux_evaluate(R_e, Iy_disk):
+    """Static-solve stand-in: passives and circuit 13 conserve flux from the disk (dt = 1 µs).
+
+    Coils 1–11 and the measured VS current stay known. The mask is frozen inside
+    each Newton and updated by a Picard loop (ψ and the conductor currents mixed
+    by 1/2, at most 40 passes). ``a0 = |Ip|``, ``a1 = 0`` so the 2D current is the target.
+    """
+    def flux_evaluate(tables, solver, I_e, Ip, gamma, c_p, F_edge, psi_pl, lam, par,
+                      sign_ip=1.0, R_ref=0.7, p_shape=None):
+        import jax
+        import jax.numpy as jnp
+        from cedes.coupling.step import _external_flux_jit, _locate_jit
+        from cedes.equilibrium.static import solve_coupled
+        spec = ie.profile(float(Ip), float(gamma), float(c_p), float(F_edge), par.alpha, p_shape)
+        n = int(np.asarray(I_e).size)
+        known = np.arange(12, dtype=np.int32)
+        unknown = np.arange(12, n, dtype=np.int32)
+        disk_I = np.asarray(I_e, dtype=np.float64)
+        I_loc = disk_I.copy()
+        psi = np.asarray(psi_pl, dtype=np.float64).copy()
+        lam_g = float(lam)
+        Iy = np.asarray(Iy_disk, dtype=np.float64).ravel()
+        mask_prev = None
+        last = None
+        passes = 0
+        fixed = False
+        for _k in range(40):
+            psi_ext = np.asarray(_external_flux_jit(
+                tables, jnp.asarray(I_loc[:13]), jnp.asarray(I_loc[13:])))
+            loc = jax.device_get(_locate_jit(jnp.asarray(psi + psi_ext), tables, float(sign_ip)))
+            has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
+            passes += 1
+            if not bool(has):
+                break
+            mask_f = np.asarray(mask, dtype=np.float64)
+            out = solve_coupled(
+                tables, spec, psi_pl=psi, psi_pl_prev=None, lam=lam_g,
+                I_e=disk_I, I_known_next=disk_I[known], V_e=np.zeros(n), R_e=np.asarray(R_e),
+                Iy=Iy, Iy_prev=None, idx_known=known, idx_unknown=unknown, dt=1.0e-6,
+                a0=abs(float(Ip)), a1=0.0, sign_ip=float(sign_ip), n_circ=13,
+                boundary={
+                    "R_A": float(R_A), "Z_A": float(Z_A), "psi_A": float(psi_A), "psi_B": float(psi_B),
+                    "mask": mask_f, "diverted": np.asarray(diverted), "lim_ok": np.asarray(lim_ok),
+                    "x_pts": np.zeros((4, 3), dtype=np.float64),
+                },
+                max_iter=int(par.max_newton), tol=float(par.tol), restart=40,
+                R_ref=float(R_A), solver=solver,
+            )
+            last = out
+            nchg = -1 if mask_prev is None else int(np.sum(np.abs(mask_f - mask_prev) > 0.5))
+            rms = ie._rms(out, tables)
+            newton_ok = bool(
+                out.has_axis and np.isfinite(out.Ip) and (out.converged or rms <= float(par.accept_rms))
+                and par.lam_bounds[0] <= abs(float(out.lam)) <= par.lam_bounds[1])
+            if nchg == 0 and newton_ok:
+                fixed = True
+                break
+            if not (out.has_axis and np.isfinite(out.Ip) and out.I_e is not None):
+                break
+            psi = 0.5 * psi + 0.5 * np.asarray(out.psi_pl)
+            I_loc = 0.5 * I_loc + 0.5 * np.asarray(out.I_e)
+            lam_g = float(out.lam)
+            mask_prev = mask_f
+        meta = {"passives": "flux_conserving", "picard": passes, "mask_fixed": fixed}
+        shape = None if p_shape is None else np.asarray(p_shape, dtype=np.float64)
+        if last is None:
+            return ie.C0Result(None, spec, float(gamma), float(c_p), float(Ip), False, np.inf, 0.0,
+                               np.nan, np.nan, 0.0, 0, meta=meta, p_shape=shape)
+        rms = ie._rms(last, tables)
+        area, r_in, r_out = ie._extent(tables, last)
+        clear = ie.axis_clearance(tables, last.R_A, last.Z_A) if last.has_axis else 0.0
+        ok = bool(fixed and last.has_axis and np.isfinite(last.Ip))
+        return ie.C0Result(last, spec, float(gamma), float(c_p), float(Ip), ok, rms, area, r_in, r_out,
+                           clear, int(last.n_newton), ie.current_centroid(tables, last.Iy), meta=meta,
+                           p_shape=shape)
+    return flux_evaluate
 
 
 def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Params, disk: DiskParams):
@@ -167,48 +258,85 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
                "R_A": on_disk["R_A"], "Z_A": on_disk["Z_A"]}]
     rp_ok = rp_valid_for(exp, t_ms)
     rp = float(np.interp(t_ms, exp.t_ms, exp.Rp))
+    mode = passive_mode(cfg)
+    solve = None
+    if mode == "flux_conserving":
+        from cedes.coupling.step import _reduced_resistance
+        solve = make_flux_evaluate(_reduced_resistance(ctx["R_phys"], exp.turns), Iy_disk)
     res, seen, direct, refine_failed = None, [], False, None
-    for k in range(1 + max(int(disk.n_refine), 0)):
-        shape = _shape_of(pp)
-        if res is None:
-            cur, seen = ie.continuation(tj, solver, I_e, Ip, c0.gamma, ie.initial_cp(Ip), F_edge, par, R0=R_c,
-                                        Z0=Z_c, sign_ip=sign, p_shape=shape, direct=True)
-            direct = bool(cur is not None and cur.meta.get("direct", False))
-            if cur is None or not cur.ok or abs(cur.Ip - Ip) > 1e-6 * max(abs(Ip), 1.0):
-                raise RuntimeError(f"disk start: no static equilibrium at {t_ms:.1f} ms (currents {seen})")
-        else:
-            # A refined shape is approached in up to three blends from the accepted one.
-            cur = None
-            for w in (1.0, 0.5, 0.25):
-                trial = ie.evaluate(tj, solver, I_e, Ip, res.gamma, res.c_p, F_edge, res.eq.psi_pl, res.eq.lam,
-                                    par, sign, p_shape=w * shape + (1.0 - w) * np.asarray(res.p_shape))
-                if trial.ok:
-                    cur = trial
+    # Flux-conserving passives change the pickup, so the plasma-current target is updated and resolved.
+    n_target = 3 if mode == "flux_conserving" else 1
+    target_iter = 0
+    for target_iter in range(n_target):
+        if target_iter > 0:
+            Iy_disk = seed_current(tj, par.seed(R_c, Z_c), Ip)
+            psi_disk_pl = plasma_flux(tj, solver, Iy_disk)
+            from cedes.coupling.step import _reduced_resistance
+            solve = make_flux_evaluate(_reduced_resistance(ctx["R_phys"], exp.turns), Iy_disk)
+            on_disk = chord_on_flux(psi_disk_pl + psi_ext, tj, sign, s_flat, np.zeros_like(s_flat), F_edge, channels)
+            if on_disk is None:
+                break
+            pp, p0, kin = chord_pressure(scfg, t_ms, on_disk, sign)
+            res = None
+        for k in range(1 + max(int(disk.n_refine), 0)):
+            shape = _shape_of(pp)
+            if res is None:
+                if solve is None:
+                    cur, seen = ie.continuation(tj, solver, I_e, Ip, c0.gamma, ie.initial_cp(Ip), F_edge, par,
+                                                R0=R_c, Z0=Z_c, sign_ip=sign, p_shape=shape, direct=True)
+                    direct = bool(cur is not None and cur.meta.get("direct", False))
+                else:
+                    cur = solve(tj, solver, I_e, Ip, c0.gamma, ie.initial_cp(Ip), F_edge, psi_disk_pl, 1.0, par,
+                                sign, p_shape=shape)
+                    seen, direct = [float(Ip)], True
+                if cur is None or not cur.ok or abs(float(cur.eq.Ip) - Ip) > 1e-3 * max(abs(Ip), 1.0):
+                    raise RuntimeError(f"disk start: no static equilibrium at {t_ms:.1f} ms (currents {seen})")
+            else:
+                # A refined shape is approached in up to three blends from the accepted one.
+                cur = None
+                ev = ie.evaluate if solve is None else solve
+                for w in (1.0, 0.5, 0.25):
+                    trial = ev(tj, solver, I_e, Ip, res.gamma, res.c_p, F_edge, res.eq.psi_pl, res.eq.lam,
+                               par, sign, p_shape=w * shape + (1.0 - w) * np.asarray(res.p_shape))
+                    if trial.ok:
+                        cur = trial
+                        break
+                if cur is None:
+                    refine_failed = k
                     break
-            if cur is None:
+            if rp_ok:
+                cur = ie.fit_position(tj, solver, I_e, cur, rp, F_edge, par, sign, solve=solve)
+            # Pressure last: it is measured, while RP this early may sit outside what γ can reach.
+            cur = ramp_pressure(tj, solver, I_e, cur, p0, F_edge, par, sign, solve=solve)
+            on_eq = chord_on_flux(cur.eq.psi, tj, sign, np.asarray(cur.spec.s_nodes),
+                                  np.asarray(cur.spec.ffprime) * cur.eq.lam, F_edge, channels)
+            if on_eq is None:
+                if res is None:
+                    raise RuntimeError(f"disk start: the C0 surfaces at {t_ms:.1f} ms are not usable")
                 refine_failed = k
                 break
-        if rp_ok:
-            cur = ie.fit_position(tj, solver, I_e, cur, rp, F_edge, par, sign)
-        # Pressure last: it is measured, while RP this early may sit outside what γ can reach.
-        cur = ramp_pressure(tj, solver, I_e, cur, p0, F_edge, par, sign)
-        on_eq = chord_on_flux(cur.eq.psi, tj, sign, np.asarray(cur.spec.s_nodes),
-                              np.asarray(cur.spec.ffprime) * cur.eq.lam, F_edge, channels)
-        if on_eq is None:
-            if res is None:
-                raise RuntimeError(f"disk start: the C0 surfaces at {t_ms:.1f} ms are not usable")
-            refine_failed = k
+            res = cur
+            passes.append({"source": f"c0_pass{k}", "rho_ch": on_eq["rho_ch"], "s_ch": on_eq["s_ch"],
+                           "p0_target_Pa": p0, "p0_eq_Pa": ie.axis_pressure(res),
+                           "pressure_error": res.meta.get("pressure_error"),
+                           "gamma": res.gamma, "lam": float(res.eq.lam), "R_in": res.R_in, "R_out": res.R_out,
+                           "area": res.area, "R_cur": res.R_cur, "R_A": on_eq["R_A"], "Z_A": on_eq["Z_A"],
+                           "Ip_target_A": float(Ip), "target_iter": target_iter})
+            pp, p0, kin = chord_pressure(scfg, t_ms, on_eq, sign)
+            passes[-1].update({"p0_next_Pa": p0, "Te0_eV": float(kin["Te"][0]), "ne0": float(kin["ne"][0])})
+        if mode != "flux_conserving" or res is None or getattr(res.eq, "I_e", None) is None:
             break
-        res = cur
-        passes.append({"source": f"c0_pass{k}", "rho_ch": on_eq["rho_ch"], "s_ch": on_eq["s_ch"],
-                       "p0_target_Pa": p0, "p0_eq_Pa": ie.axis_pressure(res),
-                       "pressure_error": res.meta.get("pressure_error"),
-                       "gamma": res.gamma, "lam": float(res.eq.lam), "R_in": res.R_in, "R_out": res.R_out,
-                       "area": res.area, "R_cur": res.R_cur, "R_A": on_eq["R_A"], "Z_A": on_eq["Z_A"]})
-        pp, p0, kin = chord_pressure(scfg, t_ms, on_eq, sign)
-        passes[-1].update({"p0_next_Pa": p0, "Te0_eV": float(kin["Te"][0]), "ne0": float(kin["ne"][0])})
+        ip_exp = float(np.interp(t_ms, exp.t_ms, exp.Ip))
+        pick = float(ctx["sensor"].pickup(np.asarray(res.eq.I_e)[13:]))
+        Ip_new = ip_exp - pick
+        res.meta["pickup_A"] = pick
+        res.meta["Ip_target_A"] = float(Ip)
+        if abs(Ip_new - Ip) <= 1e-3 * max(abs(Ip), 1.0):
+            break
+        Ip = float(Ip_new)
     res.meta.update({"trigger": "manual", "disk": True, "direct": direct, "ladder": seen, "rp_ok": bool(rp_ok),
-                     "RP_m": rp, "refine_failed_pass": refine_failed})
+                     "RP_m": rp, "refine_failed_pass": refine_failed, "passives": mode,
+                     "target_iter": target_iter})
     info = {
         "t_ms": float(t_ms), "Ip_A": Ip, "R_c": float(R_c), "Z_c": float(Z_c), "radius_m": float(disk.radius_m),
         "j_disk_A_m2": Ip / (np.pi * float(disk.radius_m) ** 2),

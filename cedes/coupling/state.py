@@ -53,6 +53,17 @@ class State:
     # FF' of the outer fixed point before the sawtooth clamp, on a uniform s mesh.
     # The next step's outer iteration converges back to it, so it starts there.
     ff_fp: np.ndarray | None = None
+    # Gauge offset of the current-diffusion edge value, u_b − (−σ ψ_B). Kept after the
+    # ramp-up Ip boundary closes so the plasma current does not jump at the window edge.
+    ip_bc_delta: float = 0.0
+    # Limiter sample (logsumexp weight) of the last accepted equilibrium, and the
+    # ray-monotonic set that produced it. −1 until the first accepted step.
+    lim_idx: int = -1
+    lim_ok: np.ndarray | None = None
+    # No sawtooth crash is tested while the time is below this (physical ms).
+    saw_until_ms: float = -1.0
+    # First current-quench time [ms]. NaN until the shot trace or the live gap sets it.
+    t_cq_ms: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -72,10 +83,13 @@ class State:
             yaml_text=np.array(self.yaml_text), table_hash=np.array(self.table_hash),
             version=np.array(__version__),
             fit_x=self.fit_x, fit_err=self.fit_err, rho_mix=self.rho_mix, dt_prev=self.dt_prev,
+            ip_bc_delta=self.ip_bc_delta, lim_idx=int(self.lim_idx), saw_until_ms=self.saw_until_ms,
+            t_cq_ms=self.t_cq_ms,
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
             **({} if self.ne_shape is None else {"ne_shape": self.ne_shape}),
+            **({} if self.lim_ok is None else {"lim_ok": np.asarray(self.lim_ok)}),
         )
         return path
 
@@ -105,4 +119,9 @@ class State:
             x_prev=z["x_prev"] if "x_prev" in z.files else None,
             dt_prev=float(z["dt_prev"]) if "dt_prev" in z.files else 1.0,
             ff_fp=z["ff_fp"] if "ff_fp" in z.files else None,
+            ip_bc_delta=float(z["ip_bc_delta"]) if "ip_bc_delta" in z.files else 0.0,
+            lim_idx=int(z["lim_idx"]) if "lim_idx" in z.files else -1,
+            lim_ok=np.asarray(z["lim_ok"]) if "lim_ok" in z.files else None,
+            saw_until_ms=float(z["saw_until_ms"]) if "saw_until_ms" in z.files else -1.0,
+            t_cq_ms=float(z["t_cq_ms"]) if "t_cq_ms" in z.files else float("nan"),
         )
