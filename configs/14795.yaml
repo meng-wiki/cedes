@@ -89,15 +89,15 @@ startup:
 rampup:
   # 开关 2 在 14795 上由“平台后 50 ms”强制（约 844 ms），之后是平顶；IP_REF 平顶约到 1220 ms，再往后是下降段。
   t_end_ms: 1220
-  # 手动分段（同参考模拟用固定时钟）：0–500 ms 只有电路，500–540 ms 击穿段（相 B，等离子体是
-  # 下面 disk 的均匀电流圆盘，Ip = IP_EXP − 拾取），540 ms 由圆盘初猜解第一个自由边界平衡并开始
+  # 手动分段（同参考模拟用固定时钟）：0–500 ms 只有电路，500–520 ms 击穿段（相 B，等离子体是
+  # 下面 disk 的均匀电流圆盘，Ip = IP_EXP − 拾取），520 ms 由圆盘初猜解第一个自由边界平衡并开始
   # 爬升段，800 ms 起平顶段（rampup.flattop 在 flattop_blend_ms 内过渡进来）。
   # 1200 ms 起下降段：线圈电流仍用实验值（CS 为主），Ip 由电路和电流扩散下降，不把 Ip 设成实验曲线；
   # k_σ 继续按解释模式贴合成 Ip。平顶末把状态写到 checkpoint_flattop，下降段可从那里续跑。
   # 结束时刻取炮文件里 Ip 已经明显掉下去的采样：1426.5→1430.5 ms 从 148 kA 掉到 4 kA，停在 1430 ms。
   # 这条路径不用开关 1/开关 2 的判据；mode: auto 回到判据切换（switch1、switch2 两段仍有效）。
-  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, rampdown_ms: 1200, end_ms: 1430, flattop_blend_ms: 20}
-  # 均匀电流圆盘：半径 radius_m，中心默认取相 B 在 540 ms 的中心（RP/Z 有效后跟测量）。
+  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 520, flattop_ms: 800, rampdown_ms: 1200, end_ms: 1430, flattop_blend_ms: 20}
+  # 均匀电流圆盘：半径 radius_m，中心默认取相 B 在 520 ms 的中心（RP/Z 有效后跟测量）。
   # n_refine：在解出的磁面上重映 15 道 ρ、重算 p′ 形状再解的次数。14795 取 0：p′ 集中在 ρ>0.8，换形状后
   # 静态解只在把新旧形状按 1/4 混合时收敛，压强也只到目标的 56%；第一步本来就按 C0 磁面重映、5 ms 内过渡。
   disk: {radius_m: 0.25, n_refine: 0}
@@ -127,10 +127,10 @@ rampup:
       outer_max_iter: 16
       outer_accept: 0.03
     vs_pid:
-      # start_ms 之前 VS 用测量电流，与相 A/B 一致。手动分段从 540 ms 的第一个自由边界平衡起就闭环
-      # （原来 558 ms）：540–558 ms 开环时 Z_A 漂到 +20–30 mm，558 ms 一闭环 VS 电流就跳到约 −8.5 kA·匝。
+      # start_ms 之前 VS 用测量电流，与相 A/B 一致。手动分段从 520 ms 的第一个自由边界平衡起就闭环
+      # （原先 540 ms，再早是 558 ms）：540–558 ms 开环时 Z_A 漂到 +20–30 mm，558 ms 一闭环 VS 电流就跳到约 −8.5 kA·匝。
       measured_before_start: true
-      start_ms: 540
+      start_ms: 520
     transport:
       te_shape: analytic
       # 去掉 σ 修正后 Te 形状决定欧姆电导，回到默认 α=2、β=1（S6 的 β=2 是配 σ 修正为 R_out 选的）。

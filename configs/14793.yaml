@@ -92,7 +92,7 @@ rampup:
   # 手动分段与 14795 相同（圆盘半径 0.25 m、k_σ 上限 4 不另调）。下降段结束时刻按本炮 CSV：
   # 1416.5→1419.5 ms Ip 从 158 kA 掉到 4.5 kA，停在 1420 ms。
   t_end_ms: 1420
-  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 540, flattop_ms: 800, rampdown_ms: 1200, end_ms: 1420, flattop_blend_ms: 20}
+  phases: {mode: manual, breakdown_ms: 500, rampup_ms: 520, flattop_ms: 800, rampdown_ms: 1200, end_ms: 1420, flattop_blend_ms: 20}
   disk: {radius_m: 0.25, n_refine: 0}
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
@@ -119,9 +119,9 @@ rampup:
       outer_max_iter: 16
       outer_accept: 0.03
     vs_pid:
-      # 与 14795 相同：从 540 ms 的第一个自由边界平衡起闭环。
+      # 与 14795 相同：从 520 ms 的第一个自由边界平衡起闭环。
       measured_before_start: true
-      start_ms: 540
+      start_ms: 520
     transport:
       te_shape: analytic
       # α=2、β=1，与 configs/14795.yaml 相同（去掉 σ 修正后回到默认形状）。
