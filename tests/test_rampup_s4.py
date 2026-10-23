@@ -84,7 +84,7 @@ def test_step_config_merges_without_touching_shot_config():
     assert sc.get("solver", "lam_tol") == 0.5 and sc.get("solver", "ip_range_kA") == [5, 800]
     assert sc.get("solver", "newton_max_iter") == cfg.get("solver", "newton_max_iter")
     assert cfg.get("solver", "lam_tol", default=None) is None
-    assert vs_measured(sc.get("vs_pid"), 520.0) and not vs_measured(sc.get("vs_pid"), 560.0)
+    assert vs_measured(sc.get("vs_pid"), 519.0) and not vs_measured(sc.get("vs_pid"), 520.0)
     assert not vs_measured(cfg.get("vs_pid"), 520.0)
 
 
