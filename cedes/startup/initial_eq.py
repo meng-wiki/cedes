@@ -237,16 +237,20 @@ def set_pressure(tables, solver, I_e, res: C0Result, p0: float, F_edge: float, p
 
 
 def fit_position(tables, solver, I_e, res: C0Result, R_target: float, F_edge: float, par: C0Params,
-                 sign_ip: float = 1.0, tol_m: float = 0.01, max_eval: int = 8) -> C0Result:
-    """M2: γ so that the current centroid matches ``R_target``; bounded secant from the current solution."""
+                 sign_ip: float = 1.0, tol_m: float = 0.01, max_eval: int = 8, solve=None) -> C0Result:
+    """M2: γ so that the current centroid matches ``R_target``; bounded secant from the current solution.
+
+    ``solve`` replaces ``evaluate`` (the flux-conserving C0 uses the same secant on its own solve).
+    """
+    ev = evaluate if solve is None else solve
     lo, hi = par.gamma_bounds
     best = res
     pts = [(res.gamma, res.R_cur - R_target)]
     g = float(np.clip(res.gamma * (2.0 if pts[0][1] > 0 else 0.5), lo, hi))
     base = res
     for _ in range(max_eval):
-        r = evaluate(tables, solver, I_e, res.Ip, g, res.c_p, F_edge, base.eq.psi_pl, base.eq.lam, par, sign_ip,
-                     p_shape=res.p_shape)
+        r = ev(tables, solver, I_e, res.Ip, g, res.c_p, F_edge, base.eq.psi_pl, base.eq.lam, par, sign_ip,
+               p_shape=res.p_shape)
         if not r.ok:
             # step back halfway towards the last good γ
             g = 0.5 * (g + pts[-1][0])

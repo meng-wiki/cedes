@@ -1,5 +1,7 @@
 """Vertical-stability voltage law."""
 
+import pytest
+
 from cedes.control.vs_pid import PidState, vs_voltage
 
 
@@ -17,6 +19,27 @@ def test_first_step_has_no_derivative_and_no_slew():
     # e = 0 - 0.01 = -0.01, |e| > 1 mm, d = 0, V = sign * kp * e = -5
     assert abs(v - (-5.0)) < 1e-9
     assert st.fresh is False
+
+
+def test_saturated_error_does_not_wind_the_integrator():
+    cfg = dict(CFG, ki=1.0e5, kp=1.0e4, kd=0.0, slew_v_per_ms=1.0e6)
+    # Large positive error (Z below the reference): the voltage saturates at +vmax.
+    v, st = vs_voltage(PidState(), Z_A=-0.05, t_ms=800.0, dt_ms=1.0, cfg=cfg)
+    assert v == pytest.approx(150.0)
+    held = st.integral
+    v2, st2 = vs_voltage(st, Z_A=-0.05, t_ms=801.0, dt_ms=1.0, cfg=cfg)
+    assert v2 == pytest.approx(150.0)
+    assert st2.integral == pytest.approx(held)
+
+
+def test_gain_schedule_scales_with_ip():
+    from cedes.control.vs_pid import scale_gains
+    cfg = dict(CFG, ki=100.0, gain_schedule={"ip_ref_A": 5.0e5, "min": 0.3})
+    low = scale_gains(cfg, 1.0e5)
+    assert low["kp"] == pytest.approx(CFG["kp"] * 0.3)
+    assert low["ki"] == pytest.approx(100.0 * 0.3)
+    full = scale_gains(cfg, 8.0e5)
+    assert full["kp"] == pytest.approx(CFG["kp"])
 
 
 def test_deadband():

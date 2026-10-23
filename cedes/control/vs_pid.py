@@ -22,6 +22,26 @@ class PidState:
         return cls(float(a[0]), float(a[1]), float(a[2]), float(a[3]), bool(a[4] > 0.5))
 
 
+def scale_gains(cfg: dict, ip: float) -> dict:
+    """Multiply kp, ki, kd by clip(|Ip| / ip_ref, min, 1). No schedule: the same dict.
+
+    The vertical force on a displaced plasma scales with Ip, so a fixed gain
+    gets relatively larger as the current falls. Only the ramp-down config sets
+    ``gain_schedule``.
+    """
+    gs = cfg.get("gain_schedule") if isinstance(cfg, dict) else None
+    if not gs:
+        return cfg
+    ref = float(gs.get("ip_ref_A", 5.0e5))
+    floor = float(gs.get("min", 0.3))
+    s = float(min(max(abs(float(ip)) / ref if ref else 1.0, floor), 1.0))
+    out = dict(cfg)
+    for key in ("kp", "ki", "kd"):
+        if key in out:
+            out[key] = float(out[key]) * s
+    return out
+
+
 def vs_voltage(state: PidState, Z_A: float, t_ms: float, dt_ms: float, cfg: dict) -> tuple[float, PidState]:
     start = float(cfg.get("start_ms", 558.0))
     if t_ms < start:
@@ -48,7 +68,11 @@ def vs_voltage(state: PidState, Z_A: float, t_ms: float, dt_ms: float, cfg: dict
         deriv = state.deriv + alpha * (raw - state.deriv)
         fresh = False
         apply_slew = True
-    integ = state.integral + e * dt_ms * 1.0e-3
+    integ_new = state.integral + e * dt_ms * 1.0e-3
+    raw = sign * (kp * e + ki * integ_new + kd * deriv)
+    # Saturated, and the error points further into the saturation: do not integrate.
+    hold = (raw > vmax and sign * e > 0.0) or (raw < -vmax and sign * e < 0.0)
+    integ = state.integral if hold else integ_new
     command = sign * (kp * e + ki * integ + kd * deriv)
     command = min(max(command, -vmax), vmax)
     if apply_slew:
@@ -107,7 +131,10 @@ def command(Z_A, p):
     dt = jnp.where(q["dt_ms"] > 0, q["dt_ms"], 1.0)
     raw = (e - q["error"]) / dt
     deriv = jnp.where(q["use_deriv"] > 0.5, q["deriv"] + q["alpha"] * (raw - q["deriv"]), 0.0)
-    integ = q["integral"] + e * q["dt_ms"] * 1.0e-3
+    integ_new = q["integral"] + e * q["dt_ms"] * 1.0e-3
+    raw = q["sign"] * (q["kp"] * e + q["ki"] * integ_new + q["kd"] * deriv)
+    hold = ((raw > q["vmax"]) & (q["sign"] * e > 0.0)) | ((raw < -q["vmax"]) & (q["sign"] * e < 0.0))
+    integ = jnp.where(hold, q["integral"], integ_new)
     v = q["sign"] * (q["kp"] * e + q["ki"] * integ + q["kd"] * deriv)
     v = jnp.clip(v, -q["vmax"], q["vmax"])
     v = jnp.clip(v, q["slew_lo"], q["slew_hi"])

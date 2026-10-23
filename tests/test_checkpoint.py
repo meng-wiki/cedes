@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from cedes.control.vs_pid import PidState
 from cedes.coupling.state import State
@@ -20,6 +21,8 @@ def _state():
         alpha_te=2.0, beta_te=1.5, te0=700.0, ne0=1e19, r0=1.2, t0_ms=800.0,
         R_A=0.84, Z_A=-0.007, psi_A=0.07, psi_B=0.01, sign_ip=1.0, F_edge=0.6,
         ip=4.8e5, yaml_text="shot: 1", table_hash="abc",
+        ip_bc_delta=1.5e-3, lim_idx=4, lim_ok=np.array([True, False, True]),
+        saw_until_ms=810.0, t_cq_ms=1416.5,
     )
 
 
@@ -34,3 +37,7 @@ def test_roundtrip(tmp_path):
     assert abs(got.lam - src.lam) < 1e-12
     assert abs(got.pid.voltage - 3.0) < 1e-12
     assert got.table_hash == "abc"
+    assert got.ip_bc_delta == pytest.approx(1.5e-3)
+    assert got.lim_idx == 4 and got.lim_ok.tolist() == [True, False, True]
+    assert got.saw_until_ms == pytest.approx(810.0)
+    assert got.t_cq_ms == pytest.approx(1416.5)

@@ -104,6 +104,12 @@ class StepRecord:
     rho_q1: float = 0.0
     s1: float = 0.0
     s_pol: float = 0.0
+    n_lam_reject: int = 0
+    # 2π dδ/dt: loop voltage the circuits do not provide while Ip is an boundary value.
+    # A diagnostic, the same kind of quantity as k_σ, not a voltage the supplies apply.
+    v_miss: float = 0.0
+    ip_bc: bool = False
+    post_cq: bool = False
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -134,7 +140,87 @@ def _reduced_resistance(R_phys, turns):
 
 
 class _NotAccepted(Exception):
-    pass
+    """This outer-iteration trial is not a usable equilibrium. The step itself may still be."""
+
+    def __init__(self, message, lam: bool = False):
+        super().__init__(message)
+        self.lam = bool(lam)
+
+
+def first_current_quench(t_ms, ip, drop: float = 0.30, window_ms: float = 2.0):
+    """Earliest time at which |IP_EXP| falls by more than ``drop`` within the next ``window_ms``.
+
+    The window looks forward, so a one-sample spike at the start of the collapse
+    (14794 at 1376 ms) does not push the detection past the spike. None if the
+    trace never falls that fast.
+    """
+    t = np.asarray(t_ms, dtype=np.float64)
+    y = np.abs(np.asarray(ip, dtype=np.float64))
+    if t.size < 2:
+        return None
+    j = np.searchsorted(t, t + float(window_ms) - 1e-6)
+    ok = j < t.size
+    i = np.nonzero(ok)[0]
+    if i.size == 0:
+        return None
+    base = y[i]
+    later = y[j[i]]
+    hit = (base > 1.0) & ((base - later) / np.maximum(base, 1.0) > float(drop))
+    if not np.any(hit):
+        return None
+    return float(t[i[int(np.flatnonzero(hit)[0])]])
+
+
+def ip_boundary(a0, a1, u_b, delta, i_target, w):
+    """2D response (a0', a1') and the 1D edge value for one current-diffusion gauge.
+
+    ``i_target`` is None outside the ramp-up window: δ is held and both the
+    equilibrium and the diffusion keep the current ``a0 + a1 (u_b + δ)``.
+    Inside the window ``w = dt / (τ + dt)`` blends that gauge toward ``I_t``
+    (``w = 1`` is the hard Ip boundary). Returns ``(a0', a1', u_b1, δ_new)``.
+    """
+    u_b = float(u_b)
+    delta = float(delta)
+    if i_target is None:
+        ub1 = u_b + delta
+        return float(a0) + float(a1) * delta, float(a1), ub1, ub1 - u_b
+    if abs(float(a1)) < 1e-8:
+        raise StepError("Ip boundary needs a non-zero current-diffusion response a1")
+    wt = float(w)
+    a0p = (1.0 - wt) * (float(a0) + float(a1) * delta) + wt * float(i_target)
+    a1p = (1.0 - wt) * float(a1)
+    ub1 = (1.0 - wt) * (u_b + delta) + wt * (float(i_target) - float(a0)) / float(a1)
+    return a0p, a1p, ub1, ub1 - u_b
+
+
+def rescue_continuous(ip0, ip1, rout0, rout1, dt_ms: float) -> bool:
+    """A rescue-accepted step may not jump the current or the outer radius."""
+    limit = 0.005 * abs(float(ip0)) * max(float(dt_ms) / 0.25, 1.0)
+    return abs(float(ip1) - float(ip0)) <= limit and abs(float(rout1) - float(rout0)) <= 0.01
+
+
+def keep_previous_contact(prev_idx: int, new_idx: int, signed_prev: float, signed_new: float,
+                          psi_span: float, eps_frac: float = 2.0e-3) -> bool:
+    """True when a new limiter sample does not clear the old one by ``eps_frac`` of |ψ_A − ψ_B|."""
+    if int(prev_idx) < 0 or int(new_idx) == int(prev_idx):
+        return False
+    return (float(signed_new) - float(signed_prev)) < float(eps_frac) * abs(float(psi_span))
+
+
+def _locate_pinned(psi, tables, sign_ip, lim_ok):
+    """``_locate`` with the limiter set already chosen. The outer iteration does not switch it."""
+    has, R_A, Z_A, psi_A, xpts, valid = find_critical(
+        psi, tables.R, tables.Z, tables.inside_limiter, sign_ip,
+        x_search_region=tables.x_search_region,
+    )
+    psi_B, diverted, mask, psiN = lcfs_and_mask(
+        psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
+        has, R_A, Z_A, psi_A, xpts, valid, sign_ip, lim_ok=lim_ok,
+    )
+    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok
+
+
+_locate_pinned_jit = jax.jit(_locate_pinned)
 
 
 def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True,
@@ -161,7 +247,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
                                extrapolate=False, voltages=voltages)
             raise StepError(str(exc)) from exc
         outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
-                 "n_newton_tot": int(ev["out"].n_newton)}
+                 "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject)}
         mix = float(cfg.get("solver", "commit_mix", default=0.25))
     elif mode == "anderson":
         ev, outer = _outer_loop(ctx, state, extrapolate)
@@ -171,27 +257,174 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     return _finish(ctx, state, ev, outer, mix)
 
 
+def _hold_fit(fit_st, prev, spec):
+    """Keep the scalar at the value it had when the hold started."""
+    x = float(spec.x_init) if prev is None else float(prev.x)
+    return FitState(x=x, e_f=fit_st.e_f)
+
+
+def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
+    """Ramp-up window in which Ip is a boundary value and k_σ stays put.
+
+    The missing loop voltage is reported as ``v_miss``. It is not applied to a coil.
+    Predictive runs have no measured Ip, so the block is an error there.
+    """
+    block = cfg.get("ip_bc", default=None)
+    if block in (None, False) or (isinstance(block, str) and block.lower() in ("off", "false", "none")):
+        return None
+    if not isinstance(block, dict):
+        raise ValueError("ip_bc must be a mapping with end_ms")
+    if run_mode(cfg) == "predictive":
+        raise ValueError("ip_bc prescribes the measured plasma current; predictive mode does not read it")
+    start = block.get("start_ms", None)
+    if start is None:
+        start = cfg.get("rampup", "phases", "rampup_ms", default=None)
+    if start is None:
+        raise ValueError("ip_bc.start_ms is required when rampup.phases.rampup_ms is absent")
+    start, end = float(start), float(block["end_ms"])
+    smooth = float(block.get("smooth_ms", 3.0) or 0.0)
+    tau = float(block.get("tau_ms", 0.0) or 0.0)
+    in_window = start - 1e-9 <= float(t_next) <= end + 1e-9
+    i_target = None
+    if in_window:
+        times = float(t_next) + np.linspace(-0.5, 0.5, 7) * smooth
+        i_target = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times])))
+    return {
+        "in_window": in_window, "i_target": i_target,
+        "w": float(dt_ms) / (tau + float(dt_ms)),
+        "freeze_fit": bool(block.get("freeze_fit", True)) and in_window,
+        "delta": float(getattr(state, "ip_bc_delta", 0.0) or 0.0),
+        "start_ms": start, "end_ms": end,
+    }
+
+
+def _cq_setup(cfg, experiment, state, t_next):
+    """Quench time from the shot trace, then the live |IP_EXP − pickup| gap.
+
+    After that time the coil currents are extrapolated, Thomson data stay at
+    t_cq and k_σ is not fitted. The interval is a continuation, not a comparison
+    with the experiment, and it is not a disruption predictor.
+    """
+    block = cfg.get("cq", default=None)
+    if block in (False,) or (isinstance(block, str) and block.lower() in ("off", "false", "none")):
+        block = None
+    stored = float(getattr(state, "t_cq_ms", float("nan")))
+    if not block and not np.isfinite(stored):
+        return float("nan"), False, float(t_next)
+    block = block or {}
+    raw = getattr(experiment, "_exp", experiment)
+    t_cq = stored
+    if not np.isfinite(t_cq):
+        # Ignore the breakdown: a 30 % dip while Ip is still being established is not the quench.
+        floor = float(block.get("not_before_ms", 1000.0))
+        tt = np.asarray(raw.t_ms, dtype=np.float64)
+        yy = np.asarray(raw.Ip, dtype=np.float64)
+        keep = tt >= floor
+        found = None if not np.any(keep) else first_current_quench(
+            tt[keep], yy[keep], drop=float(block.get("drop_frac", 0.30)),
+            window_ms=float(block.get("window_ms", 2.0)))
+        t_cq = float("nan") if found is None else float(found)
+    pickup = float(getattr(experiment, "offset", 0.0))
+    ip_exp = float(np.interp(float(t_next), np.asarray(raw.t_ms, dtype=np.float64),
+                             np.asarray(raw.Ip, dtype=np.float64)))
+    frac = float(block.get("ip_frac", 0.7))
+    if abs(float(state.ip)) > 1.0e3 and abs(ip_exp - pickup) < frac * abs(float(state.ip)):
+        t_cq = float(t_next) if not np.isfinite(t_cq) else min(float(t_cq), float(t_next))
+    post = bool(np.isfinite(t_cq) and float(t_next) > float(t_cq))
+    t_kin = min(float(t_next), float(t_cq)) if post else float(t_next)
+    return float(t_cq) if np.isfinite(t_cq) else float("nan"), post, t_kin
+
+
+def _contact_pin(state, tables):
+    """Limiter set for this step. A new contact is kept only if it clears the old one."""
+    ie = np.asarray(state.I_e)
+    if ie.size < 14 or getattr(tables, "limiter_samples", None) is None:
+        return None
+    psi_ext = np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
+    psi = np.asarray(state.psi_pl) + psi_ext
+    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(state.sign_ip)))
+    has, _R_A, _Z_A, psi_A, psi_B, _diverted, _mask, _psiN, lim_ok = loc
+    if not bool(has):
+        return None
+    lim_ok = np.asarray(lim_ok, dtype=bool)
+    samples = np.asarray(tables.limiter_samples)
+    flux = np.asarray(_sample_psi_jit(
+        jnp.asarray(psi), tables.R, tables.Z, samples[:, 0], samples[:, 1]))
+    signed = float(state.sign_ip) * flux
+    scored = np.where(lim_ok, signed, -1.0e30)
+    new_idx = int(np.argmax(scored))
+    prev = int(getattr(state, "lim_idx", -1))
+    prev_ok = getattr(state, "lim_ok", None)
+    span = abs(float(psi_A) - float(psi_B))
+    old_flux = float(signed[prev]) if 0 <= prev < signed.size else -1.0e30
+    if prev_ok is not None and keep_previous_contact(prev, new_idx, old_flux, float(signed[new_idx]), span):
+        return np.asarray(prev_ok, dtype=bool), int(prev)
+    return lim_ok, new_idx
+
+
+def _committed_mask(state, tables, lim_pin):
+    """Plasma mask of the equilibrium already committed, for a rescue step that must not retile it."""
+    ie = np.asarray(state.I_e)
+    if ie.size < 14:
+        return None
+    psi_ext = np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
+    psi = np.asarray(state.psi_pl) + psi_ext
+    if lim_pin is None:
+        loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(state.sign_ip)))
+    else:
+        loc = jax.device_get(_locate_pinned_jit(
+            jnp.asarray(psi), tables, float(state.sign_ip), jnp.asarray(lim_pin[0])))
+    if not bool(loc[0]):
+        return None
+    return np.asarray(loc[6])
+
+
+def _rout_of_state(state, tables) -> float:
+    """Outer major radius of the committed equilibrium, for the rescue continuity check."""
+    try:
+        ie = np.asarray(state.I_e)
+        psi_ext = np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
+        psi = np.asarray(state.psi_pl) + psi_ext
+        loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(state.sign_ip)))
+        has, R_A, Z_A, psi_A, psi_B, diverted, _mask, _psiN, _lim = loc
+        if not bool(has):
+            return float("nan")
+        ff = np.asarray(state.ffprime, dtype=np.float64)
+        geo = geometry_from_equilibrium(
+            jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
+            float(psi_A), float(psi_B), bool(diverted),
+            make_profile(np.asarray(state.s_ff), np.zeros_like(ff), ff, 1.0, float(state.F_edge)),
+            1.0,
+        )
+        return float(shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, float(R_A), float(Z_A))["R_out"])
+    except (ValueError, RuntimeError, IndexError):
+        return float("nan")
+
+
 def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages=None):
     from types import SimpleNamespace
     from cedes.config import require_alpha, require_beta
-    from cedes.control.vs_pid import law, vs_voltage
+    from cedes.control.vs_pid import law, scale_gains, vs_voltage
     from cedes.transport.ts import sample_ts
 
     sign = float(state.sign_ip)
     I_e = np.asarray(state.I_e, dtype=np.float64).copy()
     t_next = float(state.t_ms) + float(dt_ms)
-    v_phys, pid = vs_voltage(state.pid, state.Z_A, t_next, dt_ms, cfg.get("vs_pid", default={}) or {})
+    ipbc = _ip_bc_setup(cfg, experiment, state, t_next, dt_ms)
+    t_cq, post_cq, t_kin = _cq_setup(cfg, experiment, state, t_next)
+    vs_cfg = scale_gains(dict(cfg.get("vs_pid", default={}) or {}), state.ip)
+    v_phys, pid = vs_voltage(state.pid, state.Z_A, t_next, dt_ms, vs_cfg)
     turns = experiment.turns
     V_e = np.zeros_like(I_e)
     V_e[11] = v_phys / max(float(turns[11]), 1.0)
     ts_pt = sample_ts(
-        ts, t_next,
+        ts, t_kin,
         tau_ms=float(cfg.get("transport", "ts", "tau_ms", default=12.0)),
         eps_T=float(cfg.get("transport", "ts", "te_rel_err", default=0.10)),
         eps_n=float(cfg.get("transport", "ts", "ne_rel_err", default=0.15)),
         mode=str(cfg.get("transport", "ts", "mode", default="kernel")),
     )
-    knobs = _knobs(cfg, t_next)
+    knobs = _knobs(cfg, t_kin)
     coeff = coeff_from_cfg(cfg)
     knobs["zeff"] = zeff_of(coeff)
     predictive = run_mode(cfg) == "predictive"
@@ -217,6 +450,10 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
         spec = _ecrh_gate(spec, experiment, t_next)
         fit_st = fit_update(spec, prev, err, dt_ms)
+        # The ramp-up window is short of flux, not of conductivity. After the
+        # current collapses, k_σ is not asked to follow a current the model does not have.
+        if (ipbc is not None and ipbc["freeze_fit"]) or post_cq:
+            fit_st = _hold_fit(fit_st, prev, spec)
         knobs["sigma_scale"] = spec.sigma_base
         if spec.scalar == "chi_shape":
             knobs["chi_c"] = fit_st.x
@@ -232,7 +469,6 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     if ohmic and f_start is None:
         f_start = _analytic_shape(alpha_te, beta_te)
     saw = _sawtooth_cfg(cfg)
-    vs_cfg = cfg.get("vs_pid", default={}) or {}
     vs_mode = _vs_mode(vs_cfg, cfg)
     vs_newton = None
     if vs_mode == "newton":
@@ -252,6 +488,16 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         if float(np.max(np.abs(ne_shape - target))) < 1e-4:
             ne_shape = None
     I_known = experiment.coils_at(t_next)
+    if post_cq:
+        # Measured coil currents after the quench contain the vessel's response to a
+        # collapse this plasma does not have. Follow the pre-quench slope, and stop
+        # extrapolating after max_extrap_ms.
+        cq = cfg.get("cq", default=None) or {}
+        span = float(cq.get("trend_ms", 5.0))
+        cap = float(cq.get("max_extrap_ms", 10.0))
+        dt_ext = min(max(t_next - float(t_cq), 0.0), cap)
+        I_c = experiment.coils_at(float(t_cq))
+        I_known = I_c + (dt_ext / span) * (I_c - experiment.coils_at(float(t_cq) - span))
     n_known = 11
     if vs_measured(vs_cfg, t_next):
         # Before the controller starts the VS coil current is the measured one.
@@ -264,8 +510,12 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     channels = ts_channels(cfg)
     # ρ of the chord is the equilibrium already committed in ``state``, not the one this step solves.
     rho_ch_prev = _rho_channels_prev(state, tables, channels) if knobs.get("ts_chord") is not None else None
+    check_cont = bool(cfg.get("solver", "continuity_check", default=False))
+    freeze_mask = bool(cfg.get("solver", "freeze_mask", default=False))
+    lim_pin = _contact_pin(state, tables)
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
+        t_kin=t_kin, t_cq=t_cq, post_cq=post_cq,
         v_phys=v_phys, pid=pid, I_known=I_known, V_e=V_e, volt_idx=volt_idx,
         vs_cfg=vs_cfg, vs_turns=max(float(turns[11]), 1.0), vs_mode=vs_mode, vs_newton=vs_newton,
         pid0=state.pid,
@@ -279,6 +529,13 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
+        ipbc=ipbc, n_lam_reject=0,
+        lim_pin=lim_pin,
+        mask_pin=_committed_mask(state, tables, lim_pin) if freeze_mask else None,
+        freeze_mask=freeze_mask,
+        picard_only=bool(cfg.get("solver", "picard_only", default=False)),
+        continuity=check_cont,
+        rout_prev=_rout_of_state(state, tables) if check_cont else float("nan"),
     )
 
 
@@ -300,10 +557,18 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:13], I_e_iter[13:]))
     psi = np.asarray(psi_pl) + psi_ext
-    loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
+    pin = getattr(ctx, "lim_pin", None)
+    if pin is None:
+        loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
+    else:
+        loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     if not bool(has):
         raise StepError("no magnetic axis in the step map")
+    pinned_mask = getattr(ctx, "mask_pin", None)
+    if pinned_mask is not None:
+        # Rescue: the cell set stays the one of the committed equilibrium.
+        mask = pinned_mask
     geo = geometry_from_equilibrium(
         jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
         float(psi_A), float(psi_B), bool(diverted),
@@ -320,7 +585,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     kin_knobs = knobs if rho_ch is None or knobs.get("ts_chord") is None else {**knobs, "rho_ch": rho_ch}
     kin_in = ctx.kin_state
     kin = kinetic_at(
-        geo.rho, geo.s, ctx.t_next, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
+        geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
         kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
     )
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
@@ -347,7 +612,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         f_new = relax(ctx.f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
         kin_in = replace(kin_in, te_shape=f_new)
         kin = kinetic_at(
-            geo.rho, geo.s, ctx.t_next, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
+            geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
             kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
         sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
@@ -397,13 +662,23 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         # Iy_star = 2 Iy - Iy_prev only seeds the conductor-current guess; aim it at the last iterate.
         iy_prev_g = 2.0 * np.asarray(state.Iy) - np.asarray(guess["Iy"])
         lam_g = float(guess["lam"])
+    ipbc = getattr(ctx, "ipbc", None)
+    delta = 0.0 if ipbc is None else float(ipbc["delta"])
+    i_target = None if ipbc is None or not ipbc["in_window"] else ipbc["i_target"]
+    w_ip = 1.0 if ipbc is None else float(ipbc["w"])
+    # a0' and a1' do not depend on the edge value. u_b1 does, and ψ_B comes back
+    # from the Newton, so the diffusion boundary is applied after the solve.
+    # Passing u_b = 0 is enough for a0': outside the window the u_b terms cancel
+    # (a0' = a0 + a1 δ), and inside the window a0' and a1' do not use u_b at all.
+    a0_use, a1_use, _ub_plan, _delta_plan = ip_boundary(
+        pre["a0"], pre["a1"], 0.0, delta, i_target, w_ip)
     out = solve_coupled(
         tables, prof,
         psi_pl=psi_g, psi_pl_prev=psi_prev_g, lam=lam_g,
         I_e=np.asarray(state.I_e, dtype=np.float64), I_known_next=ctx.I_known, V_e=ctx.V_e, R_e=ctx.R_e,
         Iy=np.asarray(state.Iy), Iy_prev=iy_prev_g,
         idx_known=ctx.known, idx_unknown=ctx.unknown, dt=dt_ms * 1e-3,
-        a0=pre["a0"], a1=pre["a1"], sign_ip=sign, n_circ=13,
+        a0=a0_use, a1=a1_use, sign_ip=sign, n_circ=13,
         boundary={
             "R_A": R_A, "Z_A": Z_A, "psi_A": psi_A, "psi_B": psi_B,
             "mask": pre["mask"], "diverted": pre["diverted"], "lim_ok": pre["lim_ok"],
@@ -426,8 +701,15 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             f"rms {rms:.3e}, Ip {out.Ip:.4e}, lam {out.lam:.4f}, n {out.n_newton})"
         )
     if abs(out.lam - 1.0) > float(cfg.get("solver", "lam_tol", default=0.2)):
-        raise StepError(f"current multiplier λ={out.lam:.3f} left the trusted range")
-    u_new = np.asarray(_dirichlet_u_jit(w0, w1, -sign * float(out.psi_B)))
+        # An intermediate (inexact) pass may sit far from λ = 1 because Anderson
+        # extrapolated a bad FF'. That trial is rejected; the accepted pass is not.
+        msg = f"current multiplier λ={out.lam:.3f} left the trusted range"
+        if newton_iter is not None:
+            raise _NotAccepted(msg, lam=True)
+        raise StepError(msg)
+    u_b = -sign * float(out.psi_B)
+    _a0p, _a1p, ub1, delta_new = ip_boundary(pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
+    u_new = np.asarray(_dirichlet_u_jit(w0, w1, ub1))
     ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
@@ -438,6 +720,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         "s_src": s_src, "u_new": u_new, "ff_new": ff_new, "I_new": I_new,
         "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok),
         "i_bs": pre["i_bs"], "pre": pre,
+        "delta": float(delta_new), "ip_bc": i_target is not None,
     }
 
 
@@ -548,15 +831,33 @@ def _outer_loop(ctx, state, extrapolate):
 
     def attempt(accel, beta):
         x = x_start.copy()
+        x_good = np.asarray(x_start, dtype=np.float64).copy()
         ev_prev = None
         res = np.inf
+        n_back = 0
         count[0] = 0
-        for k in range(max_it):
+        k = 0
+        while k < max_it:
             if ev_prev is None:
                 guess = {"psi_pl": unpack(x)[0], "Iy": iy_start, "lam": float(state.lam)}
             else:
                 guess = {"psi_pl": unpack(x)[0], "Iy": ev_prev["out"].Iy, "lam": ev_prev["out"].lam}
-            ev, gx = run_eval(x, guess, n_inner)
+            try:
+                ev, gx = run_eval(x, guess, n_inner)
+            except _NotAccepted as exc:
+                # λ of an intermediate pass is a property of that trial, not of the step.
+                # Step halfway back to the last accepted trial and drop the Anderson history.
+                moved = float(np.max(np.abs(np.asarray(x) - x_good))) > 0.0
+                if not exc.lam or not moved or n_back >= 3:
+                    if exc.lam:
+                        ctx.n_lam_reject += 1
+                    raise
+                n_back += 1
+                ctx.n_lam_reject += 1
+                x = 0.5 * (np.asarray(x, dtype=np.float64) + x_good)
+                if accel is not None:
+                    accel.reset()
+                continue
             count[0] += int(ev["out"].n_newton)
             res = max(blocks(gx - x))
             d_ip = d_ax = np.inf
@@ -565,6 +866,7 @@ def _outer_loop(ctx, state, extrapolate):
                 d_ip = abs(o.Ip - p.Ip) / max(abs(o.Ip), 1.0)
                 d_ax = float(np.hypot(o.R_A - p.R_A, o.Z_A - p.Z_A))
             ev_prev = ev
+            x_good = np.asarray(x, dtype=np.float64).copy()
             if res < tol and (k == 0 or (d_ip < ip_tol and d_ax < axis_tol)):
                 n = k + 1
                 if not ev["strict"]:
@@ -572,6 +874,7 @@ def _outer_loop(ctx, state, extrapolate):
                     n += 1
                 return ev, n, True, res
             x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
+            k += 1
         return ev_prev, max_it, False, res
 
     # After full commits the trajectory is smooth, so a linear extrapolation in
@@ -591,14 +894,17 @@ def _outer_loop(ctx, state, extrapolate):
     p_beta = float(cfg.get("solver", "picard_beta", default=0.3))
     count = [0]
     best = None
-    for accel, beta, picard in ((Anderson(m=m, beta=a_beta), a_beta, False), (None, p_beta, True)):
+    passes = ((None, p_beta, True),) if getattr(ctx, "picard_only", False) else (
+        (Anderson(m=m, beta=a_beta), a_beta, False), (None, p_beta, True))
+    for accel, beta, picard in passes:
         try:
             ev, n, ok, res = attempt(accel, beta)
         except _NotAccepted:
             continue
+        info = {"n_outer": n, "outer_conv": True, "outer_res": res, "picard": picard,
+                "n_newton_tot": count[0], "n_lam_reject": int(ctx.n_lam_reject)}
         if ok:
-            return ev, {"n_outer": n, "outer_conv": True, "outer_res": res, "picard": picard,
-                        "n_newton_tot": count[0]}
+            return ev, info
         if best is None or res < best[3]:
             best = (ev, n, picard, res, count[0])
         if res <= accept:
@@ -616,7 +922,7 @@ def _outer_loop(ctx, state, extrapolate):
             except _NotAccepted:
                 pass
         return ev, {"n_outer": n, "outer_conv": False, "outer_res": res, "picard": picard,
-                    "n_newton_tot": nt}
+                    "n_newton_tot": nt, "n_lam_reject": int(ctx.n_lam_reject)}
     raise StepError("outer iteration did not converge"
                     + ("" if best is None else f" (residual {best[3]:.3e})"))
 
@@ -634,14 +940,19 @@ def _finish(ctx, state, ev, outer, mix):
     p_ohm = float(np.sum(TWOPI * (u_new - u_old) / dt_s * dI))
     saw_hit = False
     rho_mix = ctx.rho_mix
-    if ctx.saw["mode"] == "clamp":
+    saw_until = float(getattr(state, "saw_until_ms", -1.0))
+    # A crash locks the trigger for min_period_ms of physical time, including halved substeps.
+    saw_locked = ctx.t_next < saw_until - 1e-9
+    if ctx.saw["mode"] == "clamp" and not saw_locked:
         u_new, rho_mix, saw_hit = saw_clamp(geo.rho, u_new, geo.Phi_b,
                                             ctx.saw["q_thr"], ctx.saw["q_after"])
+        if saw_hit:
+            saw_until = ctx.t_next + ctx.saw["min_period_ms"]
     kin_state = kin["state"]
     te_shape_c, ne_shape_c = kin_state.te_shape, kin_state.ne_shape
     rho_q1 = 0.0
     s1 = 0.0
-    if ctx.saw["mode"] == "kadomtsev":
+    if ctx.saw["mode"] == "kadomtsev" and not saw_locked:
         rho_h, q_h = saw_q_half(geo.rho, u_new, geo.Phi_b)
         s1 = shear_at_q1(rho_h, q_h)
         u_new, rmix, rho_q1, saw_hit = saw_kadomtsev(geo.rho, u_new, geo.Phi_b,
@@ -649,6 +960,7 @@ def _finish(ctx, state, ev, outer, mix):
                                                      ctx.saw["s_crit"])
         if saw_hit:
             rho_mix = rmix
+            saw_until = ctx.t_next + ctx.saw["min_period_ms"]
             # Mix the shapes; the Thomson point keeps fixing the amplitudes.
             if te_shape_c is not None:
                 te_shape_c = flatten(te_shape_c, geo.V, geo.rho, rmix)
@@ -701,7 +1013,14 @@ def _finish(ctx, state, ev, outer, mix):
         dt_prev=float(dt_ms),
         ff_fp=_on_geo(geo.s, ev["ff_new"], _s_fix())
         if (mix == 1.0 and not (saw_hit and ctx.saw["mode"] == "kadomtsev")) else None,
+        ip_bc_delta=float(ev.get("delta", getattr(state, "ip_bc_delta", 0.0))),
+        lim_idx=int(ctx.lim_pin[1]) if getattr(ctx, "lim_pin", None) else int(getattr(state, "lim_idx", -1)),
+        lim_ok=(np.asarray(ctx.lim_pin[0]) if getattr(ctx, "lim_pin", None) else getattr(state, "lim_ok", None)),
+        saw_until_ms=float(saw_until),
+        t_cq_ms=float(getattr(ctx, "t_cq", float("nan"))),
     )
+    delta_prev = float(getattr(state, "ip_bc_delta", 0.0))
+    v_miss = TWOPI * (float(new.ip_bc_delta) - delta_prev) / dt_s
     rec = StepRecord(
         t_ms=ctx.t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
         R_A=float(out.R_A), Z_A=float(out.Z_A), R_in=shape["R_in"], R_out=shape["R_out"],
@@ -724,6 +1043,9 @@ def _finish(ctx, state, ev, outer, mix):
         n_outer=int(outer["n_outer"]), outer_conv=bool(outer["outer_conv"]),
         outer_res=float(outer["outer_res"]), picard=bool(outer["picard"]),
         n_newton_tot=int(outer["n_newton_tot"]), saw=bool(saw_hit),
+        n_lam_reject=int(outer.get("n_lam_reject", 0)),
+        v_miss=float(v_miss), ip_bc=bool(ev.get("ip_bc", False)),
+        post_cq=bool(getattr(ctx, "post_cq", False)),
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
         s_pol=float(poloidal_area(geo.V, geo.R_geo_s)),
     )
@@ -741,6 +1063,16 @@ def _finish(ctx, state, ev, outer, mix):
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     if not (lo <= abs(out.Ip) <= hi):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
+    if getattr(ctx, "continuity", False) and not bool(outer.get("outer_conv", True)):
+        rout0 = float(getattr(ctx, "rout_prev", float("nan")))
+        rout1 = float(shape["R_out"])
+        if not np.isfinite(rout0):
+            rout0 = rout1
+        if not rescue_continuous(state.ip, out.Ip, rout0, rout1, dt_ms):
+            raise StepError(
+                f"rescue step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A "
+                f"or R_out {rout0:.4f}→{rout1:.4f} m"
+            )
     return new, rec
 
 
@@ -877,6 +1209,8 @@ def _sawtooth_cfg(cfg) -> dict:
         "rho1_min": float(block.get("rho1_min", 0.03)),
         "ne_relax_ms": float(block.get("ne_relax_ms", 10.0)),
         "s_crit": float(block.get("s_crit", 0.0)),
+        # After a crash, do not test another one until this much physical time has passed.
+        "min_period_ms": float(block.get("min_period_ms", 3.0)),
     }
 
 

@@ -134,7 +134,9 @@ def handover(ctx: dict, cfg: Config, pr: sw.Probe):
     pt = sample_ts(ctx["ts"], pr.t_ms, tau_ms=float(cfg.get("transport", "ts", "tau_ms", default=12.0)))
     t_off = float(getattr(exp, "t_offset_ms", 500.0))
     F_edge = exp.F_edge(t_off, t_off + 40.0, n_tf=int(cfg.get("machine", "n_tf_turns", default=24)))
-    state, geo = state_from_equilibrium(scfg, ctx["tj"], res.eq, res.spec, pb.I_e[i], float(pb.t_ms[i]),
+    # Flux-conserving C0 solves the vessel currents; a fixed-conductor C0 keeps the phase-B values.
+    I_cond = pb.I_e[i] if getattr(res.eq, "I_e", None) is None else np.asarray(res.eq.I_e)
+    state, geo = state_from_equilibrium(scfg, ctx["tj"], res.eq, res.spec, I_cond, float(pb.t_ms[i]),
                                         F_edge, pt["Te_eV"], pt["ne"], _hash_tables(ctx["tables"]))
     Iy = np.asarray(res.eq.Iy)
     RR = np.asarray(ctx["tables"].RR)[1:-1, 1:-1].ravel()
@@ -151,6 +153,8 @@ def handover(ctx: dict, cfg: Config, pr: sw.Probe):
         "R_mid_m": res.R_mid, "RP_m": float(np.interp(pr.t_ms, exp.t_ms, exp.Rp)),
         "Z_exp_m": float(np.interp(pr.t_ms, exp.t_ms, exp.Z)),
         "passive_identical": bool(np.array_equal(state.I_e[13:], pb.I_e[i, 13:])),
+        "passives": str(res.meta.get("passives", "fixed")),
+        "Ip_target_A": float(res.meta.get("Ip_target_A", res.Ip)),
         "area_m2": res.area, "gamma": res.gamma, "lam": float(res.eq.lam), "p0_Pa": ie.axis_pressure(res),
         "te_ts_eV": pt["Te_eV"], "ne_ts": pt["ne"],
         "zerod": {f"{p:g}": r.at(pr.t_ms) for p, r in zd.items()},
@@ -162,19 +166,57 @@ def _sensor_pickup(ctx, I_e) -> float:
     return float(ctx["sensor"].pickup(np.asarray(I_e)[13:]))
 
 
+def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol, first_exc, exc):
+    """At ``dt_min``: freeze the contact and the mask and use Picard, then one relaxed accept.
+
+    The step is not halved any further. A relaxed step whose Ip or R_out jumps is rejected
+    inside ``advance`` (``solver.continuity_check``). ``rescue_min_ms`` is unused: flipping
+    the limiter contact is discrete, and a shorter step does not get past it.
+    """
+    if rescue_accept is None:
+        raise StepError(f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}") from exc
+    frozen = _merge(scfg.raw, {"solver": {"freeze_mask": True, "picard_only": True}})
+    rescue_notes = []
+    try:
+        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                          Config(raw=frozen, root=scfg.root), ctx["R_phys"], dt, **drive)
+        return st, [rec], "rescued"
+    except StepError as picard_exc:
+        rescue_notes.append(f"frozen Picard: {picard_exc}")
+    relax = {"outer_accept": float(rescue_accept), "continuity_check": True}
+    if rescue_lam_tol is not None:
+        relax["lam_tol"] = max(float(rescue_lam_tol),
+                               float(scfg.get("solver", "lam_tol", default=0.2)))
+    raw = _merge(scfg.raw, {"solver": relax})
+    try:
+        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt, **drive)
+        return st, [rec], "rescued"
+    except StepError as relax_exc:
+        rescue_notes.append(f"relaxed accept: {relax_exc}")
+    detail = "; ".join(rescue_notes)
+    raise StepError(
+        f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}; {detail}"
+    ) from exc
+
+
 def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
                   rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None,
                   voltages=None):
     """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
 
-    Rescue (``halved`` is then ``"rescued"``): a step that still fails at ``dt_min`` keeps
-    halving down to ``rescue_min_ms``, and the last one is retried with ``solver.outer_accept``
-    raised to ``rescue_accept`` (and ``solver.lam_tol`` to ``rescue_lam_tol`` when given).
+    Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
+
+    1. freeze the limiter contact and the mask, and iterate with Picard only;
+    2. the same freeze, with ``solver.outer_accept`` raised to ``rescue_accept``
+       (and ``solver.lam_tol`` to ``rescue_lam_tol`` when given) and a continuity check.
+
+    ``rescue_min_ms`` is accepted for callers and ignored. The step is not halved below ``dt_min``.
     """
+    del rescue_min_ms
     dt = float(dt_ms)
     halved = False
     first_exc = None
-    floor = dt_min if rescue_min_ms is None else min(dt_min, float(rescue_min_ms))
     drive = {} if voltages is None else {"voltages": voltages}
     while True:
         try:
@@ -184,22 +226,11 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
         except StepError as exc:
             if first_exc is None:
                 first_exc = exc
-            if dt / 2.0 < floor - 1e-9:
-                if rescue_accept is not None:
-                    relax = {"outer_accept": float(rescue_accept)}
-                    if rescue_lam_tol is not None:
-                        relax["lam_tol"] = max(float(rescue_lam_tol),
-                                               float(scfg.get("solver", "lam_tol", default=0.2)))
-                    raw = _merge(scfg.raw, {"solver": relax})
-                    try:
-                        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
-                                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt, **drive)
-                        return st, [rec], "rescued"
-                    except StepError:
-                        pass
-                raise StepError(f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}") from exc
+            if dt / 2.0 < float(dt_min) - 1e-9:
+                return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
+                                        first_exc, exc)
             dt /= 2.0
-            halved = "rescued" if dt < dt_min - 1e-9 else True
+            halved = True
 
 
 class PlasmaIpTarget:
@@ -349,11 +380,20 @@ def next_dt(t_ms: float, t_end_ms: float, rows: list, *, in_flattop: bool, in_ra
         dt = adaptive_dt(rows, dt_max, dt_min, frac)
     else:
         dt = float(dt_flat)
+    # Land on a phase boundary when the gap is at least one minimum step. A shorter
+    # remainder is taken by the following step: dt much smaller than dt_min makes M/dt ill-conditioned.
     if flattop_ms is not None and not in_flattop and t_ms < flattop_ms - 1e-9:
-        dt = min(dt, flattop_ms - t_ms)
+        gap = flattop_ms - t_ms
+        if gap >= dt_min - 1e-9:
+            dt = min(dt, gap)
     if rampdown_ms is not None and t_ms < rampdown_ms - 1e-9:
-        dt = min(dt, rampdown_ms - t_ms)
-    return float(min(dt, t_end_ms - t_ms))
+        gap = rampdown_ms - t_ms
+        if gap >= dt_min - 1e-9:
+            dt = min(dt, gap)
+    remain = t_end_ms - t_ms
+    if remain < dt_min - 1e-9:
+        return float(remain)
+    return float(min(dt, remain))
 
 
 def host_context(cfg: Config) -> dict:
@@ -722,6 +762,18 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         "resumed": bool(out.get("resumed")),
     }
     summary["n_rescued"] = int(sum(1 for h in out["stepper"].halved if h == "rescued"))
+    rows_rec = out["stepper"].rows
+    summary["n_lam_reject"] = int(sum(int(getattr(r, "n_lam_reject", 0) or 0) for r in rows_rec))
+    ip_bc_t = [float(r.t_ms) for r in rows_rec if getattr(r, "ip_bc", False)]
+    summary["ip_bc_window"] = None if not ip_bc_t else {
+        "t0_ms": ip_bc_t[0], "t1_ms": ip_bc_t[-1], "n": len(ip_bc_t),
+    }
+    summary["t_cq_ms"] = float(getattr(out["state"], "t_cq_ms", float("nan")))
+    vmiss = np.array([float(getattr(r, "v_miss", 0.0) or 0.0) for r in rows_rec], dtype=np.float64)
+    summary["V_miss"] = {
+        "max_abs_V": float(np.max(np.abs(vmiss))) if vmiss.size else 0.0,
+        "rms_V": float(np.sqrt(np.mean(vmiss ** 2))) if vmiss.size else 0.0,
+    }
     for k in ("switch2", "acceptance", "failed", "phases", "checkpoint_flattop", "checkpoint_from", "rampdown_ms"):
         if k in out and out[k] is not None:
             summary[k] = out[k]

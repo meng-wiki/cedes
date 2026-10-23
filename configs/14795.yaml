@@ -103,10 +103,9 @@ rampup:
   disk: {radius_m: 0.25, n_refine: 0}
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
-  c0: {}
-  # 救援：在 min_ms 仍失败的步继续减半到 rescue_min_ms，最后一次把 outer_accept 放宽到 rescue_accept（记为 rescued）。
-  # 14793 在开关 1 后（510–515 ms）和 560–600 ms 等离子体被压向内侧时需要。
-  # rescue_lam_tol：最后那次救援同时把 solver.lam_tol 放宽到这个值（平顶是 0.2）。
+  c0: {passives: flux_conserving}
+  # 救援停在 min_ms：先冻结接触点和 mask、只走 Picard，再放宽 outer_accept 并做连续性检查。
+  # rescue_lam_tol：这次救援同时把 solver.lam_tol 放宽到这个值（平顶是 0.2）。不再减半到 0.0625 ms。
   dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625,
        rescue_lam_tol: 0.35}
   ip_target: synthetic
@@ -115,9 +114,12 @@ rampup:
   switch2: {newton_ref: 2}
   flattop:
     solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 8, outer_accept: 0.01}
-  # 下降段只放宽电流门限，让扩散出来的 Ip 可以落到平顶门限 50 kA 以下。不另给 Ip 目标。
+  # 下降段放宽电流门限和 λ，VS 增益随 |Ip| 缩小。崩塌后续算不跟实验，也不是破裂预测。
   rampdown:
-    solver: {ip_range_kA: [1, 800]}
+    solver: {ip_range_kA: [1, 800], lam_tol: 0.35}
+    vs_pid:
+      gain_schedule: {ip_ref_A: 500000, min: 0.3}
+    cq: {drop_frac: 0.30, window_ms: 2.0, ip_frac: 0.7, trend_ms: 5, max_extrap_ms: 10, not_before_ms: 1000}
   step:
     solver:
       # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
@@ -139,6 +141,9 @@ rampup:
       # 爬升段 ECCD 小，但平顶纯欧姆 Ip 超出实验 5–16%，ECCD ≥ 0 拉不回。
       alpha_te: 2.0
       beta_te: 1.0
+    # 520–620 ms：Ip 由实验给定（平滑后的合成电流），k_σ 冻结。这是解释量，不是电压驱动。
+    # 缺的环电压记成 V_miss，不接到线圈上。预测模式不能开这一块。
+    ip_bc: {end_ms: 620, smooth_ms: 3, tau_ms: 0, freeze_fit: true}
     # 解释模式：S6 的电导修正 k_σ = sigma_base × x 跟踪合成 Ip（IP_EXP − 拾取）。
     # τ 5 ms、限速 0.3/ms、范围 [0.3, 4]、初值 1（S6 是 [0.3, 10]）。ECCD 不再承担 Ip 拟合；
     # 下面的 ni_current 仍只作诊断。自由运行用 --set rampup.step.ip_fit=off。
@@ -231,6 +236,7 @@ sawtooth:
   # kadomtsev：另要求 q=1 面上的剪切 s1 = ρ dq/dρ 不小于 s_crit（Porcelli 型的最简条件）。
   # 0 时只看 q_thr，q=1 半径只有约 0.075，几乎每 1 ms 崩塌一次；0.15 给出约 5 ms 周期。
   s_crit: 0.15
+  min_period_ms: 3.0
   # q=1 半径小于它时不崩塌（避免网格噪声触发）。
   rho1_min: 0.03
   # 崩塌后 ne 形状回到 (α, β) 形状的时间常数；Te 形状按 te_shape_tau_ms 回到欧姆形状。
