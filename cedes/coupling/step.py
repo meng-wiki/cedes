@@ -631,7 +631,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
         ipbc=ipbc, n_lam_reject=0, n_geom_reject=0,
-        w_ff=_handover_weight(cfg, state, t_next),
+        w_ff=_window_ff_weight(cfg, state, t_next, _handover_weight(cfg, state, t_next)),
         z_ref=float(vs_cfg.get("z_ref_m", 0.0)),
         lim_pin=lim_pin,
         mask_pin=_committed_mask(state, tables, lim_pin) if freeze_mask else None,
@@ -1268,6 +1268,25 @@ def _finish(ctx, state, ev, outer, mix):
     return new, rec
 
 
+def _window_ff_weight(cfg, state, t_next, w: float) -> float:
+    """Hold the 2D FF' for the 20 ms handover window, then the usual blend.
+
+    The smoothstep of ``ff_ms`` sits at the end of the window, so the weight is
+    back to the unrestricted value at ``t_handover + 20`` and later times
+    are unchanged. λ still carries the current; this only chooses the shape.
+    """
+    hr = cfg.get("handover_relax", default=None) or {}
+    ff_ms = float(hr.get("ff_ms", 0.0) or 0.0)
+    t_h = float(getattr(state, "t_handover_ms", float("nan")))
+    if ff_ms <= 0.0 or getattr(state, "ff_ck", None) is None or not np.isfinite(t_h):
+        return float(w)
+    rel = float(t_next) - t_h
+    if rel >= 20.0:
+        return float(w)
+    x = float(np.clip((rel - (20.0 - ff_ms)) / ff_ms, 0.0, 1.0))
+    return float(3.0 * x * x - 2.0 * x * x * x)
+
+
 def _handover_weight(cfg, state, t_next) -> float:
     """Smoothstep from the C0 FF' to the current-diffusion FF' after handover.
 
@@ -1283,13 +1302,33 @@ def _handover_weight(cfg, state, t_next) -> float:
     return float(3.0 * x * x - 2.0 * x * x * x)
 
 
+def _clip_negative_ff_edge(state, t_next, s, ff):
+    """For 20 ms after handover, drop FF' < 0 where s > 0.8.
+
+    The Grad–Shafranov multiplier λ puts the removed current back on the next
+    pass, so the profile itself is not rescaled.
+    """
+    y = np.asarray(ff, dtype=np.float64)
+    t_h = float(getattr(state, "t_handover_ms", float("nan")))
+    if not np.isfinite(t_h) or float(t_next) >= float(t_h) + 20.0:
+        return y
+    s = np.asarray(s, dtype=np.float64)
+    if s.shape != y.shape:
+        return y
+    out = y.copy()
+    out[(s > 0.8) & (out < 0.0)] = 0.0
+    return out
+
+
 def _ff_blend(ctx, state, geo, ff_cde):
     """2D FF': (1 − w) C0 shape + w current-diffusion shape. w = 1 returns ``ff_cde``."""
     w = float(getattr(ctx, "w_ff", 1.0))
     if w >= 1.0:
-        return ff_cde
-    ck = _on_geo(_s_fix(), np.asarray(state.ff_ck), geo.s)
-    return (1.0 - w) * ck + w * np.asarray(ff_cde, dtype=np.float64)
+        ff = np.asarray(ff_cde, dtype=np.float64)
+    else:
+        ck = _on_geo(_s_fix(), np.asarray(state.ff_ck), geo.s)
+        ff = (1.0 - w) * ck + w * np.asarray(ff_cde, dtype=np.float64)
+    return _clip_negative_ff_edge(state, getattr(ctx, "t_next", np.inf), geo.s, ff)
 
 
 def _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq):

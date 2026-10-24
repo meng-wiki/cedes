@@ -9,7 +9,9 @@ from cedes.config import Config
 from cedes.coupling.step import (
     StepError,
     _continuity_ip0,
+    _ff_blend,
     _handover_weight,
+    _window_ff_weight,
     _ip_bc_setup,
     _mono_diag,
     first_current_quench,
@@ -112,6 +114,44 @@ class _HandoverState:
         self.t_handover_ms = t_h
         self.ip_bc_delta = 0.0
         self.ff_ck = ff_ck
+
+
+def test_ff_edge_clip_only_in_the_handover_window():
+    s = np.linspace(0.0, 1.0, 11)
+    ff = np.where(s > 0.8, -0.2, 0.4)
+
+    class _Geo:
+        pass
+
+    class _Ctx:
+        def __init__(self, t_next):
+            self.t_next = t_next
+            self.w_ff = 1.0
+
+    class _State:
+        t_handover_ms = 520.0
+        ff_ck = None
+
+    geo = _Geo()
+    geo.s = s
+    inside = _ff_blend(_Ctx(530.0), _State(), geo, ff)
+    assert np.all(inside[s <= 0.8] == 0.4)
+    assert np.all(inside[s > 0.8] == 0.0)
+    outside = _ff_blend(_Ctx(540.0), _State(), geo, ff)
+    assert np.all(outside[s > 0.8] == -0.2)
+
+
+def test_window_ff_weight_holds_then_matches_the_old_blend():
+    st = _HandoverState(520.0, 520.0, np.ones(4))
+    cfg = Config(raw={"handover_relax": {"ff_ms": 5.0}}, root=".")
+    assert _window_ff_weight(cfg, st, 524.0, 1.0) == 0.0
+    assert _window_ff_weight(cfg, st, 535.0, 1.0) == 0.0
+    mid = _window_ff_weight(cfg, st, 537.5, 1.0)
+    assert mid == pytest.approx(0.5)
+    assert _window_ff_weight(cfg, st, 540.0, 1.0) == 1.0
+    assert _window_ff_weight(cfg, st, 560.0, 1.0) == 1.0
+    bare = _HandoverState(520.0, 520.0, None)
+    assert _window_ff_weight(cfg, bare, 524.0, 0.4) == 0.4
 
 
 def test_handover_smoothstep_and_ip_tau():
