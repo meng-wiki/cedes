@@ -479,7 +479,8 @@ def _reject_predictive_linear(cfg: Config) -> None:
             "startup.phase_b.ip.target.target_A")
 
 
-def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
+def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True,
+               save_at=()) -> dict:
     """Configured phase times: phase A to ``breakdown_ms``, phase B to ``rampup_ms``, the disk C0, then the loop.
 
     The switch-1 and switch-2 criteria are not evaluated; see ``cedes.startup.disk_start``.
@@ -504,6 +505,10 @@ def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, ve
     pr = sw.Probe(float(ctx["phase_b"].t_ms[ctx["phase_b"].at(ph.rampup_ms)]), float(res.Ip), float("nan"),
                   res, {"manual": True}, True, {"trigger": "manual"})
     state, geo, table = handover(ctx, cfg, pr)
+    if _linear_breakdown(cfg):
+        i0 = float(_phase_b_ip(cfg).get("start_A", 0.0) or 0.0)
+        state.ip_tgt = abs(float(state.ip))
+        state.ip_tgt_dot = (abs(float(state.ip)) - abs(i0)) / max(ph.rampup_ms - ph.breakdown_ms, 1e-6)
     table["disk"] = {k: info[k] for k in ("R_c", "Z_c", "radius_m", "j_disk_A_m2", "ladder", "direct")}
     table["disk"]["passes"] = info["passes"]
     if verbose:
@@ -520,14 +525,15 @@ def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, ve
            "state": state, "stepper": stp, "t_switch1": state.t_ms, "disk": info, "phases": ph.__dict__,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_c0}
     ckpt = None if out_dir is None else Path(out_dir) / "checkpoint_flattop"
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, checkpoint_dir=ckpt)
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, checkpoint_dir=ckpt,
+               save_at=save_at, save_dir=None if out_dir is None else Path(out_dir))
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
     return out
 
 
-def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
+def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True, save_at=()) -> dict:
     """Phase A/B, switch 1 with fallback, then the ramp-up loop to ``t_end_ms``.
 
     ``rampup.phases.mode: manual`` uses the configured phase times instead (``run_manual``).
@@ -535,7 +541,7 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
     from cedes.startup.disk_start import ManualPhases
     ph = ManualPhases.from_cfg(cfg)
     if ph is not None:
-        return run_manual(cfg, ph, t_end_ms, out_dir, verbose)
+        return run_manual(cfg, ph, t_end_ms, out_dir, verbose, save_at=save_at)
     if _linear_breakdown(cfg):
         raise ValueError("linear breakdown Ip needs rampup.phases.mode: manual")
     tic0 = time.perf_counter()
@@ -594,7 +600,8 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
     out = {"ctx": ctx, "switch1": pr, "handover": table, "probes": probes, "fallbacks": fallbacks,
            "state": state, "stepper": stp, "t_switch1": t_sw,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_sw}
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose)
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose,
+               save_at=save_at, save_dir=None if out_dir is None else Path(out_dir))
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
@@ -610,7 +617,7 @@ def _save_flattop_checkpoint(state, directory: Path) -> Path:
 
 def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, dt_min: float, frac: float,
          verbose: bool = True, manual=None, checkpoint_dir: Path | None = None,
-         resume_flat: bool = False) -> dict:
+         resume_flat: bool = False, save_at=(), save_dir: Path | None = None) -> dict:
     """Ramp-up steps from the handover to ``t_end_ms``: adaptive step, switch 2, then the blend to flat-top settings.
 
     ``manual`` (``ManualPhases``): the flat-top starts at ``flattop_ms`` (steps land on it), no criteria.
@@ -663,12 +670,22 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
         try:
             state, r = stp.step(state, dt, dt_min)
         except StepError as exc:
-            out["failed"] = {"t_ms": float(state.t_ms), "reason": str(exc),
+            out["failed"] = {"t_ms": float(state.t_ms), "dt_ms": float(dt), "reason": str(exc),
                              "phase": "rampdown" if in_rd else ("flattop" if in_flat else "rampup")}
+            if save_dir is not None:
+                path = _save_flattop_checkpoint(state, save_dir / "state_fail")
+                (path.parent / "fail.json").write_text(json.dumps({
+                    "t_ms": float(state.t_ms), "dt_ms": float(dt), "reason": str(exc),
+                }, ensure_ascii=False))
+                out["state_fail"] = str(path.parent)
             if verbose:
                 print(f"step failed at {state.t_ms:.2f} ms: {exc}", flush=True)
             break
         walls.append(time.perf_counter() - tic)
+        if save_dir is not None:
+            for t_s in save_at:
+                if t_prev < float(t_s) <= state.t_ms + 1e-9:
+                    _save_flattop_checkpoint(state, save_dir / f"state_{state.t_ms:.2f}")
         hist.append({"t_ms": r.t_ms, "Ip": r.Ip, "li": r.li1, "q95": r.q95, "n_newton": r.n_newton,
                      "lam": r.lam, "halved": stp.halved[-1]})
         if rampdown_ms is not None and not crossed and state.t_ms >= rampdown_ms - 1e-9:
@@ -821,10 +838,19 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         summary["eccd_profile"] = fit_block.get("eccd_profile")
         if str(fit_block.get("eccd_profile", "")) == "sigma":
             summary["fit_label"] = "拟合附加电流（欧姆形状）"
+        elif str(fit_block.get("eccd_profile", "")) == "current":
+            summary["fit_label"] = "拟合附加电流（上一步电流形状）"
     vmiss = np.array([float(getattr(r, "v_miss", 0.0) or 0.0) for r in rows_rec], dtype=np.float64)
     summary["V_miss"] = {
         "max_abs_V": float(np.max(np.abs(vmiss))) if vmiss.size else 0.0,
         "rms_V": float(np.sqrt(np.mean(vmiss ** 2))) if vmiss.size else 0.0,
+    }
+    hold_rows = [r for r in rows_rec if getattr(r, "vs_hold", False)]
+    v_hold = np.array([abs(float(r.v_vs)) for r in hold_rows], dtype=np.float64)
+    summary["vs_hold"] = {
+        "n": len(hold_rows),
+        "n_over_150": int(np.sum(v_hold > 150.0)) if v_hold.size else 0,
+        "max_abs_V": float(np.max(v_hold)) if v_hold.size else 0.0,
     }
     for k in ("switch2", "acceptance", "failed", "phases", "checkpoint_flattop", "checkpoint_from", "rampdown_ms"):
         if k in out and out[k] is not None:
@@ -849,7 +875,7 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
 
 
 def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | None = None,
-               verbose: bool = True) -> dict:
+               verbose: bool = True, save_at=()) -> dict:
     """Continue from a flat-top checkpoint. Phase A/B and the ramp to ``rampdown_ms`` are not repeated.
 
     The checkpoint is the state written at ``rampdown_ms`` (time, flux, conductor currents,
@@ -889,7 +915,8 @@ def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | N
         "phases": None if ph is None else ph.__dict__,
         "checkpoint_from": str(checkpoint),
     }
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, resume_flat=True)
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, resume_flat=True,
+               save_at=save_at, save_dir=None if out_dir is None else Path(out_dir))
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
@@ -904,6 +931,8 @@ def main(argv=None) -> None:
     ap.add_argument("--resume-from", default=None,
                     help="flat-top checkpoint directory; continue without replaying from 0 ms")
     ap.add_argument("--set", action="append", default=[], dest="sets")
+    ap.add_argument("--save-at", type=float, action="append", default=[],
+                    help="after a step that crosses this time [ms], write state_<t>")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
     from cedes.startup.disk_start import ManualPhases
@@ -911,9 +940,9 @@ def main(argv=None) -> None:
     t_end = args.t_end if args.t_end is not None else (
         ph.end_ms if ph is not None else float(cfg.get("rampup", "t_end_ms", default=800.0)))
     if args.resume_from:
-        run_resume(cfg, Path(args.resume_from), t_end, Path(args.out))
+        run_resume(cfg, Path(args.resume_from), t_end, Path(args.out), save_at=args.save_at)
     else:
-        run(cfg, t_end, Path(args.out))
+        run(cfg, t_end, Path(args.out), save_at=args.save_at)
 
 
 if __name__ == "__main__":

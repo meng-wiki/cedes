@@ -16,6 +16,7 @@ from cedes.coupling.step import (
     ip_boundary,
     keep_previous_contact,
     rescue_continuous,
+    track_target,
 )
 
 
@@ -140,6 +141,60 @@ def test_handover_smoothstep_and_ip_tau():
     # w = dt / (τ + dt), so τ = dt/w − dt.
     assert 1.0 / at_h["w"] - 1.0 == pytest.approx(3.0)
     assert at_end["w"] == pytest.approx(1.0) and later["w"] == pytest.approx(1.0)
+
+
+def test_track_target_is_critically_damped_and_keeps_the_initial_slope():
+    # A constant m is approached from below without crossing it. The continuous
+    # tail at 10τ is (1+10)e^{-10} ≈ 5e-4; the implicit step is in that range,
+    # and under 1e-4 by 15τ for both step lengths.
+    for dt in (0.25, 1.0):
+        T, Td = 1.0, 0.0
+        m, tau = 2.0, 2.0
+        prev = T
+        n10 = int(round(10.0 * tau / dt))
+        for i in range(int(round(15.0 * tau / dt))):
+            T, Td = track_target(T, Td, m, dt, tau)
+            assert T <= m + 1e-9
+            assert T >= prev - 1e-12
+            prev = T
+            if i + 1 == n10:
+                assert abs(T - m) < 3.0e-3
+        assert abs(T - m) < 1.0e-4
+    s, dt, tau = 1.5, 0.25, 2.0
+    _T, Td = track_target(100.0, s, 100.0, dt, tau)
+    assert abs(Td - s) / abs(s) < 2.0 * (1.0 / tau) * dt
+
+
+def test_target_tau_zero_matches_the_unfiltered_boundary():
+    t = np.linspace(500.0, 700.0, 401)
+    ip = 1.0e5 + 2.0e3 * (t - 500.0)
+
+    class Exp:
+        def scalar(self, name, t_ms):
+            return float(np.interp(t_ms, t, ip))
+
+    class St:
+        t_ms = 549.0
+        ip_bc_delta = 0.01
+        t_handover_ms = 520.0
+        ip_tgt = float("nan")
+        ip_tgt_dot = float("nan")
+
+    base = {"mode": "interpretive", "ip_bc": {
+        "start_ms": 520, "end_ms": 620, "smooth_ms": 0, "tau_ms": 0,
+    }, "handover_relax": {"ip_tau0_ms": 0.0, "ip_tight_ms": 0.0}}
+    plain = _ip_bc_setup(Config(raw=base, root="."), Exp(), St(), 550.0, 1.0)
+    keyed = _ip_bc_setup(Config(raw={**base, "handover_relax": {
+        **base["handover_relax"], "target_tau_ms": 0.0}}, root="."), Exp(), St(), 550.0, 1.0)
+    for key in ("in_window", "i_target", "i_target_prev", "w", "freeze_fit", "delta"):
+        assert plain[key] == keyed[key]
+    assert keyed["tgt"] is None
+    St.ip_tgt, St.ip_tgt_dot = 1.4e5, 2.0e3
+    tracked = _ip_bc_setup(Config(raw={**base, "handover_relax": {
+        **base["handover_relax"], "target_tau_ms": 2.0}}, root="."), Exp(), St(), 550.0, 0.25)
+    assert tracked["i_target_prev"] == pytest.approx(1.4e5)
+    assert tracked["tgt"][0] == pytest.approx(tracked["i_target"])
+    assert tracked["i_target"] != pytest.approx(plain["i_target"])
 
 
 def test_continuity_subtracts_the_prescribed_target_change():

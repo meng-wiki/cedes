@@ -73,6 +73,23 @@ def test_ff_ck_roundtrip_and_legacy_checkpoint(tmp_path):
     assert old.ff_ck is None and np.isnan(old.t_handover_ms)
 
 
+def test_ip_target_filter_roundtrip_and_legacy_checkpoint(tmp_path):
+    src = _state()
+    src.ip_tgt = 5.6e4
+    src.ip_tgt_dot = -1.2e3
+    src.save(tmp_path / "new")
+    got = State.load(tmp_path / "new")
+    assert got.ip_tgt == pytest.approx(5.6e4)
+    assert got.ip_tgt_dot == pytest.approx(-1.2e3)
+    path = src.save(tmp_path / "old")
+    z = np.load(path)
+    kept = {k: z[k] for k in z.files if k not in ("ip_tgt", "ip_tgt_dot")}
+    z.close()
+    np.savez(path, **kept)
+    old = State.load(path.parent)
+    assert np.isnan(old.ip_tgt) and np.isnan(old.ip_tgt_dot)
+
+
 def test_prepare_restarts_when_the_fitted_scalar_changes():
     from types import SimpleNamespace
     from cedes.config import Config

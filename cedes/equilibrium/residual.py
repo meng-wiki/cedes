@@ -162,14 +162,18 @@ def make_coupled_eval(
     psi_s, dt, a0, a1, sign_ip,
     n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
-    vs=None, lim_ok=None,
+    vs=None, lim_ok=None, vs_hold=False,
 ):
     """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b.
 
     ``vs = (i_vs, turns, p)`` makes the voltage of conductor ``i_vs`` the VS
     law ``control.vs_pid.command(Z_A, p)`` of this iterate's axis, so the
     controller is implicit in the step instead of lagging the measurement.
+    ``vs_hold`` replaces that conductor's circuit row with (Z_A − z_ref) / 1 mm.
+    The voltage the circuit needs is reported and not limited.
     """
+    if vs_hold and int(n_U) == 0:
+        raise ValueError("vs_hold needs an unknown conductor")
     n_psi = nRi * nZi
     w = jnp.sqrt(float(n_psi))
     w_I = jnp.sqrt(float(n_psi) / float(max(n_U, 1)))
@@ -193,16 +197,18 @@ def make_coupled_eval(
             I_e = I_e.at[u].set(I_U)
         return I_e
 
+    def rhs_of(Iy):
+        Iy = Iy.ravel()[:n_y]
+        dIy = (Iy - Iy_n[:n_y]) / dt
+        rhs = (M_ee[u[:, None], u[None, :]] @ I_U_n) / dt
+        if n_k:
+            rhs = rhs - M_ee[u[:, None], k[None, :]] @ ((I_k_next - I_K_n) / dt)
+        return rhs - M_ey[u][:, :n_y] @ dIy
+
     def I_star(Iy, V_e):
         if n_U == 0:
             return I_U_n
-        Iy = Iy.ravel()[:n_y]
-        dIy = (Iy - Iy_n[:n_y]) / dt
-        rhs = (M_ee[u[:, None], u[None, :]] @ I_U_n) / dt + V_e[u]
-        if n_k:
-            rhs = rhs - M_ee[u[:, None], k[None, :]] @ ((I_k_next - I_K_n) / dt)
-        rhs = rhs - M_ey[u][:, :n_y] @ dIy
-        return jla.cho_solve((chol, True), rhs)
+        return jla.cho_solve((chol, True), rhs_of(Iy) + V_e[u])
 
     def unpack(x):
         psi_int = (x[:n_psi] * psi_s).reshape((nRi, nZi))
@@ -233,13 +239,24 @@ def make_coupled_eval(
         F_ip = w * (extras["Ip"] - Ip_1d) / jnp.abs(Ip_ref)
         extras = dict(extras)
         V = V_e
-        if vs is not None:
+        if vs is not None and vs_hold:
+            # Z_A is a boundary value, as Ip is inside ip_bc. The VS voltage the
+            # circuit needs is reported and not limited.
+            p_vs = jnp.argmax(u == vs[0])
+            v_need = (A @ I_U - rhs_of(extras["Iy"]))[p_vs]
+            V = V_e.at[vs[0]].set(v_need)
+            extras["v_vs"] = v_need * vs[1]
+        elif vs is not None:
             extras["v_vs"] = command(extras["Z_A"], vs[2])
             V = V_e.at[vs[0]].set(extras["v_vs"] / vs[1])
         I_U_star = I_star(extras["Iy"], V)
         chunks = [F_psi.ravel(), jnp.array([F_ip])]
         if n_U:
-            chunks.append(w_I * (I_U - I_U_star) / I_s)
+            r_c = w_I * (I_U - I_U_star) / I_s
+            if vs is not None and vs_hold:
+                z_ref = vs[2][1]          # law vector, _P.index("z_ref") == 1
+                r_c = r_c.at[p_vs].set(w_I * (extras["Z_A"] - z_ref) / 1.0e-3)
+            chunks.append(r_c)
         extras["psi_ext"] = psi_ext
         extras["I_e"] = I_e
         extras["I_U"] = I_U

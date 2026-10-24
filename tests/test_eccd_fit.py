@@ -156,6 +156,27 @@ def test_sigma_profile_matches_uniform_when_sigma_is_constant_and_conserves_curr
         fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "area"}}, root=Path(".")), 0.0)
 
 
+def test_current_profile_matches_uniform_on_an_area_shape_and_drops_negative_increments():
+    from cedes.coupling.ip_fit import shaped_enclosed, shaped_source
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 4.0e4
+    enc_shape = I * area_fraction(V, R)
+    assert np.allclose(shaped_enclosed(enc_shape, I), uniform_enclosed(rho, V, R, I), rtol=1e-12, atol=1e-12)
+    assert np.allclose(shaped_source(rho, F, enc_shape, I), uniform_source(rho, F, V, R, I), rtol=1e-12, atol=1e-12)
+    dipped = enc_shape.copy()
+    dipped[25] = dipped[10]
+    got = shaped_enclosed(dipped, I)
+    assert np.all(np.diff(got) >= -1e-9)
+    assert got[-1] == pytest.approx(I)
+    sp = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "current"}}, root=Path(".")), 0.0)
+    assert sp.profile == "current"
+    enc, src = fitted_ni(sp, rho, F, V, R, I, enc_shape=enc_shape)
+    assert enc[-1] == pytest.approx(I) and float(np.sum(src * F)) == pytest.approx(I)
+    with pytest.raises(ValueError, match="current"):
+        fitted_ni(sp, rho, F, V, R, I)
+
+
 def test_empty_ecrh_channels_do_not_gate():
     from types import SimpleNamespace
     from cedes.coupling.step import _ecrh_gate

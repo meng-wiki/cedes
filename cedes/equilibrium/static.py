@@ -127,14 +127,14 @@ def solve_static(
 
 @partial(
     jax.jit,
-    static_argnames=("max_iter", "restart", "nRi", "nZi", "n_U", "n_k", "n_e", "n_circ", "n_y", "vs_idx"),
+    static_argnames=("max_iter", "restart", "nRi", "nZi", "n_U", "n_k", "n_e", "n_circ", "n_y", "vs_idx", "vs_hold"),
 )
 def _jit_coupled(
     tables, spec, solver, k, u, M_ee, M_ey,
     I_e_prev, I_k_next, Iy_n, V_e, R_e,
     psi_pl, lam, Iy_star, psi_s, dt, a0, a1, sign_ip, tol,
     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, vs_turns, vs_p, lim_ok,
-    max_iter, restart, nRi, nZi, n_U, n_k, n_e, n_circ, n_y, vs_idx,
+    max_iter, restart, nRi, nZi, n_U, n_k, n_e, n_circ, n_y, vs_idx, vs_hold,
 ):
     eval_fn, pack, predict = make_coupled_eval(
         tables, spec, solver, k, u, M_ee, M_ey,
@@ -143,6 +143,7 @@ def _jit_coupled(
         n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
         R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
         vs=None if vs_idx < 0 else (vs_idx, vs_turns, vs_p), lim_ok=lim_ok,
+        vs_hold=vs_hold,
     )
     x0 = pack(psi_pl, lam, predict(Iy_star))
     _x, _F, extras, nrm, n_it, ng, done, _rh = newton_krylov(
@@ -157,6 +158,7 @@ def solve_coupled(
     Iy, Iy_prev, idx_known, idx_unknown, dt, a0, a1, sign_ip,
     n_circ: int, boundary, max_iter: int = 8, tol: float = 1e-8, restart: int = 40,
     R_ref: float = 0.8, solver: PoissonSolver | None = None, vs=None,
+    vs_hold: bool = False,
 ) -> EqResult:
     """One implicit step of the free-boundary equilibrium plus the circuits.
 
@@ -208,6 +210,7 @@ def solve_coupled(
         int(max_iter), int(restart), nRi, nZi,
         int(u.size), int(k.size), int(I_e.size), int(n_circ), n_y,
         -1 if vs is None else int(vs[0]),
+        bool(vs_hold and vs is not None),
     )
     extras, nrm, n_it, ng, done = jax.device_get((extras, nrm, n_it, ng, done))
     out = _result_from(extras, nrm, n_it, done)

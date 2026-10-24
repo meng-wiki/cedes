@@ -26,8 +26,8 @@ def scale_gains(cfg: dict, ip: float) -> dict:
     """Multiply kp, ki, kd by clip(|Ip| / ip_ref, min, 1). No schedule: the same dict.
 
     The vertical force on a displaced plasma scales with Ip, so a fixed gain
-    gets relatively larger as the current falls. Only the ramp-down config sets
-    ``gain_schedule``.
+    gets relatively larger as the current falls. The schedule applies in every
+    phase that carries ``gain_schedule``.
     """
     gs = cfg.get("gain_schedule") if isinstance(cfg, dict) else None
     if not gs:

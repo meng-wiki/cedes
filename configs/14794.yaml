@@ -122,9 +122,12 @@ rampup:
   rampdown:
     solver: {ip_range_kA: [1, 800], lam_tol: 0.35, outer_max_iter: 16, outer_accept: 0.03}
     vs_pid:
-      gain_schedule: {ip_ref_A: 500000, min: 0.3}
-      # 下降段线圈电流是实验在 Z_EXP 处给的；参考跟随过去 10 ms 的 Z_EXP 平均，限幅 ±8 cm。
-      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 10, clip_m: 0.08}
+      # 下降段 Z_A 是边界量（和 ip_bc 的 Ip 一样）：VS 电流由 Z_A = z_ref 解出，
+      # 所需电压只作诊断、不限幅。增益调度在顶层 vs_pid，爬升段也按 Ip 缩放。
+      implicit: hold
+      hold_ms: [1200, 2000]
+      # 以当前时刻为中心的 30 ms 平均：滤掉 Z_EXP 25–31 ms 周期的振荡，无滞后，限幅 ±5 cm。
+      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05}
     cq: {drop_frac: 0.30, window_ms: 2.0, ip_frac: 0.7, trend_ms: 5, max_extrap_ms: 10, not_before_ms: 1000}
   step:
     solver:
@@ -145,9 +148,11 @@ rampup:
       beta_te: 1.0
     # 520 ms 交接后，二维平衡的 FF′ 在 ff_ms 内从 C0 形状平滑过渡到电流扩散的结果（smoothstep）。
     # 电流扩散、Ip 边界和电路照常完整求解，只有二维电流形状滞后。0 = 关。
-    handover_relax: {ff_ms: 5.0, ip_tau0_ms: 3.0, ip_tight_ms: 10.0}
+    # 520 ms 交接：Ip 目标从击穿直线的斜率出发，临界阻尼地接上 IP_EXP − 拾取（τ = target_tau_ms），
+    # 全程硬边界。软边界会把 Ip 的差攒到收紧时刻再还，不再使用。
+    handover_relax: {ff_ms: 5.0, ip_tau0_ms: 0.0, ip_tight_ms: 0.0, target_tau_ms: 2.0}
     # 520–620 ms：Ip 由实验给定（平滑后的合成电流），k_σ 冻结。这是解释量，不是电压驱动。
-    # 前 10 ms 的软边界由 handover_relax 加在 tau_ms 上，530 ms 以后仍是硬边界。
+    # 窗口内是硬边界；目标本身由 handover_relax.target_tau_ms 的二阶跟踪给出。
     ip_bc: {end_ms: 620, smooth_ms: 3, tau_ms: 0, freeze_fit: true}
     # 解释模式：拟合 ECCD 驱动电流 I_ECCD = x·|IP_EXP − 拾取|，0 ≤ x ≤ max，只加电流。
     # 作为非感应源进电流扩散，电导乘子固定 1（k_σ 不拟合）。
@@ -158,8 +163,9 @@ rampup:
     ip_fit:
       scalar: eccd
       # 拟合的是“欧姆模型缺的电流”，以 ≥ 0 的附加电流进扩散方程，不随回旋管开关。
-      # sigma：ΔI ∝ σ·ΔS，和欧姆电流同形状，不拉平 li。uniform / gauss 仍可选。
-      eccd_profile: sigma
+      # current：ΔI 和上一步的电流同形状，不改变 li，作用相当于没有 L/R 滞后的 k_σ。
+      # sigma 让 14795 在 720 ms 起贴外限制器，不再使用。
+      eccd_profile: current
       ni_rho0: 0.25
       ni_width: 0.30
       sigma_base: 1.0
@@ -206,6 +212,9 @@ vs_pid:
   sign: 1
   z_ref_m: 0.0
   init: reset
+  # 拉住单位位移所需的 VS 电流正比于 Ip。增益按 |Ip|/500 kA 缩放，所有时段都生效，
+  # 下限 0.1（57 kA 时约 0.11）。平顶 500 kA 时为 1，和原来相同。
+  gain_schedule: {ip_ref_A: 500000, min: 0.1}
   # newton：控制律在耦合 Newton 内按当前迭代的 Z_A 求值（与 14795 相同）。
   implicit: newton
 solver:

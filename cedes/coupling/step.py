@@ -115,6 +115,10 @@ class StepRecord:
     w_ff: float = 1.0
     # Vertical reference used by this step [m].
     z_ref: float = 0.0
+    # Ip target actually used this step [A] (the tracking filter, when it is on).
+    ip_target: float = float("nan")
+    # Z_A was a boundary value and v_vs is the voltage the circuit needed.
+    vs_hold: bool = False
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -197,6 +201,17 @@ def ip_boundary(a0, a1, u_b, delta, i_target, w):
     a1p = (1.0 - wt) * float(a1)
     ub1 = (1.0 - wt) * (u_b + delta) + wt * (float(i_target) - float(a0)) / float(a1)
     return a0p, a1p, ub1, ub1 - u_b
+
+
+def track_target(T, Td, m, dt_ms, tau_ms):
+    """Critically damped second-order tracking of ``m``; Td in A/ms.
+
+    Implicit in the stiffness and damping, so it is stable for any step.
+    """
+    w = 1.0 / float(tau_ms)
+    d = float(dt_ms)
+    Td1 = (float(Td) + d * w * w * (float(m) - float(T))) / (1.0 + 2.0 * w * d + (w * d) ** 2)
+    return float(T) + d * Td1, Td1
 
 
 def _continuity_ip0(ip, sign, ipbc) -> float:
@@ -350,17 +365,31 @@ def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
     in_window = start - 1e-9 <= float(t_next) <= end + 1e-9
     i_target = None
     i_target_prev = None
+    tgt = None
     if in_window:
         times = float(t_next) + np.linspace(-0.5, 0.5, 7) * smooth
         i_target = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times])))
         times_prev = float(state.t_ms) + np.linspace(-0.5, 0.5, 7) * smooth
         i_target_prev = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times_prev])))
+    tau_t = float(hr.get("target_tau_ms", 0.0) or 0.0)
+    T0 = float(getattr(state, "ip_tgt", float("nan")))
+    Td0 = float(getattr(state, "ip_tgt_dot", float("nan")))
+    if in_window and tau_t > 0.0 and np.isfinite(T0) and np.isfinite(Td0):
+        T1, Td1 = track_target(T0, Td0, i_target, dt_ms, tau_t)
+        settled = (np.isfinite(t_h) and float(t_next) - t_h > 6.0 * tau_t
+                   and abs(T1 - i_target) <= 2.0e-3 * abs(i_target))
+        i_target_prev = T0
+        if settled:
+            tgt = (float("nan"), float("nan"))
+        else:
+            i_target, tgt = T1, (T1, Td1)
     return {
         "in_window": in_window, "i_target": i_target, "i_target_prev": i_target_prev,
         "w": float(dt_ms) / (tau + float(dt_ms)),
         "freeze_fit": bool(block.get("freeze_fit", True)) and in_window,
         "delta": float(getattr(state, "ip_bc_delta", 0.0) or 0.0),
         "start_ms": start, "end_ms": end,
+        "tgt": tgt,
     }
 
 
@@ -473,6 +502,11 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     from cedes.control.vs_pid import law, scale_gains, vs_voltage
     from cedes.transport.ts import sample_ts
 
+    vs_raw = cfg.get("vs_pid", default={}) or {}
+    zr = vs_raw.get("z_ref") if isinstance(vs_raw, dict) else None
+    if (run_mode(cfg) == "predictive" and isinstance(zr, dict)
+            and str(zr.get("source", "")) == "experiment"):
+        raise ValueError("predictive mode does not read Z_EXP")
     sign = float(state.sign_ip)
     I_e = np.asarray(state.I_e, dtype=np.float64).copy()
     t_next = float(state.t_ms) + float(dt_ms)
@@ -536,9 +570,9 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     if ohmic and f_start is None:
         f_start = _analytic_shape(alpha_te, beta_te)
     saw = _sawtooth_cfg(cfg)
-    vs_mode = _vs_mode(vs_cfg, cfg)
+    vs_mode = _vs_mode(vs_cfg, cfg, t_next)
     vs_newton = None
-    if vs_mode == "newton":
+    if vs_mode in ("newton", "hold"):
         vs_newton = (11, max(float(turns[11]), 1.0), law(state.pid, t_next, dt_ms, vs_cfg))
     ec_heat = _ec_heating_cfg(cfg)
     p_ec_w = 0.0
@@ -667,8 +701,14 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     # first σ so ``ni_enc`` and ``s_src`` stay one profile.
     fit_enc = fit_src = None
     if ctx.i_ni != 0.0:
+        enc_shape = None
+        if ctx.spec is not None and getattr(ctx.spec, "profile", "") == "current":
+            q = np.asarray(half_fluxes(geo.K_half, np.asarray(state.u, dtype=np.float64), geo.h))
+            enc_shape = np.concatenate([[0.0], 0.5 * (q[1:] + q[:-1]), [q[-1]]])
+            enc_shape = enc_shape * (1.0 if float(q[-1]) >= 0.0 else -1.0)
         fit_enc, fit_src = fitted_ni(
-            ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni, sigma=sigma)
+            ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni, sigma=sigma,
+            enc_shape=enc_shape)
     ni_enc = None if fit_enc is None else np.asarray(fit_enc, dtype=np.float64)
     for c in ctx.ni_src:
         e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
@@ -761,6 +801,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         tol=float(cfg.get("solver", "tol", default=1e-8)),
         restart=int(cfg.get("solver", "gmres_restart", default=40)),
         R_ref=float(R_A), solver=ctx.solver, vs=ctx.vs_newton,
+        vs_hold=(ctx.vs_mode == "hold"),
     )
     rms = _residual_rms(out)
     inexact = newton_iter is not None and out.has_axis and np.isfinite(out.Ip)
@@ -814,7 +855,7 @@ def _ffprime_from(u, geo, mass, a_conv, s_src, u_old, pprime, dt_ms):
 
 def _outer_loop(ctx, state, extrapolate):
     """Fixed point of the step map with Anderson acceleration, then damped Picard."""
-    from cedes.control.vs_pid import vs_voltage
+    from cedes.control.vs_pid import PidState, vs_voltage
     from cedes.equilibrium.profiles import N_S
     from cedes.numerics.anderson import Anderson
 
@@ -883,10 +924,15 @@ def _outer_loop(ctx, state, extrapolate):
         if ctx.vs_mode == "outer":
             v_new, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
             ev["vs"] = (v, pid_new)
-        elif ctx.vs_mode == "newton":
+        elif ctx.vs_mode in ("newton", "hold"):
             # The Newton already holds the coil voltage on this iterate's Z_A.
+            # hold: Z_A is the boundary value, so the next PID step must not
+            # carry a derivative or a slew limit across the window edge.
             v_newton = float(ev["out"].v_vs)
-            _v, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
+            if ctx.vs_mode == "hold":
+                pid_new = PidState(voltage=v_newton, fresh=True)
+            else:
+                _v, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
             ctx.V_e[11] = v_newton / ctx.vs_turns
             ev["vs"] = (v_newton, pid_new)
         else:
@@ -1154,6 +1200,8 @@ def _finish(ctx, state, ev, outer, mix):
         fit_scalar="" if ctx.spec is None else str(ctx.spec.scalar),
         ff_ck=None if getattr(state, "ff_ck", None) is None else np.asarray(state.ff_ck),
         t_handover_ms=float(getattr(state, "t_handover_ms", float("nan"))),
+        ip_tgt=(ctx.ipbc["tgt"][0] if ctx.ipbc is not None and ctx.ipbc.get("tgt") else float("nan")),
+        ip_tgt_dot=(ctx.ipbc["tgt"][1] if ctx.ipbc is not None and ctx.ipbc.get("tgt") else float("nan")),
     )
     delta_prev = float(getattr(state, "ip_bc_delta", 0.0))
     v_miss = TWOPI * (float(new.ip_bc_delta) - delta_prev) / dt_s
@@ -1184,6 +1232,9 @@ def _finish(ctx, state, ev, outer, mix):
         n_geom_reject=int(outer.get("n_geom_reject", 0)),
         w_ff=float(getattr(ctx, "w_ff", 1.0)),
         z_ref=float(getattr(ctx, "z_ref", 0.0)),
+        ip_target=(float("nan") if ctx.ipbc is None or ctx.ipbc.get("i_target") is None
+                   else float(ctx.ipbc["i_target"])),
+        vs_hold=bool(getattr(ctx, "vs_mode", "") == "hold"),
         v_miss=float(v_miss), ip_bc=bool(ev.get("ip_bc", False)),
         post_cq=bool(getattr(ctx, "post_cq", False)),
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
@@ -1252,8 +1303,15 @@ def _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq):
             and float(t_next) >= float(zr.get("from_ms", 0.0))):
         return vs_cfg
     half = 0.5 * float(zr.get("smooth_ms", 10.0))
-    t_ref = min(float(t_next), float(t_cq)) if post_cq and np.isfinite(t_cq) else float(t_next)
-    tt = t_ref + np.linspace(-half, 0.0, 11)
+    centred = bool(zr.get("centred", False))
+    if post_cq and np.isfinite(t_cq):
+        # After the quench the reference stays at the value of the last full window before t_cq.
+        tt = (float(t_cq) + np.linspace(-2.0 * half, 0.0, 31) if centred
+              else float(t_cq) + np.linspace(-half, 0.0, 11))
+    elif centred:
+        tt = float(t_next) + np.linspace(-half, half, 31)
+    else:
+        tt = float(t_next) + np.linspace(-half, 0.0, 11)
     z = float(np.mean(np.interp(
         tt, np.asarray(experiment.t_ms, dtype=np.float64), np.asarray(experiment.Z, dtype=np.float64))))
     lim = float(zr.get("clip_m", 0.08))
@@ -1349,7 +1407,7 @@ def _pack_phys(state) -> np.ndarray:
                            _on_geo(*_ff_start(state), _s_fix())])
 
 
-def _vs_mode(vs_cfg, cfg) -> str:
+def _vs_mode(vs_cfg, cfg, t_ms=None) -> str:
     """How the VS voltage enters the step: explicit, outer fixed point, or coupled Newton.
 
     Real VS controllers act within a fraction of a millisecond, and without
@@ -1359,16 +1417,22 @@ def _vs_mode(vs_cfg, cfg) -> str:
     iterate's Z_A. ``implicit: newton`` evaluates the law inside the coupled
     Newton instead, so circuit and controller are solved together in every
     pass; the law must then be continuous (no dead band), otherwise a step
-    sitting at the band edge has no root. Both need ``solver.outer: anderson``.
+    sitting at the band edge has no root. ``implicit: hold`` makes Z_A a
+    boundary value inside ``hold_ms`` and reports the voltage the circuit
+    needs. Both need ``solver.outer: anderson``.
     """
     mode = vs_cfg.get("implicit", False)
     if str(cfg.get("solver", "outer", default="legacy")) != "anderson" or mode in (False, None, "false"):
         return "off"
     if mode in (True, "true", "outer"):
         return "outer"
+    if mode == "hold":
+        lo, hi = (float(x) for x in vs_cfg.get("hold_ms", [-np.inf, np.inf]))
+        t = float(t_ms) if t_ms is not None else 0.5 * (lo + hi)
+        return "hold" if lo <= t <= hi else "newton"
     if mode == "newton":
         return "newton"
-    raise ValueError(f"vs_pid.implicit must be false, true (outer) or newton, got {mode!r}")
+    raise ValueError(f"vs_pid.implicit must be false, true (outer), newton or hold, got {mode!r}")
 
 
 def vs_measured(vs_cfg, t_ms: float) -> bool:
