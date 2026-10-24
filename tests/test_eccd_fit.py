@@ -177,6 +177,74 @@ def test_current_profile_matches_uniform_on_an_area_shape_and_drops_negative_inc
         fitted_ni(sp, rho, F, V, R, I)
 
 
+def test_shape_relax_default_matches_the_copied_shape_bitwise():
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 4.0e4
+    enc_shape = I * (0.2 + 0.8 * rho ** 4)
+    sigma = np.linspace(3.0, 0.2, rho.size)
+    sp = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "current"}}, root=Path(".")), 0.0)
+    assert sp.shape_relax_ms == 0.0
+    plain, plain_src = fitted_ni(sp, rho, F, V, R, I, sigma=sigma, enc_shape=enc_shape)
+    with_dt, with_src = fitted_ni(sp, rho, F, V, R, I, sigma=sigma, enc_shape=enc_shape, dt_ms=1.0)
+    assert np.array_equal(with_dt, plain) and np.array_equal(with_src, plain_src)
+    # The default path is the previous shape, not a reconstructed blend.
+    from cedes.coupling.ip_fit import shaped_enclosed, shaped_source
+    assert np.array_equal(plain, shaped_enclosed(enc_shape, I))
+    assert np.array_equal(plain_src, shaped_source(rho, F, enc_shape, I))
+
+
+def test_shape_relax_mix_is_monotone_with_endpoint_I_and_dt_none_does_not_mix():
+    from cedes.coupling.ip_fit import sigma_enclosed
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 5.0e4
+    enc_shape = I * rho ** 6
+    sigma = np.linspace(0.2, 3.0, rho.size)
+    sp = fit_spec(Config(raw={"ip_fit": {
+        "scalar": "eccd", "eccd_profile": "current", "shape_relax_ms": 30,
+    }}, root=Path(".")), 0.0)
+    assert sp.shape_relax_ms == pytest.approx(30.0)
+    held, _ = fitted_ni(sp, rho, F, V, R, I, sigma=sigma, enc_shape=enc_shape, dt_ms=None)
+    copied, _ = fitted_ni(
+        fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "current"}}, root=Path(".")), 0.0),
+        rho, F, V, R, I, sigma=sigma, enc_shape=enc_shape, dt_ms=30.0)
+    assert np.array_equal(held, copied)
+    mixed, src = fitted_ni(sp, rho, F, V, R, I, sigma=sigma, enc_shape=enc_shape, dt_ms=30.0)
+    assert mixed[-1] == pytest.approx(I)
+    assert mixed[0] == pytest.approx(0.0, abs=1e-8)
+    assert np.all(np.diff(mixed) >= -1e-8)
+    assert float(np.sum(src * F)) == pytest.approx(I)
+    # 30 ms at τ = 30 ms sits strictly between the copied shape and σ ΔS.
+    w = 1.0 - np.exp(-1.0)
+    target = (1.0 - w) * enc_shape / enc_shape[-1] + w * sigma_enclosed(rho, V, R, sigma, 1.0)
+    assert np.allclose(mixed, I * target, rtol=1e-10, atol=1e-6)
+    assert not np.allclose(mixed, copied)
+    # No conductivity: the copied shape is left alone.
+    no_sigma, _ = fitted_ni(sp, rho, F, V, R, I, enc_shape=enc_shape, dt_ms=30.0)
+    assert np.array_equal(no_sigma, copied)
+
+
+def test_14794_and_14795_leave_shape_relax_off():
+    from cedes.startup.rampup import step_config
+    root = Path(__file__).resolve().parents[1]
+    for shot in (14794, 14795):
+        cfg = Config.load(root / f"configs/{shot}.yaml")
+        eccd = cfg.get("rampup", "step", "ip_fit", "by_scalar", "eccd")
+        assert "shape_relax_ms" not in eccd
+        assert "filter_ms" not in eccd
+        assert eccd["tau_ms"] == 5
+        sp = fit_spec(step_config(cfg), 700.0)
+        assert sp.scalar == "eccd" and sp.profile == "current"
+        assert sp.shape_relax_ms == 0.0
+        assert sp.tf_ms == pytest.approx(5.0)
+        assert sp.ti_ms == pytest.approx(20.0)
+        # Flat-top and ramp-down inherit the same block; they do not turn the key on.
+        for phase in ("flattop", "rampdown"):
+            over = (cfg.get("rampup", phase) or {}).get("ip_fit")
+            assert over is None
+
+
 def test_empty_ecrh_channels_do_not_gate():
     from types import SimpleNamespace
     from cedes.coupling.step import _ecrh_gate

@@ -39,7 +39,11 @@ from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
 class StepError(RuntimeError):
-    pass
+    """A step was rejected. ``diag`` carries the rejected equilibrium when it was built."""
+
+    def __init__(self, message: str = "", diag: dict | None = None):
+        super().__init__(message)
+        self.diag = dict(diag or {})
 
 
 @dataclass
@@ -151,10 +155,11 @@ def _reduced_resistance(R_phys, turns):
 class _NotAccepted(Exception):
     """This outer-iteration trial is not a usable equilibrium. The step itself may still be."""
 
-    def __init__(self, message, lam: bool = False, geom: bool = False):
+    def __init__(self, message, lam: bool = False, geom: bool = False, diag: dict | None = None):
         super().__init__(message)
         self.lam = bool(lam)
         self.geom = bool(geom)
+        self.diag = dict(diag or {})
 
 
 def first_current_quench(t_ms, ip, drop: float = 0.30, window_ms: float = 2.0):
@@ -280,7 +285,7 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
             if extrapolate:
                 return advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms,
                                extrapolate=False, voltages=voltages)
-            raise StepError(str(exc)) from exc
+            raise StepError(str(exc), diag=getattr(exc, "diag", None)) from exc
         outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
                  "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject),
                  "n_geom_reject": int(ctx.n_geom_reject)}
@@ -729,7 +734,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
             enc_shape = enc_shape * (1.0 if float(q[-1]) >= 0.0 else -1.0)
         fit_enc, fit_src = fitted_ni(
             ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni, sigma=sigma,
-            enc_shape=enc_shape)
+            enc_shape=enc_shape, dt_ms=dt_ms)
     ni_enc = None if fit_enc is None else np.asarray(fit_enc, dtype=np.float64)
     for c in ctx.ni_src:
         e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
@@ -778,6 +783,40 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
                 u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]),
                 s_ch=s_ch, rho_ch=None if rho_ch is None else np.asarray(rho_ch, dtype=np.float64))
+
+
+def _rejected_geometry(ctx, out, prof) -> dict:
+    """Rmin, cross-section, configuration and Ip_1d of an equilibrium the step did not accept.
+
+    ``diverted`` and ``Ip_1d`` come from the solve. The surface is rebuilt the same
+    way as an accepted step; a failed rebuild leaves Rmin and the area as NaN.
+    """
+    diag = {
+        "lam": float(out.lam),
+        "R_in": float("nan"),
+        "area": float("nan"),
+        "diverted": bool(out.diverted),
+        "Ip_1d": float(out.Ip_1d),
+    }
+    try:
+        geo = geometry_from_equilibrium(
+            jnp.asarray(out.psi), ctx.tables.R, ctx.tables.Z,
+            float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B),
+            bool(out.diverted), prof, 1.0,
+        )
+        shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, float(out.R_A), float(out.Z_A))
+        diag["R_in"] = float(shape["R_in"])
+        diag["area"] = float(poloidal_area(geo.V, geo.R_geo_s))
+    except Exception:
+        pass
+    return diag
+
+
+def _format_lambda_reject(diag: dict) -> str:
+    kind = "diverted" if diag["diverted"] else "limited"
+    return (f"current multiplier λ={diag['lam']:.3f} left the trusted range "
+            f"(Rmin={diag['R_in']:.4f} m, area={diag['area']:.4f} m², "
+            f"{kind}, Ip_1d={diag['Ip_1d']:.6e} A)")
 
 
 def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
@@ -838,10 +877,12 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     if abs(out.lam - 1.0) > float(cfg.get("solver", "lam_tol", default=0.2)):
         # An intermediate (inexact) pass may sit far from λ = 1 because Anderson
         # extrapolated a bad FF'. That trial is rejected; the accepted pass is not.
-        msg = f"current multiplier λ={out.lam:.3f} left the trusted range"
+        # The threshold itself is unchanged; the message records this trial's geometry.
+        diag = _rejected_geometry(ctx, out, pre["prof"])
+        msg = _format_lambda_reject(diag)
         if newton_iter is not None:
-            raise _NotAccepted(msg, lam=True)
-        raise StepError(msg)
+            raise _NotAccepted(msg, lam=True, diag=diag)
+        raise StepError(msg, diag=diag)
     u_b = -sign * float(out.psi_B)
     _a0p, _a1p, ub1, delta_new = ip_boundary(pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
     u_new = np.asarray(_dirichlet_u_jit(w0, w1, ub1))
@@ -1103,7 +1144,7 @@ def _outer_loop(ctx, state, extrapolate):
                 nt += int(ev["out"].n_newton)
             except _NotAccepted as exc:
                 if exc.geom:
-                    raise StepError(str(exc)) from exc
+                    raise StepError(str(exc), diag=getattr(exc, "diag", None)) from exc
         return ev, _outer_info(n, res, picard, nt, False)
     # The last iterate can walk back above the accept gate after an earlier one
     # was already inside it. That earlier map evaluation is a stalled step; the
@@ -1119,12 +1160,15 @@ def _outer_loop(ctx, state, extrapolate):
                     nt += int(ev["out"].n_newton)
                 except _NotAccepted as exc:
                     if exc.geom:
-                        raise StepError(str(exc)) from exc
+                        raise StepError(str(exc), diag=getattr(exc, "diag", None)) from exc
             return ev, _outer_info(n, res_s, picard, nt, False)
     detail = "" if last_reject is None else f": {last_reject}"
-    raise StepError("outer iteration did not converge"
-                    + ("" if best is None else f" (residual {best[3]:.3e})")
-                    + detail)
+    raise StepError(
+        "outer iteration did not converge"
+        + ("" if best is None else f" (residual {best[3]:.3e})")
+        + detail,
+        diag=None if last_reject is None else getattr(last_reject, "diag", None),
+    )
 
 
 def _finish(ctx, state, ev, outer, mix):
@@ -1261,6 +1305,8 @@ def _finish(ctx, state, ev, outer, mix):
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
         s_pol=float(poloidal_area(geo.V, geo.R_geo_s)),
     )
+    # Not a StepRecord field: the evolution table stays column-for-column the same.
+    rec.diverted = bool(out.diverted)
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
                    "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),
                    "I_enc": np.asarray(geo.I_enc, dtype=np.float64),

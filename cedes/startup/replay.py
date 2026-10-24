@@ -27,7 +27,8 @@ ABLATIONS = ("none", "ip_hold", "pickup_hold", "coils_hold", "vs_off", "vs_soft"
              "ff_hold", "kin_hold", "unpin", "fit_hold")
 
 _FIELDS = ("ablation", "converged", "outer_res", "n_outer", "n_geom_reject",
-           "lam", "Ip", "R_out", "Z_A", "v_vs", "message")
+           "lam", "Ip", "R_out", "Z_A", "v_vs", "R_in", "area", "diverted", "Ip_1d",
+           "message")
 
 
 class _FrozenView:
@@ -160,17 +161,40 @@ def replay_advance(state, tables, solver, experiment, ts, cfg, R_phys, dt, ablat
         return stepmod.advance(st, tables, solver, exp, ts, cfg_i, R_phys, float(dt))
 
 
-def _row(name: str, rec=None, message: str = "") -> dict:
+def _geom(rec=None, diag=None) -> dict:
+    """Rmin, cross-section, configuration and 1D current of a replay row.
+
+    A rejected step has no record; its geometry is the ``diag`` dict on ``StepError``.
+    """
+    src = diag or {}
+    if rec is not None:
+        return {
+            "R_in": float(rec.R_in),
+            "area": float(rec.s_pol),
+            "diverted": bool(getattr(rec, "diverted", src.get("diverted", False))),
+            "Ip_1d": float(rec.Ip_1d),
+        }
+    return {
+        "R_in": float(src.get("R_in", float("nan"))),
+        "area": float(src.get("area", float("nan"))),
+        "diverted": "" if "diverted" not in src else bool(src["diverted"]),
+        "Ip_1d": float(src.get("Ip_1d", float("nan"))),
+    }
+
+
+def _row(name: str, rec=None, message: str = "", diag=None) -> dict:
+    geo = _geom(rec, diag)
     if rec is None:
         return {"ablation": name, "converged": False, "outer_res": float("nan"),
                 "n_outer": "", "n_geom_reject": "", "lam": float("nan"), "Ip": float("nan"),
                 "R_out": float("nan"), "Z_A": float("nan"), "v_vs": float("nan"),
-                "message": message}
+                **geo, "message": message}
     return {
         "ablation": name, "converged": bool(rec.converged), "outer_res": float(rec.outer_res),
         "n_outer": int(rec.n_outer), "n_geom_reject": int(rec.n_geom_reject),
         "lam": float(rec.lam), "Ip": float(rec.Ip), "R_out": float(rec.R_out),
-        "Z_A": float(rec.Z_A), "v_vs": float(rec.v_vs), "message": message,
+        "Z_A": float(rec.Z_A), "v_vs": float(rec.v_vs),
+        **geo, "message": message,
     }
 
 
@@ -178,7 +202,8 @@ def replay_one(state, tables, solver, experiment, ts, cfg, R_phys, dt, ablation,
     try:
         _st, rec = replay_advance(state, tables, solver, experiment, ts, cfg, R_phys, dt, ablation, pickup)
     except StepError as exc:
-        return _row("+".join(ablation) if not isinstance(ablation, str) else ablation, message=str(exc))
+        return _row("+".join(ablation) if not isinstance(ablation, str) else ablation,
+                    message=str(exc), diag=getattr(exc, "diag", None))
     key = "+".join(ablation) if not isinstance(ablation, str) else ablation
     return _row(key, rec)
 
@@ -253,8 +278,10 @@ def main(argv=None) -> None:
                          dt, name, pickup)
         rows.append(row)
         flag = "ok" if row["converged"] and not row["message"] else "FAIL"
-        print(f"{flag} {name}: Ip={row['Ip']} R_out={row['R_out']} Z_A={row['Z_A']} "
-              f"v_vs={row['v_vs']} resid={row['outer_res']} {row['message']}", flush=True)
+        print(f"{flag} {name}: Ip={row['Ip']} R_in={row['R_in']} area={row['area']} "
+              f"diverted={row['diverted']} Ip_1d={row['Ip_1d']} R_out={row['R_out']} "
+              f"Z_A={row['Z_A']} v_vs={row['v_vs']} resid={row['outer_res']} {row['message']}",
+              flush=True)
     out = Path(args.out) if args.out else Path(args.state).resolve().parent / "replay.csv"
     _write(out, rows)
     print(f"wrote {out}", flush=True)

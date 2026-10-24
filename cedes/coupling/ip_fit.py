@@ -60,6 +60,9 @@ class FitSpec:
     ecrh_channels: tuple = ()
     # eccd only: "uniform", "gauss", "sigma" (∝ σ ΔS) or "current" (previous I_enc).
     profile: str = "uniform"
+    # eccd + current: pull the copied enclosed-current shape toward σ ΔS.
+    # 0 leaves the previous shape unchanged.
+    shape_relax_ms: float = 0.0
 
 
 @dataclass
@@ -128,6 +131,7 @@ def fit_spec(cfg, t_ms: float) -> FitSpec | None:
         width=float(merged.get("ni_width", 0.15)),
         ecrh_channels=tuple(int(c) for c in (merged.get("ecrh_channels") or ())),
         profile=profile,
+        shape_relax_ms=float(merged.get("shape_relax_ms", 0.0)),
     )
 
 
@@ -173,7 +177,7 @@ def shaped_source(rho, F, enc_shape, I: float) -> np.ndarray:
     return dI / np.where(np.abs(F) > 1e-8, F, 1e-8)
 
 
-def fitted_ni(spec: FitSpec, rho, F, V, R_geo, I: float, sigma=None, enc_shape=None):
+def fitted_ni(spec: FitSpec, rho, F, V, R_geo, I: float, sigma=None, enc_shape=None, dt_ms=None):
     """Enclosed current and s_j for the fitted non-inductive source.
 
     Both arrays use one profile: uniform on the cross-section for
@@ -181,10 +185,21 @@ def fitted_ni(spec: FitSpec, rho, F, V, R_geo, I: float, sigma=None, enc_shape=N
     ``sigma``, the previous enclosed-current shape for ``current``,
     otherwise the ρ Gaussian. ``sigma`` is required for the
     conductivity-weighted profile, and ``enc_shape`` for ``current``.
+
+    ``shape_relax_ms`` > 0 mixes the copied current shape toward the
+    ohmic (σ ΔS) shape over that time constant. ``dt_ms is None`` does
+    not mix, and the default ``shape_relax_ms`` of 0 leaves the copied
+    shape unchanged.
     """
     if spec.scalar == "eccd" and spec.profile == "current":
         if enc_shape is None:
             raise ValueError("eccd_profile current needs the enclosed-current shape of the previous step")
+        if spec.shape_relax_ms > 0.0 and sigma is not None and dt_ms is not None:
+            # A self-copied shape has no restoring force; pull it toward the ohmic (σ ΔS) shape.
+            w = 1.0 - np.exp(-float(dt_ms) / spec.shape_relax_ms)
+            y = np.asarray(enc_shape, dtype=np.float64)
+            enc_shape = ((1.0 - w) * y / max(abs(float(y[-1])), 1e-300)
+                         + w * sigma_enclosed(rho, V, R_geo, sigma, 1.0))
         return shaped_enclosed(enc_shape, I), shaped_source(rho, F, enc_shape, I)
     if spec.scalar == "eccd" and spec.profile == "sigma":
         if sigma is None:
