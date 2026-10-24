@@ -5,6 +5,17 @@ import pytest
 from cedes.control.vs_pid import PidState, vs_voltage
 
 
+@pytest.fixture(scope="module")
+def flat_bundle():
+    from pathlib import Path
+    from cedes.config import Config
+    from cedes.run import build_initial_state
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config.load(root / "configs/14795.yaml", ["ip_fit=off"])
+    state, bundle = build_initial_state(cfg)
+    return cfg, state, bundle
+
+
 CFG = dict(kp=500, ki=0, kd=6, vmax=150, deadband_m=0.001, deriv_tau_s=0.006,
            slew_v_per_ms=8, start_ms=558, sign=1, z_ref_m=0.0)
 
@@ -85,6 +96,94 @@ def test_experiment_z_ref_is_the_backward_mean_and_holds_at_quench():
     # After the quench the window ends at t_cq, not at the step time.
     held = _experiment_z_ref(base, Exp(), 1300.0, 1210.0, True)
     assert held["z_ref_m"] == pytest.approx(0.075)
+
+
+def test_centred_z_ref_is_the_symmetric_mean_and_kills_one_period():
+    import numpy as np
+    from cedes.coupling.step import _experiment_z_ref
+    t = np.linspace(1100.0, 1500.0, 40001)
+    z = 0.04 * np.sin(2.0 * np.pi * (t - 1200.0) / 30.0)
+
+    class Exp:
+        t_ms = t
+        Z = z
+
+    cfg = dict(z_ref_m=0.0, z_ref={
+        "source": "experiment", "from_ms": 1200, "smooth_ms": 30, "centred": True, "clip_m": 0.05,
+    })
+    got = _experiment_z_ref(cfg, Exp(), 1300.0, float("nan"), False)
+    half = 15.0
+    tt = 1300.0 + np.linspace(-half, half, 31)
+    hand = float(np.mean(np.interp(tt, t, z)))
+    assert got["z_ref_m"] == pytest.approx(hand)
+    assert abs(got["z_ref_m"]) < 0.05 * 0.04
+    held = _experiment_z_ref(cfg, Exp(), 1400.0, 1300.0, True)
+    tt_q = 1300.0 + np.linspace(-30.0, 0.0, 31)
+    assert held["z_ref_m"] == pytest.approx(float(np.mean(np.interp(tt_q, t, z))))
+
+
+def test_vs_hold_window_matches_newton_outside_and_constrains_z(flat_bundle):
+    import copy
+    import numpy as np
+    from cedes.config import Config
+    from cedes.coupling.step import _vs_mode, advance
+
+    cfg, state, b = flat_bundle
+    base = dict(kp=1.0, deadband_m=0.0, implicit="hold", hold_ms=[1200, 2000])
+    assert _vs_mode({**base, "implicit": "newton"}, cfg, 1300.0) == "newton"
+    assert _vs_mode(base, cfg, 1199.0) == "newton"
+    assert _vs_mode(base, cfg, 1300.0) == "hold"
+
+    def with_vs(extra):
+        raw = copy.deepcopy(cfg.raw)
+        raw["vs_pid"] = {**raw.get("vs_pid", {}), **extra}
+        return Config(raw=raw, root=cfg.root)
+
+    outside = with_vs({"implicit": "hold", "hold_ms": [9000.0, 9100.0]})
+    newton = with_vs({"implicit": "newton"})
+    s_out, r_out = advance(state, b["tables"], b["solver"], b["exp"], b["ts"], outside, b["R_phys"], 1.0)
+    s_new, r_new = advance(state, b["tables"], b["solver"], b["exp"], b["ts"], newton, b["R_phys"], 1.0)
+    assert np.array_equal(s_out.psi_pl, s_new.psi_pl)
+    assert np.array_equal(s_out.I_e, s_new.I_e)
+    assert r_out.v_vs == r_new.v_vs and r_out.vs_hold is False
+
+    from cedes.coupling.step import _frozen_map, _prepare, _solve_frozen
+    z_ref = float(state.Z_A)
+    held_cfg = with_vs({
+        "implicit": "hold", "hold_ms": [0.0, 1.0e9], "z_ref_m": z_ref, "deadband_m": 0.0,
+    })
+    ctx = _prepare(state, b["tables"], b["solver"], b["exp"], b["ts"], held_cfg, b["R_phys"], 1.0)
+    assert ctx.vs_mode == "hold"
+    pre = _frozen_map(ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
+                      np.asarray(state.s_ff), np.asarray(state.ffprime))
+    ev = _solve_frozen(ctx, state, pre, None, False, None)
+    assert abs(float(ev["out"].Z_A) - z_ref) < 1.0e-6
+    kicked = with_vs({
+        "implicit": "newton", "kp": 0.0, "ki": 0.0, "kd": 0.0, "deadband_m": 0.0,
+        "kick_v": float(ev["out"].v_vs), "z_ref_m": z_ref,
+    })
+    ctx_k = _prepare(state, b["tables"], b["solver"], b["exp"], b["ts"], kicked, b["R_phys"], 1.0)
+    ev_k = _solve_frozen(ctx_k, state, pre, None, False, None)
+    den = np.maximum(np.maximum(np.abs(ev["I_new"]), np.abs(ev_k["I_new"])), 1.0)
+    assert np.max(np.abs(ev["I_new"] - ev_k["I_new"]) / den) < 1.0e-6
+
+
+def test_predictive_mode_refuses_an_experimental_z_reference():
+    from cedes.config import Config
+    from cedes.coupling.step import _prepare
+
+    class _S:
+        t_ms = 1300.0
+        sign_ip = 1.0
+        ip = 1.0e5
+        I_e = None
+
+    cfg = Config(raw={
+        "mode": "predictive",
+        "vs_pid": {"z_ref": {"source": "experiment", "from_ms": 1200}},
+    }, root=".")
+    with pytest.raises(ValueError, match="Z_EXP"):
+        _prepare(_S(), None, None, None, None, cfg, None, 1.0)
 
 
 def test_traced_law_matches_vs_voltage():

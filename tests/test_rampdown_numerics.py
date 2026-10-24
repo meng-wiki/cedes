@@ -9,13 +9,16 @@ from cedes.config import Config
 from cedes.coupling.step import (
     StepError,
     _continuity_ip0,
+    _ff_blend,
     _handover_weight,
+    _window_ff_weight,
     _ip_bc_setup,
     _mono_diag,
     first_current_quench,
     ip_boundary,
     keep_previous_contact,
     rescue_continuous,
+    track_target,
 )
 
 
@@ -113,6 +116,46 @@ class _HandoverState:
         self.ff_ck = ff_ck
 
 
+def test_ff_edge_clip_only_in_the_handover_window():
+    s = np.linspace(0.0, 1.0, 11)
+    ff = np.where(s > 0.8, -0.2, 0.4)
+
+    class _Geo:
+        pass
+
+    class _Ctx:
+        def __init__(self, t_next):
+            self.t_next = t_next
+            self.w_ff = 1.0
+
+    class _State:
+        t_handover_ms = 520.0
+        ff_ck = None
+
+    geo = _Geo()
+    geo.s = s
+    inside = _ff_blend(_Ctx(530.0), _State(), geo, ff)
+    assert np.all(inside[s <= 0.8] == 0.4)
+    assert np.all(inside[s > 0.8] == 0.0)
+    outside = _ff_blend(_Ctx(540.0), _State(), geo, ff)
+    assert np.all(outside[s > 0.8] == -0.2)
+
+
+def test_window_ff_weight_holds_then_matches_the_old_blend():
+    st = _HandoverState(520.0, 520.0, np.ones(4))
+    cfg = Config(raw={"handover_relax": {"ff_ms": 5.0, "ff_hold_ms": 20.0}}, root=".")
+    assert _window_ff_weight(cfg, st, 524.0, 1.0) == 0.0
+    assert _window_ff_weight(cfg, st, 535.0, 1.0) == 0.0
+    mid = _window_ff_weight(cfg, st, 537.5, 1.0)
+    assert mid == pytest.approx(0.5)
+    assert _window_ff_weight(cfg, st, 540.0, 1.0) == 1.0
+    assert _window_ff_weight(cfg, st, 560.0, 1.0) == 1.0
+    bare = _HandoverState(520.0, 520.0, None)
+    assert _window_ff_weight(cfg, bare, 524.0, 0.4) == 0.4
+    plain = Config(raw={"handover_relax": {"ff_ms": 5.0}}, root=".")
+    assert _window_ff_weight(plain, st, 524.0, 0.7) == 0.7
+
+
 def test_handover_smoothstep_and_ip_tau():
     st = _HandoverState(520.0, 520.0, np.ones(4))
     cfg = Config(raw={"handover_relax": {"ff_ms": 5.0}}, root=".")
@@ -140,6 +183,60 @@ def test_handover_smoothstep_and_ip_tau():
     # w = dt / (τ + dt), so τ = dt/w − dt.
     assert 1.0 / at_h["w"] - 1.0 == pytest.approx(3.0)
     assert at_end["w"] == pytest.approx(1.0) and later["w"] == pytest.approx(1.0)
+
+
+def test_track_target_is_critically_damped_and_keeps_the_initial_slope():
+    # A constant m is approached from below without crossing it. The continuous
+    # tail at 10τ is (1+10)e^{-10} ≈ 5e-4; the implicit step is in that range,
+    # and under 1e-4 by 15τ for both step lengths.
+    for dt in (0.25, 1.0):
+        T, Td = 1.0, 0.0
+        m, tau = 2.0, 2.0
+        prev = T
+        n10 = int(round(10.0 * tau / dt))
+        for i in range(int(round(15.0 * tau / dt))):
+            T, Td = track_target(T, Td, m, dt, tau)
+            assert T <= m + 1e-9
+            assert T >= prev - 1e-12
+            prev = T
+            if i + 1 == n10:
+                assert abs(T - m) < 3.0e-3
+        assert abs(T - m) < 1.0e-4
+    s, dt, tau = 1.5, 0.25, 2.0
+    _T, Td = track_target(100.0, s, 100.0, dt, tau)
+    assert abs(Td - s) / abs(s) < 2.0 * (1.0 / tau) * dt
+
+
+def test_target_tau_zero_matches_the_unfiltered_boundary():
+    t = np.linspace(500.0, 700.0, 401)
+    ip = 1.0e5 + 2.0e3 * (t - 500.0)
+
+    class Exp:
+        def scalar(self, name, t_ms):
+            return float(np.interp(t_ms, t, ip))
+
+    class St:
+        t_ms = 549.0
+        ip_bc_delta = 0.01
+        t_handover_ms = 520.0
+        ip_tgt = float("nan")
+        ip_tgt_dot = float("nan")
+
+    base = {"mode": "interpretive", "ip_bc": {
+        "start_ms": 520, "end_ms": 620, "smooth_ms": 0, "tau_ms": 0,
+    }, "handover_relax": {"ip_tau0_ms": 0.0, "ip_tight_ms": 0.0}}
+    plain = _ip_bc_setup(Config(raw=base, root="."), Exp(), St(), 550.0, 1.0)
+    keyed = _ip_bc_setup(Config(raw={**base, "handover_relax": {
+        **base["handover_relax"], "target_tau_ms": 0.0}}, root="."), Exp(), St(), 550.0, 1.0)
+    for key in ("in_window", "i_target", "i_target_prev", "w", "freeze_fit", "delta"):
+        assert plain[key] == keyed[key]
+    assert keyed["tgt"] is None
+    St.ip_tgt, St.ip_tgt_dot = 1.4e5, 2.0e3
+    tracked = _ip_bc_setup(Config(raw={**base, "handover_relax": {
+        **base["handover_relax"], "target_tau_ms": 2.0}}, root="."), Exp(), St(), 550.0, 0.25)
+    assert tracked["i_target_prev"] == pytest.approx(1.4e5)
+    assert tracked["tgt"][0] == pytest.approx(tracked["i_target"])
+    assert tracked["i_target"] != pytest.approx(plain["i_target"])
 
 
 def test_continuity_subtracts_the_prescribed_target_change():
