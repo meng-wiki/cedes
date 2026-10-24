@@ -104,12 +104,17 @@ class StepRecord:
     s1: float = 0.0
     s_pol: float = 0.0
     n_lam_reject: int = 0
+    n_geom_reject: int = 0
     # 2π dδ/dt: loop voltage the circuits do not provide while Ip is an boundary value.
     # A diagnostic, the same kind of quantity as k_σ, not a voltage the supplies apply.
     v_miss: float = 0.0
     ip_bc: bool = False
     post_cq: bool = False
     fit_scalar: str = ""
+    # Weight of the current-diffusion FF' during the handover blend (1 = fully the diffusion).
+    w_ff: float = 1.0
+    # Vertical reference used by this step [m].
+    z_ref: float = 0.0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -142,9 +147,10 @@ def _reduced_resistance(R_phys, turns):
 class _NotAccepted(Exception):
     """This outer-iteration trial is not a usable equilibrium. The step itself may still be."""
 
-    def __init__(self, message, lam: bool = False):
+    def __init__(self, message, lam: bool = False, geom: bool = False):
         super().__init__(message)
         self.lam = bool(lam)
+        self.geom = bool(geom)
 
 
 def first_current_quench(t_ms, ip, drop: float = 0.30, window_ms: float = 2.0):
@@ -191,6 +197,20 @@ def ip_boundary(a0, a1, u_b, delta, i_target, w):
     a1p = (1.0 - wt) * float(a1)
     ub1 = (1.0 - wt) * (u_b + delta) + wt * (float(i_target) - float(a0)) / float(a1)
     return a0p, a1p, ub1, ub1 - u_b
+
+
+def _continuity_ip0(ip, sign, ipbc) -> float:
+    """Ip the continuity check compares against.
+
+    Inside the Ip-boundary window the target itself moves. Shift the previous
+    current by that change so the check measures the departure from the
+    prescribed trajectory. The threshold is unchanged.
+    """
+    ip0 = float(ip)
+    if (ipbc is not None and ipbc.get("in_window") and ipbc.get("i_target") is not None
+            and ipbc.get("i_target_prev") is not None):
+        ip0 += float(sign) * (float(ipbc["i_target"]) - float(ipbc["i_target_prev"]))
+    return ip0
 
 
 def rescue_continuous(ip0, ip1, rout0, rout1, dt_ms: float) -> bool:
@@ -247,7 +267,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
                                extrapolate=False, voltages=voltages)
             raise StepError(str(exc)) from exc
         outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
-                 "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject)}
+                 "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject),
+                 "n_geom_reject": int(ctx.n_geom_reject)}
         mix = float(cfg.get("solver", "commit_mix", default=0.25))
     elif mode == "anderson":
         ev, outer = _outer_loop(ctx, state, extrapolate)
@@ -297,13 +318,22 @@ def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
     start, end = float(start), float(block["end_ms"])
     smooth = float(block.get("smooth_ms", 3.0) or 0.0)
     tau = float(block.get("tau_ms", 0.0) or 0.0)
+    hr = cfg.get("handover_relax", default=None) or {}
+    t_h = float(getattr(state, "t_handover_ms", float("nan")))
+    tau0 = float(hr.get("ip_tau0_ms", 0.0) or 0.0)
+    span = float(hr.get("ip_tight_ms", 0.0) or 0.0)
+    if tau0 > 0.0 and span > 0.0 and np.isfinite(t_h):
+        tau = max(tau, tau0 * max(0.0, 1.0 - (float(t_next) - t_h) / span))
     in_window = start - 1e-9 <= float(t_next) <= end + 1e-9
     i_target = None
+    i_target_prev = None
     if in_window:
         times = float(t_next) + np.linspace(-0.5, 0.5, 7) * smooth
         i_target = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times])))
+        times_prev = float(state.t_ms) + np.linspace(-0.5, 0.5, 7) * smooth
+        i_target_prev = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times_prev])))
     return {
-        "in_window": in_window, "i_target": i_target,
+        "in_window": in_window, "i_target": i_target, "i_target_prev": i_target_prev,
         "w": float(dt_ms) / (tau + float(dt_ms)),
         "freeze_fit": bool(block.get("freeze_fit", True)) and in_window,
         "delta": float(getattr(state, "ip_bc_delta", 0.0) or 0.0),
@@ -426,6 +456,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     ipbc = _ip_bc_setup(cfg, experiment, state, t_next, dt_ms)
     t_cq, post_cq, t_kin = _cq_setup(cfg, experiment, state, t_next)
     vs_cfg = scale_gains(dict(cfg.get("vs_pid", default={}) or {}), state.ip)
+    vs_cfg = _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq)
     v_phys, pid = vs_voltage(state.pid, state.Z_A, t_next, dt_ms, vs_cfg)
     turns = experiment.turns
     V_e = np.zeros_like(I_e)
@@ -542,7 +573,9 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
-        ipbc=ipbc, n_lam_reject=0,
+        ipbc=ipbc, n_lam_reject=0, n_geom_reject=0,
+        w_ff=_handover_weight(cfg, state, t_next),
+        z_ref=float(vs_cfg.get("z_ref_m", 0.0)),
         lim_pin=lim_pin,
         mask_pin=_committed_mask(state, tables, lim_pin) if freeze_mask else None,
         freeze_mask=freeze_mask,
@@ -577,7 +610,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     if not bool(has):
-        raise StepError("no magnetic axis in the step map")
+        raise _NotAccepted("no magnetic axis in the step map", geom=True)
     pinned_mask = getattr(ctx, "mask_pin", None)
     if pinned_mask is not None:
         # Rescue: the cell set stays the one of the committed equilibrium.
@@ -589,7 +622,10 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         1.0,
     )
     if not geo.monotonic:
-        raise StepError("rho_tor is not monotonic")
+        raise _NotAccepted(
+            f"rho_tor is not monotonic ({_mono_diag(geo, ff_y, float(psi_A), float(psi_B))})",
+            geom=True,
+        )
     rho_ts, inside = _rho_ts(psi, tables, float(R_A), float(Z_A), float(psi_A), float(psi_B),
                              mask, geo, cfg)
     s_ch = _s_channels(psi, tables, float(psi_A), float(psi_B), ctx.ts_channels)
@@ -603,9 +639,13 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     )
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
     # One profile for the ohmic-heating subtraction and the diffusion source.
+    # ``sigma`` here is the conductivity of the incoming temperature shape.
+    # ``te_shape: ohmic`` recomputes σ below; the fitted current keeps this
+    # first σ so ``ni_enc`` and ``s_src`` stay one profile.
     fit_enc = fit_src = None
     if ctx.i_ni != 0.0:
-        fit_enc, fit_src = fitted_ni(ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni)
+        fit_enc, fit_src = fitted_ni(
+            ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni, sigma=sigma)
     ni_enc = None if fit_enc is None else np.asarray(fit_enc, dtype=np.float64)
     for c in ctx.ni_src:
         e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
@@ -622,6 +662,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                       ctx.rho_mix, ctx.saw["chi_mix"], p_aux)
     if ctx.ohmic:
         # σ above used the shape of the previous step; re-anchor on the new one.
+        # The fitted current keeps that first σ: ni_enc and s_src must stay one profile.
         f_new = relax(ctx.f_start, normalised(ohm.theta), dt_ms, knobs["te_shape_tau_ms"])
         kin_in = replace(kin_in, te_shape=f_new)
         kin = kinetic_at(
@@ -719,7 +760,8 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     u_b = -sign * float(out.psi_B)
     _a0p, _a1p, ub1, delta_new = ip_boundary(pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
     u_new = np.asarray(_dirichlet_u_jit(w0, w1, ub1))
-    ff_new = _ffprime_from(u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms)
+    ff_new = _ff_blend(ctx, state, geo, _ffprime_from(
+        u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms))
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
     if ctx.known.size:
@@ -854,15 +896,19 @@ def _outer_loop(ctx, state, extrapolate):
             try:
                 ev, gx = run_eval(x, guess, n_inner)
             except _NotAccepted as exc:
-                # λ of an intermediate pass is a property of that trial, not of the step.
+                # λ out of range and a broken surface are properties of this trial.
                 # Step halfway back to the last accepted trial and drop the Anderson history.
+                # The accepted pass is still required to be monotonic.
                 moved = float(np.max(np.abs(np.asarray(x) - x_good))) > 0.0
-                if not exc.lam or not moved or n_back >= 3:
-                    if exc.lam:
-                        ctx.n_lam_reject += 1
+                if exc.lam:
+                    ctx.n_lam_reject += 1
+                if exc.geom:
+                    ctx.n_geom_reject += 1
+                if not (exc.lam or exc.geom) or not moved or n_back >= 3:
+                    if not moved:
+                        exc.at_start = True
                     raise
                 n_back += 1
-                ctx.n_lam_reject += 1
                 x = 0.5 * (np.asarray(x, dtype=np.float64) + x_good)
                 if accel is not None:
                     accel.reset()
@@ -893,27 +939,50 @@ def _outer_loop(ctx, state, extrapolate):
                  ctx.v_phys if ctx.vs_mode == "outer" else 0.0, i_volt0)
     iy_start = np.asarray(state.Iy)
     x_start = x_now.copy()
+    extrapolated = False
     if extrapolate and state.x_prev is not None and np.size(state.x_prev) == n_prefix:
         x_prev = np.asarray(state.x_prev) / scale[:n_prefix]
         r = ctx.dt_ms / max(float(state.dt_prev), 1e-9)
         x_start[:n_prefix] = x_now[:n_prefix] + r * (x_now[:n_prefix] - x_prev)
         iy_start = np.asarray(state.Iy) + r * (np.asarray(state.Iy) - np.asarray(state.Iy_prev))
+        extrapolated = True
     m = int(cfg.get("solver", "anderson_m", default=4))
     a_beta = float(cfg.get("solver", "anderson_beta", default=0.5))
     p_beta = float(cfg.get("solver", "picard_beta", default=0.3))
     count = [0]
     best = None
+    last_reject = None
+    # A geometric failure of the time-extrapolated start is retried once from the
+    # committed state. Anderson and Picard share the flag.
+    start_swapped = False
     passes = ((None, p_beta, True),) if getattr(ctx, "picard_only", False) else (
         (Anderson(m=m, beta=a_beta), a_beta, False), (None, p_beta, True))
+
+    def _outer_info(n, res, picard, n_newton, conv):
+        return {"n_outer": n, "outer_conv": conv, "outer_res": res, "picard": picard,
+                "n_newton_tot": n_newton, "n_lam_reject": int(ctx.n_lam_reject),
+                "n_geom_reject": int(ctx.n_geom_reject)}
+
     for accel, beta, picard in passes:
-        try:
-            ev, n, ok, res = attempt(accel, beta)
-        except _NotAccepted:
+        ev = None
+        while True:
+            try:
+                ev, n, ok, res = attempt(accel, beta)
+                break
+            except _NotAccepted as exc:
+                last_reject = exc
+                if (getattr(exc, "at_start", False) and exc.geom and extrapolated
+                        and not start_swapped):
+                    start_swapped = True
+                    x_start = x_now.copy()
+                    iy_start = np.asarray(state.Iy)
+                    continue
+                ev = None
+                break
+        if ev is None:
             continue
-        info = {"n_outer": n, "outer_conv": True, "outer_res": res, "picard": picard,
-                "n_newton_tot": count[0], "n_lam_reject": int(ctx.n_lam_reject)}
         if ok:
-            return ev, info
+            return ev, _outer_info(n, res, picard, count[0], True)
         if best is None or res < best[3]:
             best = (ev, n, picard, res, count[0])
         if res <= accept:
@@ -924,16 +993,19 @@ def _outer_loop(ctx, state, extrapolate):
         if not ev["strict"]:
             # An intermediate pass stops after outer_newton_iter Newton steps;
             # commit only a pass whose circuit and Ip rows are solved to tol.
+            # A non-monotonic strict pass is still a failed step.
             try:
                 ev = strict(ev)
                 n += 1
                 nt += int(ev["out"].n_newton)
-            except _NotAccepted:
-                pass
-        return ev, {"n_outer": n, "outer_conv": False, "outer_res": res, "picard": picard,
-                    "n_newton_tot": nt, "n_lam_reject": int(ctx.n_lam_reject)}
+            except _NotAccepted as exc:
+                if exc.geom:
+                    raise StepError(str(exc)) from exc
+        return ev, _outer_info(n, res, picard, nt, False)
+    detail = "" if last_reject is None else f": {last_reject}"
     raise StepError("outer iteration did not converge"
-                    + ("" if best is None else f" (residual {best[3]:.3e})"))
+                    + ("" if best is None else f" (residual {best[3]:.3e})")
+                    + detail)
 
 
 def _finish(ctx, state, ev, outer, mix):
@@ -976,8 +1048,8 @@ def _finish(ctx, state, ev, outer, mix):
                 te_shape_c = te_shape_c / te_shape_c[0]
             base = _analytic_ne(knobs) if ne_shape_c is None else ne_shape_c
             ne_shape_c = flatten(base, geo.V, geo.rho, rmix)
-    ff_new = ev["ff_new"] if not saw_hit else _ffprime_from(
-        u_new, geo, ev["mass"], ev["a_conv"], ev["s_src"], u_old, kin["pprime"], dt_ms)
+    ff_new = ev["ff_new"] if not saw_hit else _ff_blend(ctx, state, geo, _ffprime_from(
+        u_new, geo, ev["mass"], ev["a_conv"], ev["s_src"], u_old, kin["pprime"], dt_ms))
     shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
     factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
     from cedes.constants import E_CHARGE
@@ -1028,6 +1100,8 @@ def _finish(ctx, state, ev, outer, mix):
         saw_until_ms=float(saw_until),
         t_cq_ms=float(getattr(ctx, "t_cq", float("nan"))),
         fit_scalar="" if ctx.spec is None else str(ctx.spec.scalar),
+        ff_ck=None if getattr(state, "ff_ck", None) is None else np.asarray(state.ff_ck),
+        t_handover_ms=float(getattr(state, "t_handover_ms", float("nan"))),
     )
     delta_prev = float(getattr(state, "ip_bc_delta", 0.0))
     v_miss = TWOPI * (float(new.ip_bc_delta) - delta_prev) / dt_s
@@ -1055,6 +1129,9 @@ def _finish(ctx, state, ev, outer, mix):
         outer_res=float(outer["outer_res"]), picard=bool(outer["picard"]),
         n_newton_tot=int(outer["n_newton_tot"]), saw=bool(saw_hit),
         n_lam_reject=int(outer.get("n_lam_reject", 0)),
+        n_geom_reject=int(outer.get("n_geom_reject", 0)),
+        w_ff=float(getattr(ctx, "w_ff", 1.0)),
+        z_ref=float(getattr(ctx, "z_ref", 0.0)),
         v_miss=float(v_miss), ip_bc=bool(ev.get("ip_bc", False)),
         post_cq=bool(getattr(ctx, "post_cq", False)),
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
@@ -1079,12 +1156,106 @@ def _finish(ctx, state, ev, outer, mix):
         rout1 = float(shape["R_out"])
         if not np.isfinite(rout0):
             rout0 = rout1
-        if not rescue_continuous(state.ip, out.Ip, rout0, rout1, dt_ms):
+        ip0 = _continuity_ip0(state.ip, ctx.sign, getattr(ctx, "ipbc", None))
+        if not rescue_continuous(ip0, out.Ip, rout0, rout1, dt_ms):
             raise StepError(
                 f"rescue step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A "
                 f"or R_out {rout0:.4f}→{rout1:.4f} m"
             )
     return new, rec
+
+
+def _handover_weight(cfg, state, t_next) -> float:
+    """Smoothstep from the C0 FF' to the current-diffusion FF' after handover.
+
+    0 at ``t_handover``, 1 at ``t_handover + ff_ms``. Missing checkpoint data,
+    a non-finite handover time, or ``ff_ms <= 0`` leaves the weight at 1.
+    """
+    hr = cfg.get("handover_relax", default=None) or {}
+    ff_ms = float(hr.get("ff_ms", 0.0) or 0.0)
+    t_h = float(getattr(state, "t_handover_ms", float("nan")))
+    if ff_ms <= 0.0 or getattr(state, "ff_ck", None) is None or not np.isfinite(t_h):
+        return 1.0
+    x = float(np.clip((float(t_next) - t_h) / ff_ms, 0.0, 1.0))
+    return float(3.0 * x * x - 2.0 * x * x * x)
+
+
+def _ff_blend(ctx, state, geo, ff_cde):
+    """2D FF': (1 − w) C0 shape + w current-diffusion shape. w = 1 returns ``ff_cde``."""
+    w = float(getattr(ctx, "w_ff", 1.0))
+    if w >= 1.0:
+        return ff_cde
+    ck = _on_geo(_s_fix(), np.asarray(state.ff_ck), geo.s)
+    return (1.0 - w) * ck + w * np.asarray(ff_cde, dtype=np.float64)
+
+
+def _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq):
+    """Follow the mean of past Z_EXP, clipped. Before ``from_ms`` the dict is unchanged.
+
+    After the current quench the window ends at t_cq, so the reference stays
+    at the value it had there.
+    """
+    zr = vs_cfg.get("z_ref", None) if isinstance(vs_cfg, dict) else None
+    if not (isinstance(zr, dict) and str(zr.get("source", "")) == "experiment"
+            and float(t_next) >= float(zr.get("from_ms", 0.0))):
+        return vs_cfg
+    half = 0.5 * float(zr.get("smooth_ms", 10.0))
+    t_ref = min(float(t_next), float(t_cq)) if post_cq and np.isfinite(t_cq) else float(t_next)
+    tt = t_ref + np.linspace(-half, 0.0, 11)
+    z = float(np.mean(np.interp(
+        tt, np.asarray(experiment.t_ms, dtype=np.float64), np.asarray(experiment.Z, dtype=np.float64))))
+    lim = float(zr.get("clip_m", 0.08))
+    return {**vs_cfg, "z_ref_m": float(np.clip(z, -lim, lim))}
+
+
+def _f2_grid(ff_y, s_ff, F_edge, psi_A, psi_B) -> np.ndarray:
+    """F² on 256 ψ_N nodes, the same integral as ``surfaces.build_surface_geometry``."""
+    from cedes.equilibrium.profiles import evaluate, make_profile
+    spec = make_profile(
+        np.asarray(s_ff, dtype=np.float64), np.zeros(np.shape(ff_y), dtype=np.float64),
+        np.asarray(ff_y, dtype=np.float64), 1.0, float(F_edge),
+    )
+    grid = np.linspace(0.0, 1.0, 256)
+    _pp, ff = evaluate(spec, np.sqrt(grid))
+    ff = np.asarray(ff, dtype=np.float64)
+    dpsiN = float(grid[1] - grid[0])
+    trap = 0.5 * (ff[1:] + ff[:-1])
+    integ = np.cumsum(trap[::-1])[::-1] * dpsiN
+    integ = np.concatenate([integ, np.zeros(1)])
+    return float(F_edge) ** 2 + 2.0 * integ * (float(psi_A) - float(psi_B))
+
+
+def _mono_diag(geo, ff_y, psi_A, psi_B) -> str:
+    """One line: first surface with Δρ ≤ 1e-8, and whether F² or FF' explains it."""
+    rho = np.asarray(getattr(geo, "surf_rho", getattr(geo, "rho", [])), dtype=np.float64)
+    s = np.asarray(getattr(geo, "surf_s", getattr(geo, "s", [])), dtype=np.float64)
+    q = np.asarray(getattr(geo, "surf_q", getattr(geo, "q", [])), dtype=np.float64)
+    F = np.asarray(getattr(geo, "surf_F", getattr(geo, "F", [])), dtype=np.float64)
+    L = getattr(geo, "surf_L", getattr(geo, "L", np.nan))
+
+    def pick(arr, i):
+        a = np.atleast_1d(np.asarray(arr, dtype=np.float64)).ravel()
+        if a.size == 0:
+            return float("nan")
+        return float(a[int(np.clip(i, 0, a.size - 1))])
+
+    d = np.diff(rho) if rho.size >= 2 else np.zeros(0)
+    bad = np.flatnonzero(d <= 1e-8)
+    k = int(bad[0] + 1) if bad.size else 0
+    L_k = float(L) if np.ndim(L) == 0 else pick(L, k)
+    ff = np.asarray(ff_y, dtype=np.float64).ravel()
+    s_ff = s if s.size == ff.size else np.linspace(0.0, 1.0, max(int(ff.size), 2))
+    i_min = int(np.argmin(ff)) if ff.size else 0
+    F_edge = getattr(geo, "F_edge", None)
+    if F_edge is None:
+        F_edge = pick(F, -1) if F.size else 0.0
+    f2 = _f2_grid(ff, s_ff, float(F_edge), float(psi_A), float(psi_B))
+    return (
+        f"k={k} s={pick(s, k):.4g} q={pick(q, k):.4g} L={L_k:.4g} F={pick(F, k):.4g} "
+        f"minF2={float(np.min(f2)):.6g} "
+        f"FFp=[{float(np.min(ff)):.4g},{float(np.max(ff)):.4g}] "
+        f"s_FFp={float(s_ff[i_min]):.4g} |dpsi|={abs(float(psi_A) - float(psi_B)):.6g}"
+    )
 
 
 def _ecrh_gate(spec, experiment, t_ms: float):

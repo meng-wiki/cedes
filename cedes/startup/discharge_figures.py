@@ -182,8 +182,9 @@ def eccd_figure(df, s, exp, pr, ref_eccd, path, t_range, ref_label, ecrh_channel
     on = gyrotrons_on(exp, list(ecrh_channels), 10.0, 5.0)
     ax.plot(df.t_ms, df.ip_exp / 1e3, color="k", lw=1.0, alpha=0.5, label="Ip_exp")
     ax.plot(df.t_ms, df.i_ni / 1e3, color="tab:red", lw=0.8, alpha=0.5)
-    ax.plot(df.t_ms, _smooth(df.t_ms, df.i_ni) / 1e3, color="tab:red", lw=2.2,
-            label="CEDES fitted I_ECCD (10 ms mean; thin: per step)")
+    ni_label = ("拟合附加电流（欧姆形状）" if s.get("eccd_profile") == "sigma"
+                else "CEDES fitted I_ECCD (10 ms mean; thin: per step)")
+    ax.plot(df.t_ms, _smooth(df.t_ms, df.i_ni) / 1e3, color="tab:red", lw=2.2, label=ni_label)
     if "I_eccd" in df:
         ax.plot(df.t_ms, (df.I_eccd + df.I_ee) / 1e3, color="tab:blue", lw=1.5, ls="-.",
                 label="physics estimate (ECCD ζ-model + fast e⁻), not applied")

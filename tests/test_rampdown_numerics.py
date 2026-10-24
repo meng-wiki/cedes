@@ -8,7 +8,10 @@ import pytest
 from cedes.config import Config
 from cedes.coupling.step import (
     StepError,
+    _continuity_ip0,
+    _handover_weight,
     _ip_bc_setup,
+    _mono_diag,
     first_current_quench,
     ip_boundary,
     keep_previous_contact,
@@ -60,6 +63,7 @@ def test_ip_bc_window_smooths_and_freezes():
             return float(np.interp(t_ms, t, ip))
 
     class St:
+        t_ms = 549.0
         ip_bc_delta = 0.01
 
     cfg = Config(raw={"mode": "interpretive", "ip_bc": {
@@ -99,3 +103,126 @@ def test_contact_hysteresis_and_rescue_continuity():
     assert not rescue_continuous(4.95e5, 5.60e5, 1.10, 1.10, 0.25)
     with pytest.raises(StepError):
         ip_boundary(1.0, 0.0, 0.0, 0.0, 10.0, 1.0)
+
+
+class _HandoverState:
+    def __init__(self, t_ms, t_h, ff_ck):
+        self.t_ms = t_ms
+        self.t_handover_ms = t_h
+        self.ip_bc_delta = 0.0
+        self.ff_ck = ff_ck
+
+
+def test_handover_smoothstep_and_ip_tau():
+    st = _HandoverState(520.0, 520.0, np.ones(4))
+    cfg = Config(raw={"handover_relax": {"ff_ms": 5.0}}, root=".")
+    assert _handover_weight(cfg, st, 520.0) == 0.0
+    assert _handover_weight(cfg, st, 525.0) == 1.0
+    assert _handover_weight(Config(raw={"handover_relax": {"ff_ms": 0.0}}, root="."), st, 522.0) == 1.0
+    assert _handover_weight(cfg, _HandoverState(520.0, 520.0, None), 522.0) == 1.0
+    eps = 1e-7
+    for t in (520.0, 525.0):
+        dw = (_handover_weight(cfg, st, t + eps) - _handover_weight(cfg, st, t - eps)) / (2.0 * eps)
+        assert abs(dw) < 1e-6
+    t = np.linspace(500.0, 700.0, 401)
+    ip = 1.0e5 + 2.0e3 * (t - 500.0)
+
+    class Exp:
+        def scalar(self, name, t_ms):
+            return float(np.interp(t_ms, t, ip))
+
+    raw = {"mode": "interpretive", "ip_bc": {"start_ms": 520, "end_ms": 620, "smooth_ms": 0, "tau_ms": 0},
+           "handover_relax": {"ip_tau0_ms": 3.0, "ip_tight_ms": 10.0}}
+    cfg = Config(raw=raw, root=".")
+    at_h = _ip_bc_setup(cfg, Exp(), _HandoverState(519.0, 520.0, None), 520.0, 1.0)
+    at_end = _ip_bc_setup(cfg, Exp(), _HandoverState(529.0, 520.0, None), 530.0, 1.0)
+    later = _ip_bc_setup(cfg, Exp(), _HandoverState(539.0, 520.0, None), 540.0, 1.0)
+    # w = dt / (τ + dt), so τ = dt/w − dt.
+    assert 1.0 / at_h["w"] - 1.0 == pytest.approx(3.0)
+    assert at_end["w"] == pytest.approx(1.0) and later["w"] == pytest.approx(1.0)
+
+
+def test_continuity_subtracts_the_prescribed_target_change():
+    moved = {"in_window": True, "i_target": 101.0e3, "i_target_prev": 100.0e3}
+    ip0 = _continuity_ip0(100.0e3, 1.0, moved)
+    assert rescue_continuous(ip0, 101.0e3, 1.20, 1.20, 0.25)
+    still = {"in_window": True, "i_target": 100.0e3, "i_target_prev": 100.0e3}
+    ip0 = _continuity_ip0(100.0e3, 1.0, still)
+    assert not rescue_continuous(ip0, 101.0e3, 1.20, 1.20, 0.25)
+
+
+def test_mono_diag_reports_negative_f2():
+    n = 65
+    geo = type("G", (), {})()
+    geo.surf_rho = np.linspace(0.0, 1.0, n)
+    geo.surf_rho[20] = geo.surf_rho[19]
+    geo.surf_s = np.linspace(0.0, 1.0, n)
+    geo.surf_q = np.ones(n)
+    geo.surf_L = np.linspace(0.0, 2.0, n)
+    geo.surf_F = np.full(n, 0.2)
+    geo.F_edge = 0.2
+    text = _mono_diag(geo, np.full(n, -1.0), 0.1, 0.0)
+    value = float(text.split("minF2=")[1].split()[0])
+    assert value < 0.0
+    assert "k=20" in text
+
+
+@pytest.fixture(scope="module")
+def flat_bundle():
+    from pathlib import Path
+    from cedes.run import build_initial_state
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config.load(root / "configs/14795.yaml", ["ip_fit=off"])
+    state, bundle = build_initial_state(cfg)
+    return cfg, state, bundle
+
+
+def test_geom_reject_drops_one_trial_and_a_persistent_failure_reports_rho(monkeypatch, flat_bundle):
+    """A single broken trial is backed off; a step that never has a surface still fails."""
+    import copy
+    from cedes.coupling import step as stepmod
+    from cedes.coupling.step import _NotAccepted, _prepare, advance
+
+    cfg, state, b = flat_bundle
+    assert state.ff_ck is None and np.isnan(state.t_handover_ms)
+    ctx = _prepare(state, b["tables"], b["solver"], b["exp"], b["ts"], cfg, b["R_phys"], 1.0)
+    assert ctx.w_ff == 1.0
+    raw = copy.deepcopy(cfg.raw)
+    raw["solver"] = {**raw.get("solver", {}), "outer_tol": 1e-12}
+    tight = Config(raw=raw, root=cfg.root)
+
+    real = stepmod._frozen_map
+    calls = {"n": 0}
+
+    def once(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise _NotAccepted("rho_tor is not monotonic (injected)", geom=True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stepmod, "_frozen_map", once)
+    _st, rec = advance(state, b["tables"], b["solver"], b["exp"], b["ts"], tight, b["R_phys"], 1.0)
+    assert calls["n"] >= 2 and rec.n_geom_reject == 1
+
+    def always(*args, **kwargs):
+        raise _NotAccepted("rho_tor is not monotonic (injected)", geom=True)
+
+    monkeypatch.setattr(stepmod, "_frozen_map", always)
+    with pytest.raises(StepError, match="rho_tor"):
+        advance(state, b["tables"], b["solver"], b["exp"], b["ts"], cfg, b["R_phys"], 1.0)
+
+
+def test_ff_ms_zero_matches_a_step_without_the_blend(flat_bundle):
+    import copy
+    from cedes.coupling.step import advance
+
+    cfg, state, b = flat_bundle
+    raw = copy.deepcopy(cfg.raw)
+    raw["handover_relax"] = {"ff_ms": 0.0, "ip_tau0_ms": 0.0, "ip_tight_ms": 0.0}
+    cfg0 = Config(raw=raw, root=cfg.root)
+    s1, r1 = advance(state, b["tables"], b["solver"], b["exp"], b["ts"], cfg, b["R_phys"], 1.0)
+    s0, r0 = advance(state, b["tables"], b["solver"], b["exp"], b["ts"], cfg0, b["R_phys"], 1.0)
+    assert r0.Ip == r1.Ip and r0.w_ff == 1.0 and r1.w_ff == 1.0
+    assert np.array_equal(s0.psi_pl, s1.psi_pl)
+    assert np.array_equal(s0.u, s1.u)
+    assert np.array_equal(s0.ffprime, s1.ffprime)

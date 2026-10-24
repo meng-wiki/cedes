@@ -120,9 +120,11 @@ rampup:
     solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 16, outer_accept: 0.05}
   # 下降段：电流门限、λ 余量和 VS 增益随 |Ip| 缩小。崩塌后续算不跟实验，也不是破裂预测。
   rampdown:
-    solver: {ip_range_kA: [1, 800], lam_tol: 0.35}
+    solver: {ip_range_kA: [1, 800], lam_tol: 0.35, outer_max_iter: 16, outer_accept: 0.03}
     vs_pid:
       gain_schedule: {ip_ref_A: 500000, min: 0.3}
+      # 下降段线圈电流是实验在 Z_EXP 处给的；参考跟随过去 10 ms 的 Z_EXP 平均，限幅 ±8 cm。
+      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 10, clip_m: 0.08}
     cq: {drop_frac: 0.30, window_ms: 2.0, ip_frac: 0.7, trend_ms: 5, max_extrap_ms: 10, not_before_ms: 1000}
   step:
     solver:
@@ -141,7 +143,11 @@ rampup:
       # α=2、β=1，与 configs/14795.yaml 相同（去掉 σ 修正后回到默认形状）。
       alpha_te: 2.0
       beta_te: 1.0
+    # 520 ms 交接后，二维平衡的 FF′ 在 ff_ms 内从 C0 形状平滑过渡到电流扩散的结果（smoothstep）。
+    # 电流扩散、Ip 边界和电路照常完整求解，只有二维电流形状滞后。0 = 关。
+    handover_relax: {ff_ms: 5.0, ip_tau0_ms: 3.0, ip_tight_ms: 10.0}
     # 520–620 ms：Ip 由实验给定（平滑后的合成电流），k_σ 冻结。这是解释量，不是电压驱动。
+    # 前 10 ms 的软边界由 handover_relax 加在 tau_ms 上，530 ms 以后仍是硬边界。
     ip_bc: {end_ms: 620, smooth_ms: 3, tau_ms: 0, freeze_fit: true}
     # 解释模式：拟合 ECCD 驱动电流 I_ECCD = x·|IP_EXP − 拾取|，0 ≤ x ≤ max，只加电流。
     # 作为非感应源进电流扩散，电导乘子固定 1（k_σ 不拟合）。
@@ -151,11 +157,13 @@ rampup:
     # 600 ms 不再过冲（+6% → −0.3%），一直跑到 1200 ms。这里不另调，放在 by_scalar.sigma_corr。
     ip_fit:
       scalar: eccd
-      eccd_profile: uniform
+      # 拟合的是“欧姆模型缺的电流”，以 ≥ 0 的附加电流进扩散方程，不随回旋管开关。
+      # sigma：ΔI ∝ σ·ΔS，和欧姆电流同形状，不拉平 li。uniform / gauss 仍可选。
+      eccd_profile: sigma
       ni_rho0: 0.25
       ni_width: 0.30
       sigma_base: 1.0
-      ecrh_channels: [0, 3]
+      ecrh_channels: []
       by_scalar:
         eccd: {tau_ms: 5, rate_per_ms: 0.02, min: 0.0, max: 1.0}
         sigma_corr: {tau_ms: 5, rate_per_ms: 0.3, min: 0.3, max: 4.0}
