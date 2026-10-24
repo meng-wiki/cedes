@@ -122,6 +122,37 @@ def test_centred_z_ref_is_the_symmetric_mean_and_kills_one_period():
     assert held["z_ref_m"] == pytest.approx(float(np.mean(np.interp(tt_q, t, z))))
 
 
+def test_z_ref_ramp_is_identity_at_zero_and_smoothstep_at_the_ends():
+    import numpy as np
+    from cedes.coupling.step import _experiment_z_ref
+    t = np.linspace(1100.0, 1500.0, 40001)
+    z = 0.04 * np.sin(2.0 * np.pi * (t - 1200.0) / 30.0)
+
+    class Exp:
+        t_ms = t
+        Z = z
+
+    cfg = dict(z_ref_m=0.0, z_ref={
+        "source": "experiment", "from_ms": 1200, "smooth_ms": 30, "centred": True, "clip_m": 0.05,
+    })
+    zero = dict(cfg)
+    zero["z_ref"] = {**cfg["z_ref"], "ramp_ms": 0}
+    for t_next in (1200.0, 1210.0, 1220.0, 1300.0):
+        bare = _experiment_z_ref(cfg, Exp(), t_next, float("nan"), False)
+        off = _experiment_z_ref(zero, Exp(), t_next, float("nan"), False)
+        assert off["z_ref_m"] == bare["z_ref_m"]
+    ramped = dict(cfg)
+    ramped["z_ref"] = {**cfg["z_ref"], "ramp_ms": 20}
+    at_start = _experiment_z_ref(ramped, Exp(), 1200.0, float("nan"), False)
+    assert at_start["z_ref_m"] == 0.0
+    after = _experiment_z_ref(ramped, Exp(), 1220.0, float("nan"), False)
+    later = _experiment_z_ref(ramped, Exp(), 1300.0, float("nan"), False)
+    bare_after = _experiment_z_ref(cfg, Exp(), 1220.0, float("nan"), False)
+    bare_later = _experiment_z_ref(cfg, Exp(), 1300.0, float("nan"), False)
+    assert after["z_ref_m"] == bare_after["z_ref_m"]
+    assert later["z_ref_m"] == bare_later["z_ref_m"]
+
+
 def test_vs_hold_window_matches_newton_outside_and_constrains_z(flat_bundle):
     import copy
     import numpy as np

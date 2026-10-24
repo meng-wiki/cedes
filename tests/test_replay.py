@@ -50,6 +50,51 @@ def test_pickup_hold_copies_the_target():
     assert held.scalar("Ip", 0.0) == 750.0
 
 
+def test_fit_hold_keeps_the_checkpoint_fraction(flat_bundle):
+    import copy
+    from unittest.mock import patch
+    from cedes.startup.replay import _prepare_ablation
+    import cedes.coupling.step as stepmod
+
+    cfg, state, b = flat_bundle
+    st = copy.deepcopy(state)
+    st.fit_scalar = "eccd"
+    st.fit_x = 0.37
+    st.fit_err = 0.01
+    st.ip = 1.0
+    raw = copy.deepcopy(cfg.raw)
+    raw["ip_fit"] = {
+        "scalar": "eccd", "eccd_profile": "uniform", "sigma_base": 1.0, "ecrh_channels": [],
+        "by_scalar": {"eccd": {"tau_ms": 5, "rate_per_ms": 0.02, "min": 0.0, "max": 1.0}},
+    }
+    cfg_i = Config(raw=raw, root=cfg.root)
+    moved = _prepare(st, b["tables"], b["solver"], b["exp"], b["ts"], cfg_i, b["R_phys"], 1.0)
+    assert moved.fit_st.x != pytest.approx(0.37)
+    held_st, exp, cfg_a, patches = _prepare_ablation("fit_hold", st, b["exp"], cfg_i, None)
+    assert len(patches) == 2
+    with patch.object(stepmod, patches[0][1], patches[0][2]), patch.object(stepmod, patches[1][1], patches[1][2]):
+        held = _prepare(held_st, b["tables"], b["solver"], exp, b["ts"], cfg_a, b["R_phys"], 1.0)
+    assert held.fit_st.x == 0.37
+
+
+def test_rampdown_phase_merges_flattop_then_rampdown():
+    from pathlib import Path
+    from cedes.startup.replay import phase_config
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config.load(root / "configs/14793.yaml")
+    step = phase_config(cfg, "step")
+    rd = phase_config(cfg, "rampdown")
+    assert step.get("solver", "lam_tol") == 0.5
+    assert step.get("ip_bc", "end_ms") == 620
+    assert "envelope" not in step.get("ip_bc")
+    assert rd.get("solver", "lam_tol") == 0.35
+    assert rd.get("solver", "ip_range_kA") == [1, 800]
+    assert rd.get("ip_bc", "end_ms") == 1416
+    assert rd.get("ip_bc", "envelope") == "running_min"
+    assert rd.get("vs_pid", "z_ref", "ramp_ms") == 20
+    assert rd.get("solver", "outer_accept") == 0.03
+
+
 def test_ip_hold_replaces_the_target(flat_bundle):
     from cedes.startup.replay import _prepare_ablation
     import cedes.coupling.step as stepmod

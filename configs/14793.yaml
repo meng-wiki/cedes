@@ -127,8 +127,14 @@ rampup:
       implicit: hold
       hold_ms: [1200, 2000]
       # 以当前时刻为中心的 30 ms 平均：滤掉 Z_EXP 25–31 ms 周期的振荡，无滞后，限幅 ±5 cm。
-      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05}
+      # 1200 ms 起 20 ms smoothstep，从保持段的 0 过渡到实验 Z，避免一步跳到 −6 mm。
+      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05, ramp_ms: 20}
     cq: {drop_frac: 0.30, window_ms: 2.0, ip_frac: 0.7, trend_ms: 5, max_extrap_ms: 10, not_before_ms: 1000}
+    # 14793 平顶拟合份额 0.8–1.0，下降段 PI 每步都顶在 0.02/ms 的上限上（非感应源每 ms 变 10 kA）。
+    # 1200–1416 ms 把 Ip 当边界量（同 520–620 ms），x 冻结在 1200 ms 的值，非感应源跟着目标下降。
+    # 目标取累计最小值（去掉 1337 ms 的 +61 kA 尖峰），起点的差按 5 ms 衰减。缺的环电压记成 v_miss。
+    ip_bc: {start_ms: 1200, end_ms: 1416, smooth_ms: 3, tau_ms: 0, freeze_fit: true,
+            envelope: running_min, gap_tau_ms: 5, ni_from_target: true}
   step:
     solver:
       # 爬升初期 Ip 只有几十 kA、λ 偏离 1 较多。
