@@ -158,6 +158,17 @@ def handover(ctx: dict, cfg: Config, pr: sw.Probe):
         "area_m2": res.area, "gamma": res.gamma, "lam": float(res.eq.lam), "p0_Pa": ie.axis_pressure(res),
         "te_ts_eV": pt["Te_eV"], "ne_ts": pt["ne"],
         "zerod": {f"{p:g}": r.at(pr.t_ms) for p, r in zd.items()},
+        "breakdown": {
+            "ip_mode": pb.meta.get("ip_mode", "measured"),
+            "I_target_A": pb.meta.get("I_target_A"),
+            "I_bar_exp_A": pb.meta.get("I_bar_exp_A"),
+            "pickup_tb_A": pb.meta.get("pickup_tb_A"),
+            "k_pickup": pb.meta.get("k_pickup"),
+            "target_residual_A": pb.meta.get("target_residual_A"),
+            "start_A": pb.meta.get("start_A"),
+            "pickup_c0_A": res.meta.get("pickup_c0_A"),
+            "synthetic_gap_A": res.meta.get("synthetic_gap_A"),
+        },
     }
     return state, geo, table
 
@@ -443,17 +454,39 @@ def _arm_rescue(stp: Stepper, dt_cfg: dict) -> None:
     stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
 
 
+def _phase_b_ip(cfg: Config) -> dict:
+    return ((cfg.get("startup", "phase_b", default=None) or {}).get("ip") or {})
+
+
+def _linear_breakdown(cfg: Config) -> bool:
+    return str(_phase_b_ip(cfg).get("mode", "measured")) == "linear"
+
+
+def _reject_predictive_linear(cfg: Config) -> None:
+    """Predictive runs have no IP_EXP, so a linear I_T has to be given."""
+    from cedes.coupling.step import run_mode
+    if run_mode(cfg) != "predictive" or not _linear_breakdown(cfg):
+        return
+    target = _phase_b_ip(cfg).get("target") or {}
+    if target.get("target_A") is None:
+        raise ValueError(
+            "predictive mode cannot read IP_EXP; linear breakdown needs "
+            "startup.phase_b.ip.target.target_A")
+
+
 def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
     """Configured phase times: phase A to ``breakdown_ms``, phase B to ``rampup_ms``, the disk C0, then the loop.
 
     The switch-1 and switch-2 criteria are not evaluated; see ``cedes.startup.disk_start``.
     """
     from cedes.startup import disk_start as ds
+    _reject_predictive_linear(cfg)
     tic0 = time.perf_counter()
     ru = cfg.get("rampup", default={}) or {}
     c0 = ie.C0Params.from_cfg(ru.get("c0"))
     disk = ds.DiskParams.from_cfg(ru.get("disk"))
-    cfg_ab = Config(raw=_merge(cfg.raw, {"startup": {"phase_b": {"t_bd_ms": ph.breakdown_ms}}}), root=cfg.root)
+    cfg_ab = Config(raw=_merge(cfg.raw, {"startup": {"phase_b": {
+        "t_bd_ms": ph.breakdown_ms, "t_end_ms": ph.rampup_ms}}}), root=cfg.root)
     ctx = prepare(cfg_ab, ph.rampup_ms)
     scfg = step_config(cfg)
     dt_cfg = ru.get("dt", {}) or {}
@@ -498,6 +531,8 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
     ph = ManualPhases.from_cfg(cfg)
     if ph is not None:
         return run_manual(cfg, ph, t_end_ms, out_dir, verbose)
+    if _linear_breakdown(cfg):
+        raise ValueError("linear breakdown Ip needs rampup.phases.mode: manual")
     tic0 = time.perf_counter()
     ru = cfg.get("rampup", default={}) or {}
     sw1 = sw.Switch1Params.from_cfg(ru.get("switch1"))
@@ -728,6 +763,9 @@ def table_of(out: dict):
     exp = ctx["experiment"]
     stp = out["stepper"]
     df = pd.DataFrame([asdict(r) for r in stp.rows])
+    # The first free-boundary step can fail before any row is stored.
+    if df.empty:
+        return df
     df["Ip_synth"] = stp.synth
     df["ip_exp"] = np.interp(df.t_ms, exp.t_ms, exp.Ip)
     df["halved"] = stp.halved
@@ -769,6 +807,11 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         "t0_ms": ip_bc_t[0], "t1_ms": ip_bc_t[-1], "n": len(ip_bc_t),
     }
     summary["t_cq_ms"] = float(getattr(out["state"], "t_cq_ms", float("nan")))
+    scfg = step_config(cfg)
+    fit_block = scfg.get("ip_fit", default=None)
+    if isinstance(fit_block, dict):
+        summary["fit_scalar"] = str(fit_block.get("scalar", ""))
+        summary["eccd_profile"] = fit_block.get("eccd_profile")
     vmiss = np.array([float(getattr(r, "v_miss", 0.0) or 0.0) for r in rows_rec], dtype=np.float64)
     summary["V_miss"] = {
         "max_abs_V": float(np.max(np.abs(vmiss))) if vmiss.size else 0.0,
@@ -826,8 +869,10 @@ def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | N
     stp = Stepper(ctx, scfg, None, None, target)
     _arm_rescue(stp, dt_cfg)
     if verbose:
+        fitted = str(getattr(state, "fit_scalar", "") or "sigma_corr")
+        fit_label = "x_ECCD" if fitted == "eccd" else "k_σ"
         print(f"resume at {state.t_ms:.1f} ms from {checkpoint}, Ip={state.ip/1e3:.1f} kA, "
-              f"k_σ={state.fit_x:.3f}, to {t_end_ms:g} ms", flush=True)
+              f"{fit_label}={state.fit_x:.3f}, to {t_end_ms:g} ms", flush=True)
     out = {
         "ctx": ctx, "state": state, "stepper": stp, "resumed": True,
         "t_switch1": None, "switch1": None, "handover": {}, "probes": [], "fallbacks": [],

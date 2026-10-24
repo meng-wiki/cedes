@@ -41,3 +41,30 @@ def test_roundtrip(tmp_path):
     assert got.lim_idx == 4 and got.lim_ok.tolist() == [True, False, True]
     assert got.saw_until_ms == pytest.approx(810.0)
     assert got.t_cq_ms == pytest.approx(1416.5)
+
+
+def test_fit_scalar_roundtrip_and_legacy_default(tmp_path):
+    src = _state()
+    src.fit_scalar = "eccd"
+    src.save(tmp_path / "new")
+    assert State.load(tmp_path / "new").fit_scalar == "eccd"
+    path = src.save(tmp_path / "old")
+    z = np.load(path)
+    kept = {k: z[k] for k in z.files if k != "fit_scalar"}
+    z.close()
+    np.savez(path, **kept)
+    assert State.load(path.parent).fit_scalar == "sigma_corr"
+
+
+def test_prepare_restarts_when_the_fitted_scalar_changes():
+    from types import SimpleNamespace
+    from cedes.config import Config
+    from cedes.coupling.ip_fit import fit_spec, fit_update
+    from cedes.coupling.step import _previous_fit
+    spec = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "init": 0.0}}, root="."), 600.0)
+    old = SimpleNamespace(fit_scalar="sigma_corr", fit_x=2.4, fit_err=0.1)
+    assert _previous_fit(old, spec) is None
+    restarted = fit_update(spec, _previous_fit(old, spec), 0.0, 1.0)
+    assert restarted.x == pytest.approx(0.0)
+    same = SimpleNamespace(fit_scalar="eccd", fit_x=0.2, fit_err=0.0)
+    assert _previous_fit(same, spec).x == pytest.approx(0.2)

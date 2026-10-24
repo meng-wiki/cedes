@@ -64,6 +64,9 @@ class State:
     saw_until_ms: float = -1.0
     # First current-quench time [ms]. NaN until the shot trace or the live gap sets it.
     t_cq_ms: float = float("nan")
+    # Which ip_fit scalar ``fit_x`` belongs to. Empty until the first fitted step.
+    # Old checkpoints have no key and are loaded as ``sigma_corr``.
+    fit_scalar: str = ""
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -83,8 +86,9 @@ class State:
             yaml_text=np.array(self.yaml_text), table_hash=np.array(self.table_hash),
             version=np.array(__version__),
             fit_x=self.fit_x, fit_err=self.fit_err, rho_mix=self.rho_mix, dt_prev=self.dt_prev,
-            ip_bc_delta=self.ip_bc_delta, lim_idx=int(self.lim_idx), saw_until_ms=self.saw_until_ms,
+            ip_bc_delta=self.ip_bc_delta, lim_idx=int(self.lim_idx),             saw_until_ms=self.saw_until_ms,
             t_cq_ms=self.t_cq_ms,
+            fit_scalar=np.array(self.fit_scalar),
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
@@ -124,4 +128,5 @@ class State:
             lim_ok=np.asarray(z["lim_ok"]) if "lim_ok" in z.files else None,
             saw_until_ms=float(z["saw_until_ms"]) if "saw_until_ms" in z.files else -1.0,
             t_cq_ms=float(z["t_cq_ms"]) if "t_cq_ms" in z.files else float("nan"),
+            fit_scalar=str(z["fit_scalar"]) if "fit_scalar" in z.files else "sigma_corr",
         )

@@ -13,12 +13,12 @@ Scalars
     sigma_corr  k_σ(t) multiplying the neoclassical conductivity.
     i_ni        I_NI(t)/|Ip_exp|, a Gaussian non-inductive current in the
                 current diffusion source.
-    eccd        I_ECCD(t)/|Ip_exp| with a uniform toroidal current density
-                over the plasma cross-section, j_ECCD = I_ECCD / S_pol: a
-                spatially constant current density in the flux-diffusion
-                source whose amplitude is a function of time (the form used
-                by the EXL-50U reference simulations, where it is a hand-set
-                table); here the amplitude is fitted. Co-current only (x ≥ 0).
+    eccd        I_ECCD(t)/|Ip_exp| in the flux-diffusion source, co-current
+                only (x ≥ 0). The profile is ``eccd_profile``: ``uniform``
+                (default, j constant on the cross-section) or ``gauss``
+                (the same ρ Gaussian as ``i_ni``, ``ni_rho0`` / ``ni_width``).
+                Conductivity is not scaled. ``by_scalar`` holds separate
+                limits for ``eccd`` and ``sigma_corr``.
 """
 
 from __future__ import annotations
@@ -52,8 +52,11 @@ class FitSpec:
     sigma_base: float
     rho0: float
     width: float
-    # eccd: gyrotron channels; the scalar is held at 0 while none of them is on.
+    # eccd: gyrotron channels; while none of them is on, the upper bound is 0
+    # and x falls at rate_per_ms instead of jumping.
     ecrh_channels: tuple = ()
+    # eccd only: "uniform" (cross-section) or "gauss" (ρ). Ignored for other scalars.
+    profile: str = "uniform"
 
 
 @dataclass
@@ -81,29 +84,47 @@ def fit_spec(cfg, t_ms: float) -> FitSpec | None:
         raise ValueError(f"ip_fit.scalar must be one of {SCALARS} or off, got {scalar!r}")
     if scalar == "chi_shape" and str(cfg.get("transport", "te_shape", default="analytic")) != "ohmic":
         raise ValueError("ip_fit.scalar: chi_shape needs transport.te_shape: ohmic")
+    by = block.get("by_scalar") or {}
+    if by and not isinstance(by, dict):
+        raise ValueError("ip_fit.by_scalar must be a mapping")
+    raw_over = by.get(scalar) or {}
+    if raw_over and not isinstance(raw_over, dict):
+        raise ValueError(f"ip_fit.by_scalar.{scalar} must be a mapping")
+    over = dict(raw_over)
+    # Per-scalar limits win over the flat keys, so k_σ's [0.3, 4] cannot leak into ECCD.
+    merged = {k: v for k, v in block.items() if k != "by_scalar"}
+    merged.update(over)
     d = _DEFAULTS[scalar]
-    tau = float(block.get("tau_ms", 10.0))
-    gain = float(block.get("gain_per_s", d["gain_per_s"]))
+    tau = float(merged.get("tau_ms", 10.0))
+    gain = float(merged.get("gain_per_s", d["gain_per_s"]))
     init = {
         "chi_shape": cfg.at("transport", "chi_shape_c", t_ms=t_ms, default=0.0),
         "sigma_corr": 1.0,
         "i_ni": 0.0,
         "eccd": 0.0,
     }[scalar]
+    lo = float(merged.get("min", d["lo"]))
+    hi = float(merged.get("max", d["hi"]))
+    if scalar == "eccd" and not (lo >= 0.0 and hi > lo):
+        raise ValueError("ip_fit: ECCD can only add current, min must be ≥ 0")
+    profile = str(merged.get("eccd_profile", "uniform"))
+    if profile not in ("uniform", "gauss"):
+        raise ValueError(f"ip_fit.eccd_profile must be uniform or gauss, got {profile!r}")
     return FitSpec(
         scalar=scalar,
-        kp=float(block.get("kp", 1.0 / (gain * tau * 1e-3))),
-        ti_ms=float(block.get("ti_ms", 4.0 * tau)),
-        tf_ms=float(block.get("filter_ms", 5.0)),
+        kp=float(merged.get("kp", 1.0 / (gain * tau * 1e-3))),
+        ti_ms=float(merged.get("ti_ms", 4.0 * tau)),
+        tf_ms=float(merged.get("filter_ms", 5.0)),
         sign=float(d["sign"]),
-        lo=float(block.get("min", d["lo"])),
-        hi=float(block.get("max", d["hi"])),
-        rate_per_ms=float(block.get("rate_per_ms", d["rate_per_ms"])),
-        x_init=float(block.get("init", init)),
-        sigma_base=float(block.get("sigma_base", 1.0)),
-        rho0=float(block.get("ni_rho0", 0.3)),
-        width=float(block.get("ni_width", 0.15)),
-        ecrh_channels=tuple(int(c) for c in (block.get("ecrh_channels") or ())),
+        lo=lo,
+        hi=hi,
+        rate_per_ms=float(merged.get("rate_per_ms", d["rate_per_ms"])),
+        x_init=float(merged.get("init", init)),
+        sigma_base=float(merged.get("sigma_base", 1.0)),
+        rho0=float(merged.get("ni_rho0", 0.3)),
+        width=float(merged.get("ni_width", 0.15)),
+        ecrh_channels=tuple(int(c) for c in (merged.get("ecrh_channels") or ())),
+        profile=profile,
     )
 
 
@@ -121,8 +142,23 @@ def fit_update(spec: FitSpec, st: FitState | None, err: float, dt_ms: float) -> 
     dx = spec.sign * spec.kp * ((e_f - st.e_f) + e_f * float(dt_ms) / max(spec.ti_ms, 1e-6))
     lim = spec.rate_per_ms * float(dt_ms)
     dx = float(np.clip(dx, -lim, lim))
-    x = float(np.clip(st.x + dx, spec.lo, spec.hi))
+    # A falling upper bound (the ECRH gate sets hi = 0) is approached at the
+    # rate limit. Clipping straight to hi would drop tens of kA in one step.
+    hi_eff = max(float(spec.hi), float(st.x) - lim)
+    x = float(max(min(st.x + dx, hi_eff), float(spec.lo)))
     return FitState(x=x, e_f=e_f)
+
+
+def fitted_ni(spec: FitSpec, rho, F, V, R_geo, I: float):
+    """Enclosed current and s_j for the fitted non-inductive source.
+
+    Both arrays use one profile: uniform on the cross-section for
+    ``eccd`` + ``eccd_profile: uniform``, otherwise the ρ Gaussian.
+    """
+    if spec.scalar == "eccd" and spec.profile == "uniform":
+        return uniform_enclosed(rho, V, R_geo, I), uniform_source(rho, F, V, R_geo, I)
+    return (enclosed_ni(rho, I, spec.rho0, spec.width),
+            gaussian_source(rho, F, I, spec.rho0, spec.width))
 
 
 def gaussian_source(rho, F, i_ni: float, rho0: float, width: float) -> np.ndarray:

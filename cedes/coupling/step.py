@@ -22,8 +22,7 @@ from cedes.equilibrium.static import solve_coupled
 from cedes.equilibrium.interp import sample_psi
 from cedes.transport.neoclassical import coeff_from_cfg, sauter_sigma, zeff_of
 from cedes.coupling.ip_fit import (
-    FitState, area_fraction, enclosed_ni, fit_spec, fit_update, gaussian_source, poloidal_area, relative_error,
-    uniform_enclosed, uniform_source,
+    FitState, area_fraction, enclosed_ni, fit_spec, fit_update, fitted_ni, poloidal_area, relative_error,
 )
 from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
 from cedes.cde.sawtooth import (
@@ -110,6 +109,7 @@ class StepRecord:
     v_miss: float = 0.0
     ip_bc: bool = False
     post_cq: bool = False
+    fit_scalar: str = ""
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -261,6 +261,19 @@ def _hold_fit(fit_st, prev, spec):
     """Keep the scalar at the value it had when the hold started."""
     x = float(spec.x_init) if prev is None else float(prev.x)
     return FitState(x=x, e_f=fit_st.e_f)
+
+
+def _previous_fit(state, spec):
+    """The checkpoint's fit, or None when it was a different scalar.
+
+    A k_σ checkpoint stores x ≈ 1–4. Reading that as an ECCD fraction would
+    inject several times Ip. A missing ``fit_scalar`` is loaded as
+    ``sigma_corr``, so it does not match ``eccd``.
+    """
+    name = str(getattr(state, "fit_scalar", "") or "")
+    if name != spec.scalar or not np.isfinite(getattr(state, "fit_x", float("nan"))):
+        return None
+    return FitState(float(state.fit_x), float(getattr(state, "fit_err", 0.0)))
 
 
 def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
@@ -447,8 +460,8 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     elif spec is not None:
         ip_exp_now = float(experiment.scalar("Ip", float(state.t_ms)))
         err = relative_error(ip_exp_now, float(state.ip), sign)
-        prev = None if not np.isfinite(state.fit_x) else FitState(state.fit_x, state.fit_err)
         spec = _ecrh_gate(spec, experiment, t_next)
+        prev = _previous_fit(state, spec)
         fit_st = fit_update(spec, prev, err, dt_ms)
         # The ramp-up window is short of flux, not of conductivity. After the
         # current collapses, k_σ is not asked to follow a current the model does not have.
@@ -589,11 +602,11 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
     )
     sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
-    ni_enc = None
-    if ctx.i_ni != 0.0 and ctx.spec.scalar == "eccd":
-        ni_enc = uniform_enclosed(geo.rho, geo.V, geo.R_geo_s, ctx.i_ni)
-    elif ctx.i_ni != 0.0:
-        ni_enc = enclosed_ni(geo.rho, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    # One profile for the ohmic-heating subtraction and the diffusion source.
+    fit_enc = fit_src = None
+    if ctx.i_ni != 0.0:
+        fit_enc, fit_src = fitted_ni(ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni)
+    ni_enc = None if fit_enc is None else np.asarray(fit_enc, dtype=np.float64)
     for c in ctx.ni_src:
         e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
         ni_enc = e if ni_enc is None else ni_enc + e
@@ -619,11 +632,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     C = 2.0 * sigma * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
     beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
     u_old = np.asarray(state.u, dtype=np.float64)
-    s_src = np.zeros_like(u_old)
-    if ctx.i_ni != 0.0 and ctx.spec.scalar == "eccd":
-        s_src = uniform_source(geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni)
-    elif ctx.i_ni != 0.0:
-        s_src = gaussian_source(geo.rho, geo.F, ctx.i_ni, ctx.spec.rho0, ctx.spec.width)
+    s_src = np.zeros_like(u_old) if fit_src is None else np.asarray(fit_src, dtype=np.float64)
     for c in ctx.ni_src:
         s_src = s_src + ni_source(geo.rho, geo.F, c["I_A"], c["kind"], c["rho0"], c["width"])
     I_bs = None
@@ -1018,6 +1027,7 @@ def _finish(ctx, state, ev, outer, mix):
         lim_ok=(np.asarray(ctx.lim_pin[0]) if getattr(ctx, "lim_pin", None) else getattr(state, "lim_ok", None)),
         saw_until_ms=float(saw_until),
         t_cq_ms=float(getattr(ctx, "t_cq", float("nan"))),
+        fit_scalar="" if ctx.spec is None else str(ctx.spec.scalar),
     )
     delta_prev = float(getattr(state, "ip_bc_delta", 0.0))
     v_miss = TWOPI * (float(new.ip_bc_delta) - delta_prev) / dt_s
@@ -1038,6 +1048,7 @@ def _finish(ctx, state, ev, outer, mix):
         tau_e_ms=float(tau_e_ms), p_oh_shape=float(ohm.p_ohm), p_ec=float(ctx.p_ec_w),
         fit=float("nan") if fit_st is None else fit_st.x,
         fit_err=float("nan") if fit_st is None else fit_st.e_f,
+        fit_scalar="" if ctx.spec is None else str(ctx.spec.scalar),
         sigma_scale=float(knobs["sigma_scale"]), i_ni=float(ctx.i_ni) + sum(c["I_A"] for c in ctx.ni_src),
         i_bs=float(ev.get("i_bs", 0.0)), f_bs=float(ev.get("i_bs", 0.0)) / max(abs(float(out.Ip)), 1.0),
         n_outer=int(outer["n_outer"]), outer_conv=bool(outer["outer_conv"]),
@@ -1077,9 +1088,13 @@ def _finish(ctx, state, ev, outer, mix):
 
 
 def _ecrh_gate(spec, experiment, t_ms: float):
-    """ECCD is held at 0 while every listed gyrotron is off. The gate does not apply to k_σ."""
+    """ECCD's upper bound is 0 while every listed gyrotron is off.
+
+    The rate limit is kept, so x falls over later steps instead of dropping
+    to 0 in one step. The gate does not apply to k_σ.
+    """
     if spec.scalar == "eccd" and spec.ecrh_channels and not _ecrh_on(experiment, t_ms, spec.ecrh_channels):
-        return replace(spec, lo=0.0, hi=0.0, rate_per_ms=1.0e3)
+        return replace(spec, hi=0.0)
     return spec
 
 
