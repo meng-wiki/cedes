@@ -371,6 +371,24 @@ def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
         i_target = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times])))
         times_prev = float(state.t_ms) + np.linspace(-0.5, 0.5, 7) * smooth
         i_target_prev = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times_prev])))
+    envelope = str(block.get("envelope", "") or "")
+    gap_tau = float(block.get("gap_tau_ms", 0.0) or 0.0)
+    if in_window and envelope == "running_min":
+        # Ramp-down target never rises: a short IP_EXP spike is not followed.
+        def m_at(t):
+            tt = float(t) + np.linspace(-0.5, 0.5, 7) * smooth
+            return abs(float(np.mean([experiment.scalar("Ip", float(x)) for x in tt])))
+        grid_next = np.arange(start, float(t_next) + 1e-9, 0.5)
+        grid_prev = np.arange(start, float(state.t_ms) + 1e-9, 0.5)
+        i_target = (min(min(m_at(t) for t in grid_next), m_at(t_next))
+                    if grid_next.size else m_at(t_next))
+        i_target_prev = (min(min(m_at(t) for t in grid_prev), m_at(state.t_ms))
+                         if grid_prev.size else m_at(state.t_ms))
+    if in_window and gap_tau > 0.0:
+        # Ip is the previous target (hard boundary), so the remaining gap decays without extra state.
+        gap = abs(float(state.ip)) - i_target_prev
+        i_target = i_target + gap * float(np.exp(-float(dt_ms) / gap_tau))
+        i_target_prev = abs(float(state.ip))
     tau_t = float(hr.get("target_tau_ms", 0.0) or 0.0)
     T0 = float(getattr(state, "ip_tgt", float("nan")))
     Td0 = float(getattr(state, "ip_tgt_dot", float("nan")))
@@ -390,6 +408,7 @@ def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
         "delta": float(getattr(state, "ip_bc_delta", 0.0) or 0.0),
         "start_ms": start, "end_ms": end,
         "tgt": tgt,
+        "ni_from_target": bool(block.get("ni_from_target", False)) and in_window,
     }
 
 
@@ -561,7 +580,9 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         elif spec.scalar == "sigma_corr":
             knobs["sigma_scale"] = spec.sigma_base * fit_st.x
         else:
-            i_ni = fit_st.x * abs(float(experiment.scalar("Ip", t_next)))
+            i_ref = (float(ipbc["i_target"]) if ipbc is not None and ipbc.get("ni_from_target")
+                     else abs(float(experiment.scalar("Ip", t_next))))
+            i_ni = fit_st.x * i_ref
     alpha_te = require_alpha(knobs["alpha_te"], "alpha_te")
     require_alpha(knobs["alpha_ne"], "alpha_ne")
     beta_te = require_beta(knobs["beta_te"], "beta_te")
@@ -1357,7 +1378,14 @@ def _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq):
     z = float(np.mean(np.interp(
         tt, np.asarray(experiment.t_ms, dtype=np.float64), np.asarray(experiment.Z, dtype=np.float64))))
     lim = float(zr.get("clip_m", 0.08))
-    return {**vs_cfg, "z_ref_m": float(np.clip(z, -lim, lim))}
+    z = float(np.clip(z, -lim, lim))
+    ramp = float(zr.get("ramp_ms", 0.0) or 0.0)
+    if ramp > 0.0:
+        # Leave the previous constant reference smoothly instead of stepping onto Z_EXP.
+        s = float(np.clip((float(t_next) - float(zr.get("from_ms", 0.0))) / ramp, 0.0, 1.0))
+        w = s * s * (3.0 - 2.0 * s)
+        z = w * z + (1.0 - w) * float(vs_cfg.get("z_ref_m", 0.0))
+    return {**vs_cfg, "z_ref_m": z}
 
 
 def _f2_grid(ff_y, s_ff, F_edge, psi_A, psi_B) -> np.ndarray:

@@ -24,7 +24,7 @@ from cedes.coupling.state import State
 from cedes.coupling.step import StepError
 
 ABLATIONS = ("none", "ip_hold", "pickup_hold", "coils_hold", "vs_off", "vs_soft",
-             "ff_hold", "kin_hold", "unpin")
+             "ff_hold", "kin_hold", "unpin", "fit_hold")
 
 _FIELDS = ("ablation", "converged", "outer_res", "n_outer", "n_geom_reject",
            "lam", "Ip", "R_out", "Z_A", "v_vs", "message")
@@ -114,6 +114,25 @@ def _prepare_ablation(name: str, state, experiment, cfg: Config, pickup: float |
         patches.append((stepmod, "_cq_setup", wrapped))
     elif name == "unpin":
         patches.append((stepmod, "_contact_pin", lambda *a, **k: None))
+    elif name == "fit_hold":
+        from cedes.coupling.ip_fit import FitState
+        x_hold = float(getattr(state, "fit_x", float("nan")))
+        real_update = stepmod.fit_update
+        real_hold = stepmod._hold_fit
+
+        def wrapped_update(spec, prev, err, dt_ms, _real=real_update, _x=x_hold):
+            updated = _real(spec, prev, err, dt_ms)
+            if not np.isfinite(_x):
+                return updated
+            return FitState(x=_x, e_f=updated.e_f)
+
+        def wrapped_hold(fit_st, prev, spec, _real=real_hold, _x=x_hold):
+            if not np.isfinite(_x):
+                return _real(fit_st, prev, spec)
+            return FitState(x=_x, e_f=fit_st.e_f)
+
+        patches.append((stepmod, "fit_update", wrapped_update))
+        patches.append((stepmod, "_hold_fit", wrapped_hold))
     else:
         raise ValueError(f"unknown ablation {name!r}; choose from {ABLATIONS}")
     if sets:
@@ -181,8 +200,26 @@ def _write(path: Path, rows: list[dict]) -> None:
             w.writerow(row)
 
 
+def phase_config(cfg: Config, phase: str = "step") -> Config:
+    """Step settings for a replay.
+
+    ``step`` is the ramp-up merge. ``rampdown`` is ``_merge(_merge(step, flattop), rampdown)``,
+    the same stack the time loop uses once ``rampdown_ms`` has been crossed.
+    """
+    from cedes.startup.rampup import _merge, step_config
+
+    scfg = step_config(cfg)
+    if phase in (None, "", "step"):
+        return scfg
+    if phase != "rampdown":
+        raise ValueError(f"--phase must be step or rampdown, got {phase!r}")
+    ru = cfg.get("rampup", default={}) or {}
+    raw = _merge(_merge(scfg.raw, ru.get("flattop", {}) or {}), ru.get("rampdown", {}) or {})
+    return Config(raw=raw, root=cfg.root)
+
+
 def main(argv=None) -> None:
-    from cedes.startup.rampup import PlasmaIpTarget, _sensor_pickup, host_context, step_config
+    from cedes.startup.rampup import PlasmaIpTarget, _sensor_pickup, host_context
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("config")
@@ -191,11 +228,13 @@ def main(argv=None) -> None:
     ap.add_argument("--pickup", type=float, default=None, help="frozen pickup [A] for pickup_hold")
     ap.add_argument("--dt", type=float, default=None, help="step [ms]; default: fail.json or 0.25")
     ap.add_argument("--ablate", default="all")
+    ap.add_argument("--phase", default="step", choices=("step", "rampdown"),
+                    help="step: ramp-up settings; rampdown: flat-top merged, then ramp-down")
     ap.add_argument("--out", default=None)
     ap.add_argument("--set", action="append", default=[], dest="sets")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
-    scfg = step_config(cfg)
+    scfg = phase_config(cfg, args.phase)
     ctx = host_context(cfg)
     state = State.load(args.state)
     target = PlasmaIpTarget(ctx["experiment"])
