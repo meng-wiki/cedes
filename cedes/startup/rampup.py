@@ -259,8 +259,16 @@ class PlasmaIpTarget:
         self._exp = experiment
         self.offset = 0.0
 
+    def __copy__(self):
+        twin = type(self)(self._exp)
+        twin.offset = self.offset
+        return twin
+
     def __getattr__(self, name):
-        return getattr(self.__dict__["_exp"], name)
+        exp = self.__dict__.get("_exp")
+        if exp is None:
+            raise AttributeError(name)
+        return getattr(exp, name)
 
     def scalar(self, name: str, t_ms: float) -> float:
         v = self._exp.scalar(name, t_ms)

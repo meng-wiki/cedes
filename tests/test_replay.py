@@ -33,6 +33,23 @@ def test_ablation_none_matches_advance(flat_bundle):
     assert np.array_equal(replay_s.I_e, direct_s.I_e)
 
 
+def test_pickup_hold_copies_the_target():
+    from cedes.startup.rampup import PlasmaIpTarget
+    from cedes.startup.replay import _prepare_ablation
+
+    class _Exp:
+        def scalar(self, name, t_ms):
+            return 1000.0
+
+    exp = PlasmaIpTarget(_Exp())
+    exp.offset = 10.0
+    _st, held, _cfg, patches = _prepare_ablation("pickup_hold", None, exp, None, 250.0)
+    assert patches == []
+    assert exp.offset == 10.0
+    assert held.offset == 250.0
+    assert held.scalar("Ip", 0.0) == 750.0
+
+
 def test_ip_hold_replaces_the_target(flat_bundle):
     from cedes.startup.replay import _prepare_ablation
     import cedes.coupling.step as stepmod
