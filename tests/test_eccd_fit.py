@@ -134,6 +134,39 @@ def test_ts_drop_window_bridges_linearly(tmp_path):
     assert sample_ts(load_ts(str(p), 1), 550.0)["Te_eV"] < 200.0
 
 
+def test_sigma_profile_matches_uniform_when_sigma_is_constant_and_conserves_current():
+    from cedes.coupling.ip_fit import sigma_enclosed, sigma_source
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 4.0e4
+    sigma = np.full(rho.size, 1.7e6)
+    assert np.allclose(sigma_enclosed(rho, V, R, sigma, I), uniform_enclosed(rho, V, R, I), rtol=1e-12, atol=0.0)
+    assert np.allclose(sigma_source(rho, F, V, R, sigma, I), uniform_source(rho, F, V, R, I), rtol=1e-12, atol=0.0)
+    sigma = np.linspace(3.0, 0.2, rho.size)
+    enc, src = sigma_enclosed(rho, V, R, sigma, I), sigma_source(rho, F, V, R, sigma, I)
+    assert enc[-1] == pytest.approx(I)
+    assert float(np.sum(src * F)) == pytest.approx(I)
+    sp = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "sigma"}}, root=Path(".")), 0.0)
+    assert sp.profile == "sigma"
+    got_enc, got_src = fitted_ni(sp, rho, F, V, R, I, sigma=sigma)
+    assert got_enc[-1] == pytest.approx(I) and float(np.sum(got_src * F)) == pytest.approx(I)
+    with pytest.raises(ValueError, match="sigma"):
+        fitted_ni(sp, rho, F, V, R, I)
+    with pytest.raises(ValueError, match="eccd_profile"):
+        fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "area"}}, root=Path(".")), 0.0)
+
+
+def test_empty_ecrh_channels_do_not_gate():
+    from types import SimpleNamespace
+    from cedes.coupling.step import _ecrh_gate
+    t = np.arange(0.0, 100.0, 1.0)
+    e = SimpleNamespace(t_ms=t, ecrh_uk=np.zeros((t.size, 4)), ecrh_ua=np.zeros((t.size, 4)))
+    spec = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "ecrh_channels": [],
+                                           "max": 1.0}}, root=Path(".")), 0.0)
+    gated = _ecrh_gate(spec, e, 70.0)
+    assert gated.hi == spec.hi and gated.ecrh_channels == ()
+
+
 def test_ni_params_apply_flag():
     assert NIParams.from_cfg({"apply": False}).apply is False
     assert NIParams.from_cfg({}).apply is True

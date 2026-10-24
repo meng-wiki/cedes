@@ -216,7 +216,9 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
                   voltages=None):
     """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
 
-    Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
+    A failed step longer than ``dt_min`` is retried at ``max(dt/2, dt_min)``, so a step
+    only slightly above the floor (for example 0.499 ms) is still attempted at ``dt_min``
+    before rescue. Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
 
     1. freeze the limiter contact and the mask, and iterate with Picard only;
     2. the same freeze, with ``solver.outer_accept`` raised to ``rescue_accept``
@@ -237,11 +239,14 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
         except StepError as exc:
             if first_exc is None:
                 first_exc = exc
-            if dt / 2.0 < float(dt_min) - 1e-9:
-                return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
-                                        first_exc, exc)
-            dt /= 2.0
-            halved = True
+            floor = float(dt_min)
+            # Halving 0.499 ms would land at 0.2495 and used to skip the configured floor.
+            if dt > floor + 1e-9:
+                dt = max(dt / 2.0, floor)
+                halved = True
+                continue
+            return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
+                                    first_exc, exc)
 
 
 class PlasmaIpTarget:
@@ -802,6 +807,8 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     summary["n_rescued"] = int(sum(1 for h in out["stepper"].halved if h == "rescued"))
     rows_rec = out["stepper"].rows
     summary["n_lam_reject"] = int(sum(int(getattr(r, "n_lam_reject", 0) or 0) for r in rows_rec))
+    summary["n_geom_reject"] = int(sum(int(getattr(r, "n_geom_reject", 0) or 0) for r in rows_rec))
+    summary["n_outer_stall"] = int(sum(1 for r in rows_rec if not bool(getattr(r, "outer_conv", True))))
     ip_bc_t = [float(r.t_ms) for r in rows_rec if getattr(r, "ip_bc", False)]
     summary["ip_bc_window"] = None if not ip_bc_t else {
         "t0_ms": ip_bc_t[0], "t1_ms": ip_bc_t[-1], "n": len(ip_bc_t),
@@ -812,6 +819,8 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     if isinstance(fit_block, dict):
         summary["fit_scalar"] = str(fit_block.get("scalar", ""))
         summary["eccd_profile"] = fit_block.get("eccd_profile")
+        if str(fit_block.get("eccd_profile", "")) == "sigma":
+            summary["fit_label"] = "拟合附加电流（欧姆形状）"
     vmiss = np.array([float(getattr(r, "v_miss", 0.0) or 0.0) for r in rows_rec], dtype=np.float64)
     summary["V_miss"] = {
         "max_abs_V": float(np.max(np.abs(vmiss))) if vmiss.size else 0.0,

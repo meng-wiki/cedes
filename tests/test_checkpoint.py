@@ -56,6 +56,23 @@ def test_fit_scalar_roundtrip_and_legacy_default(tmp_path):
     assert State.load(path.parent).fit_scalar == "sigma_corr"
 
 
+def test_ff_ck_roundtrip_and_legacy_checkpoint(tmp_path):
+    src = _state()
+    src.ff_ck = np.linspace(0.2, -0.1, 65)
+    src.t_handover_ms = 520.0
+    src.save(tmp_path / "new")
+    got = State.load(tmp_path / "new")
+    assert np.allclose(got.ff_ck, src.ff_ck)
+    assert got.t_handover_ms == pytest.approx(520.0)
+    path = src.save(tmp_path / "old")
+    z = np.load(path)
+    kept = {k: z[k] for k in z.files if k not in ("ff_ck", "t_handover_ms")}
+    z.close()
+    np.savez(path, **kept)
+    old = State.load(path.parent)
+    assert old.ff_ck is None and np.isnan(old.t_handover_ms)
+
+
 def test_prepare_restarts_when_the_fitted_scalar_changes():
     from types import SimpleNamespace
     from cedes.config import Config

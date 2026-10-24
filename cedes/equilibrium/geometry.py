@@ -109,7 +109,7 @@ def geometry_from_equilibrium(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec,
     dV = np.maximum(dV, 0.0)
     vol = float(np.sum(dV))
     bp2 = float(np.sum(raw["Bp2"] * dV) / max(vol, 1e-18))
-    return Geometry(
+    geo = Geometry(
         rho=rho, h=h, s=_onto(rho_s, raw["s"], rho),
         F=u("F"), q=q, K=K, K_half=K_half, V=V, V_half=V_half, D=D, G=G,
         I_enc=I_enc, I_half=I_half, inv_r2=np.maximum(u("inv_r2"), 1e-8),
@@ -125,3 +125,12 @@ def geometry_from_equilibrium(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec,
         lcfs_Z=np.asarray(raw["lcfs_Z"], dtype=np.float64),
         monotonic=bool(raw["monotonic"]),
     )
+    # Flux-surface mesh, before the uniform-ρ interpolation. The monotonicity
+    # test lives on this ρ; the step diagnostic reads it when a trial is rejected.
+    geo.surf_rho = np.asarray(raw["rho"], dtype=np.float64)
+    geo.surf_s = np.asarray(raw["s"], dtype=np.float64)
+    geo.surf_q = np.abs(np.asarray(raw["q"], dtype=np.float64))
+    geo.surf_L = np.asarray(raw["L"], dtype=np.float64)
+    geo.surf_F = np.asarray(raw["F"], dtype=np.float64)
+    geo.F_edge = float(spec.F_edge)
+    return geo

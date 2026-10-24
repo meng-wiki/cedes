@@ -15,8 +15,9 @@ Scalars
                 current diffusion source.
     eccd        I_ECCD(t)/|Ip_exp| in the flux-diffusion source, co-current
                 only (x ≥ 0). The profile is ``eccd_profile``: ``uniform``
-                (default, j constant on the cross-section) or ``gauss``
-                (the same ρ Gaussian as ``i_ni``, ``ni_rho0`` / ``ni_width``).
+                (default, j constant on the cross-section), ``gauss``
+                (the same ρ Gaussian as ``i_ni``, ``ni_rho0`` / ``ni_width``),
+                or ``sigma`` (ΔI ∝ σ ΔS, the same shape as the ohmic current).
                 Conductivity is not scaled. ``by_scalar`` holds separate
                 limits for ``eccd`` and ``sigma_corr``.
 """
@@ -55,7 +56,7 @@ class FitSpec:
     # eccd: gyrotron channels; while none of them is on, the upper bound is 0
     # and x falls at rate_per_ms instead of jumping.
     ecrh_channels: tuple = ()
-    # eccd only: "uniform" (cross-section) or "gauss" (ρ). Ignored for other scalars.
+    # eccd only: "uniform" (cross-section), "gauss" (ρ) or "sigma" (∝ σ ΔS).
     profile: str = "uniform"
 
 
@@ -108,8 +109,8 @@ def fit_spec(cfg, t_ms: float) -> FitSpec | None:
     if scalar == "eccd" and not (lo >= 0.0 and hi > lo):
         raise ValueError("ip_fit: ECCD can only add current, min must be ≥ 0")
     profile = str(merged.get("eccd_profile", "uniform"))
-    if profile not in ("uniform", "gauss"):
-        raise ValueError(f"ip_fit.eccd_profile must be uniform or gauss, got {profile!r}")
+    if profile not in ("uniform", "gauss", "sigma"):
+        raise ValueError(f"ip_fit.eccd_profile must be uniform, gauss or sigma, got {profile!r}")
     return FitSpec(
         scalar=scalar,
         kp=float(merged.get("kp", 1.0 / (gain * tau * 1e-3))),
@@ -149,16 +150,41 @@ def fit_update(spec: FitSpec, st: FitState | None, err: float, dt_ms: float) -> 
     return FitState(x=x, e_f=e_f)
 
 
-def fitted_ni(spec: FitSpec, rho, F, V, R_geo, I: float):
+def fitted_ni(spec: FitSpec, rho, F, V, R_geo, I: float, sigma=None):
     """Enclosed current and s_j for the fitted non-inductive source.
 
     Both arrays use one profile: uniform on the cross-section for
-    ``eccd`` + ``eccd_profile: uniform``, otherwise the ρ Gaussian.
+    ``eccd`` + ``eccd_profile: uniform``, conductivity-weighted for
+    ``sigma``, otherwise the ρ Gaussian. ``sigma`` is required for the
+    conductivity-weighted profile.
     """
+    if spec.scalar == "eccd" and spec.profile == "sigma":
+        if sigma is None:
+            raise ValueError("eccd_profile sigma needs the conductivity of this step")
+        return (sigma_enclosed(rho, V, R_geo, sigma, I),
+                sigma_source(rho, F, V, R_geo, sigma, I))
     if spec.scalar == "eccd" and spec.profile == "uniform":
         return uniform_enclosed(rho, V, R_geo, I), uniform_source(rho, F, V, R_geo, I)
     return (enclosed_ni(rho, I, spec.rho0, spec.width),
             gaussian_source(rho, F, I, spec.rho0, spec.width))
+
+
+def sigma_enclosed(rho, V, R_geo, sigma, I: float) -> np.ndarray:
+    """I enclosed by each node when ΔI_j ∝ σ_j ΔS_j."""
+    f = area_fraction(V, R_geo)
+    dS = np.diff(f, prepend=0.0)
+    w = np.maximum(np.asarray(sigma, dtype=np.float64), 0.0) * dS
+    return float(I) * np.cumsum(w) / max(float(np.sum(w)), 1e-300)
+
+
+def sigma_source(rho, F, V, R_geo, sigma, I: float) -> np.ndarray:
+    """s_j = ΔI_j / F_j for the conductivity-weighted current."""
+    enc = sigma_enclosed(rho, V, R_geo, sigma, I)
+    rho = np.asarray(rho, dtype=np.float64)
+    edges = np.concatenate([[0.0], 0.5 * (rho[1:] + rho[:-1]), [1.0]])
+    dI = np.diff(np.interp(edges, rho, enc))
+    F = np.asarray(F, dtype=np.float64)
+    return dI / np.where(np.abs(F) > 1e-8, F, 1e-8)
 
 
 def gaussian_source(rho, F, i_ni: float, rho0: float, width: float) -> np.ndarray:

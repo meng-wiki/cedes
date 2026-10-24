@@ -93,13 +93,16 @@ def ip_figure(df, pb, s, exp, base, path, t_range, base_label):
 
 
 def series_figure(df, s, base, path, col, ylabel, t_range, base_label, efit=None, key=None, ylim=None,
-                  exp_t=None, exp_y=None, exp_label=None, scale=1.0):
+                  exp_t=None, exp_y=None, exp_label=None, scale=1.0, extra_cols=None):
     plt = _style()
     fig, ax = plt.subplots(figsize=(10, 5.8))
     if exp_t is not None:
         m = (exp_t >= t_range[0]) & (exp_t <= t_range[1])
         ax.plot(exp_t[m], exp_y[m] * scale, color="k", lw=1.2, label=exp_label)
     ax.plot(df.t_ms, df[col] * scale, color=RUN_C, lw=2.0, label="CEDES (manual phases)")
+    for extra_col, extra_label, extra_kw in extra_cols or []:
+        if extra_col in df.columns:
+            ax.plot(df.t_ms, df[extra_col] * scale, label=extra_label, **extra_kw)
     if base is not None:
         ax.plot(base.t_ms, base[col] * scale, color=BASE_C, lw=1.4, ls="--", label=base_label)
     if efit is not None and key is not None:
@@ -223,10 +226,13 @@ def write_all(cfg: Config, run_dir: Path, out_dir: Path, base_dir: Path | None =
     series_figure(df, s, base, p["rmin"], "R_in", "R_min [m]", tr, base_label, efit, "R_in", (0.2, 0.5))
     series_figure(df, s, base, p["rmax"], "R_out", "R_max [m]", tr, base_label, efit, "R_out", (0.8, 1.45))
     series_figure(df, s, base, p["kappa"], "kappa", "κ (elongation)", tr, base_label, efit, "kappa", (0.9, 2.2))
-    series_figure(df, s, base, p["zmag"], "Z_A", "Z_mag [mm]", tr, base_label, ylim=(-60, 60),
-                  exp_t=np.asarray(exp.t_ms), exp_y=np.asarray(exp.Z), exp_label="Z_EXP (experiment)", scale=1e3)
+    series_figure(df, s, base, p["zmag"], "Z_A", "Z_mag [mm]", tr, base_label, ylim=(-100, 100),
+                  exp_t=np.asarray(exp.t_ms), exp_y=np.asarray(exp.Z), exp_label="Z_EXP (experiment)", scale=1e3,
+                  extra_cols=[("z_ref", "Z reference", {"color": "tab:green", "lw": 1.5, "ls": "--"})])
     if (s.get("fit_scalar") or "sigma_corr") == "eccd":
-        series_figure(df, s, base, p["ksigma"], "i_ni", "拟合 ECCD 电流 [kA]", tr, base_label, scale=1e-3)
+        ni_label = ("拟合附加电流（欧姆形状） [kA]" if s.get("eccd_profile") == "sigma"
+                    else "拟合 ECCD 电流 [kA]")
+        series_figure(df, s, base, p["ksigma"], "i_ni", ni_label, tr, base_label, scale=1e-3)
     else:
         series_figure(df, s, base, p["ksigma"], "fit", "k_σ (conductivity correction)", tr, base_label, ylim=(0, 10.5))
     disk_figure(cfg, run_dir, s, pr, p["disk-start"])

@@ -61,6 +61,32 @@ def _random_cases():
         yield st, cfg, t, float(rng.normal(0, 4e-3))
 
 
+def test_experiment_z_ref_is_the_backward_mean_and_holds_at_quench():
+    import numpy as np
+    from cedes.coupling.step import _experiment_z_ref
+    t = np.linspace(1100.0, 1400.0, 3001)
+    # Z = 0.01*(t-1200): 10 mm per ms, so the ±8 cm clip is easy to hit.
+    z = 0.01 * (t - 1200.0)
+
+    class Exp:
+        t_ms = t
+        Z = z
+
+    base = dict(z_ref_m=0.0, z_ref={"source": "experiment", "from_ms": 1200, "smooth_ms": 10, "clip_m": 0.08})
+    before = _experiment_z_ref(base, Exp(), 1190.0, float("nan"), False)
+    assert before["z_ref_m"] == 0.0
+    # Window ends at 1210 and covers [1205, 1210]. Mean of 0.01*(t-1200) is 0.075.
+    got = _experiment_z_ref(base, Exp(), 1210.0, float("nan"), False)
+    tt = 1210.0 + np.linspace(-5.0, 0.0, 11)
+    assert got["z_ref_m"] == pytest.approx(float(np.mean(np.interp(tt, t, z))))
+    assert got["z_ref_m"] == pytest.approx(0.075)
+    clipped = _experiment_z_ref(base, Exp(), 1220.0, float("nan"), False)
+    assert clipped["z_ref_m"] == pytest.approx(0.08)
+    # After the quench the window ends at t_cq, not at the step time.
+    held = _experiment_z_ref(base, Exp(), 1300.0, 1210.0, True)
+    assert held["z_ref_m"] == pytest.approx(0.075)
+
+
 def test_traced_law_matches_vs_voltage():
     import jax.numpy as jnp
     from cedes.control.vs_pid import command, law

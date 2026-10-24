@@ -67,6 +67,10 @@ class State:
     # Which ip_fit scalar ``fit_x`` belongs to. Empty until the first fitted step.
     # Old checkpoints have no key and are loaded as ``sigma_corr``.
     fit_scalar: str = ""
+    # C0 FF' (already × λ) on the fixed s mesh, and the handover time. Absent on
+    # old checkpoints, which then take the current-diffusion FF' at once.
+    ff_ck: np.ndarray | None = None
+    t_handover_ms: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -89,6 +93,8 @@ class State:
             ip_bc_delta=self.ip_bc_delta, lim_idx=int(self.lim_idx),             saw_until_ms=self.saw_until_ms,
             t_cq_ms=self.t_cq_ms,
             fit_scalar=np.array(self.fit_scalar),
+            t_handover_ms=self.t_handover_ms,
+            **({} if self.ff_ck is None else {"ff_ck": np.asarray(self.ff_ck)}),
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
@@ -129,4 +135,6 @@ class State:
             saw_until_ms=float(z["saw_until_ms"]) if "saw_until_ms" in z.files else -1.0,
             t_cq_ms=float(z["t_cq_ms"]) if "t_cq_ms" in z.files else float("nan"),
             fit_scalar=str(z["fit_scalar"]) if "fit_scalar" in z.files else "sigma_corr",
+            ff_ck=np.asarray(z["ff_ck"]) if "ff_ck" in z.files else None,
+            t_handover_ms=float(z["t_handover_ms"]) if "t_handover_ms" in z.files else float("nan"),
         )
