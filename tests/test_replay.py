@@ -95,6 +95,37 @@ def test_rampdown_phase_merges_flattop_then_rampdown():
     assert rd.get("solver", "outer_accept") == 0.03
 
 
+def test_replay_row_records_rejected_geometry():
+    from types import SimpleNamespace
+    from cedes.coupling.step import StepError, _format_lambda_reject
+    from cedes.startup.replay import _FIELDS, _row
+
+    assert {"R_in", "area", "diverted", "Ip_1d"} <= set(_FIELDS)
+    rec = SimpleNamespace(
+        converged=True, outer_res=1e-6, n_outer=2, n_geom_reject=0, lam=0.98, Ip=4.0e5,
+        R_out=1.19, Z_A=-0.001, v_vs=12.0, R_in=0.275, s_pol=0.91, Ip_1d=3.9e5, diverted=False,
+    )
+    row = _row("none", rec)
+    assert row["R_in"] == pytest.approx(0.275)
+    assert row["area"] == pytest.approx(0.91)
+    assert row["diverted"] is False
+    assert row["Ip_1d"] == pytest.approx(3.9e5)
+    diag = {"lam": 0.330, "R_in": 0.281, "area": 0.88, "diverted": True, "Ip_1d": 1.7e5}
+    text = _format_lambda_reject(diag)
+    assert "Rmin=0.2810 m" in text and "area=0.8800 m²" in text
+    assert "diverted" in text and "Ip_1d=1.700000e+05 A" in text
+    assert "left the trusted range" in text
+    err = StepError(text, diag=diag)
+    fail = _row("none", message=str(err), diag=err.diag)
+    assert fail["converged"] is False
+    assert fail["R_in"] == pytest.approx(0.281)
+    assert fail["area"] == pytest.approx(0.88)
+    assert fail["diverted"] is True
+    assert fail["Ip_1d"] == pytest.approx(1.7e5)
+    # The acceptance window is not part of the message. Callers still compare λ to lam_tol.
+    assert "0.35" not in text and "0.65" not in text
+
+
 def test_ip_hold_replaces_the_target(flat_bundle):
     from cedes.startup.replay import _prepare_ablation
     import cedes.coupling.step as stepmod

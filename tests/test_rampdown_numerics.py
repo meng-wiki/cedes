@@ -341,6 +341,9 @@ def test_shots_other_than_14793_leave_the_new_keys_off():
             assert "ni_from_target" not in block
         zr = ((cfg.get("rampup", "rampdown") or {}).get("vs_pid") or {}).get("z_ref") or {}
         assert "ramp_ms" not in zr
+        eccd = cfg.get("rampup", "step", "ip_fit", "by_scalar", "eccd")
+        assert "shape_relax_ms" not in eccd and "filter_ms" not in eccd
+        assert eccd["tau_ms"] == 5
     kept = Config.load(root / "configs/14794.yaml")
     assert kept.get("rampup", "step", "handover_relax", "ff_hold_ms") == 20
     flat = Config.load(root / "configs/14795.yaml")
@@ -353,6 +356,12 @@ def test_shots_other_than_14793_leave_the_new_keys_off():
     assert rd["envelope"] == "running_min" and rd["gap_tau_ms"] == 5 and rd["ni_from_target"] is True
     assert shot.get("rampup", "rampdown", "vs_pid", "z_ref", "ramp_ms") == 20
     assert shot.get("rampup", "step", "handover_relax").get("ff_hold_ms") is None
+    # Round-5 shorts did not meet the 760 ms Rmin gate, so 14793 stays on the round-4 PI.
+    eccd = shot.get("rampup", "step", "ip_fit", "by_scalar", "eccd")
+    assert eccd["tau_ms"] == 5
+    assert "shape_relax_ms" not in eccd and "filter_ms" not in eccd
+    assert shot.get("rampup", "flattop", "solver", "lam_tol") == 0.2
+    assert shot.get("rampup", "rampdown", "solver", "lam_tol") == 0.35
 
 
 def test_continuity_subtracts_the_prescribed_target_change():
