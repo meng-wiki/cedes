@@ -108,6 +108,10 @@ def test_step_adaptive_halves_then_rescues(monkeypatch):
     st, recs, halved = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1)
     assert halved == "rescued" and recs[0].t_ms == 0.25
     assert calls[-1] == (0.25, 0.1) and cfg.get("solver", "outer_accept") == 0.03
+    calls.clear()
+    with pytest.raises(StepError, match="dt=0.250"):
+        ru.step_adaptive("s", ctx, cfg, 0.499, 0.25)
+    assert [c[0] for c in calls] == [0.499, 0.25]
 
 
 def test_reference_at_window_average():

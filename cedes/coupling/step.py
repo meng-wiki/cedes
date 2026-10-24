@@ -271,7 +271,30 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
                  "n_geom_reject": int(ctx.n_geom_reject)}
         mix = float(cfg.get("solver", "commit_mix", default=0.25))
     elif mode == "anderson":
-        ev, outer = _outer_loop(ctx, state, extrapolate)
+        v_saved = np.array(ctx.V_e, copy=True)
+        v_phys = ctx.v_phys
+        n_lam, n_geom = int(ctx.n_lam_reject), int(ctx.n_geom_reject)
+        try:
+            ev, outer = _outer_loop(ctx, state, extrapolate)
+        except StepError:
+            # Two Newton steps can miss a fixed point the accept gate would take.
+            # One retry evaluates the map more tightly; the gate itself is unchanged.
+            n_set = cfg.get("solver", "outer_newton_iter", default=0)
+            n_set = 0 if n_set in (None, False) else int(n_set)
+            if n_set <= 0 or n_set >= 8:
+                raise
+            block = ctx.cfg.raw.setdefault("solver", {})
+            old_iter = block.get("outer_newton_iter", None)
+            block["outer_newton_iter"] = 8
+            ctx.V_e[...] = v_saved
+            ctx.v_phys, ctx.n_lam_reject, ctx.n_geom_reject = v_phys, n_lam, n_geom
+            try:
+                ev, outer = _outer_loop(ctx, state, extrapolate)
+            finally:
+                if old_iter is None:
+                    block.pop("outer_newton_iter", None)
+                else:
+                    block["outer_newton_iter"] = old_iter
         mix = 1.0
     else:
         raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
@@ -880,11 +903,19 @@ def _outer_loop(ctx, state, extrapolate):
         count[0] += int(ev_s["out"].n_newton)
         return ev_s
 
+    stalls = []  # (res, ev, picard, n_newton) of the best map evaluation in each pass
+    pass_picard = [False]
+
+    def _stash(ev, res):
+        if ev is not None and np.isfinite(res):
+            stalls.append((float(res), ev, bool(pass_picard[0]), int(count[0])))
+
     def attempt(accel, beta):
         x = x_start.copy()
         x_good = np.asarray(x_start, dtype=np.float64).copy()
         ev_prev = None
         res = np.inf
+        best_ev, best_res = None, np.inf
         n_back = 0
         count[0] = 0
         k = 0
@@ -907,6 +938,7 @@ def _outer_loop(ctx, state, extrapolate):
                 if not (exc.lam or exc.geom) or not moved or n_back >= 3:
                     if not moved:
                         exc.at_start = True
+                    _stash(best_ev, best_res)
                     raise
                 n_back += 1
                 x = 0.5 * (np.asarray(x, dtype=np.float64) + x_good)
@@ -915,6 +947,8 @@ def _outer_loop(ctx, state, extrapolate):
                 continue
             count[0] += int(ev["out"].n_newton)
             res = max(blocks(gx - x))
+            if res < best_res:
+                best_ev, best_res = ev, float(res)
             d_ip = d_ax = np.inf
             if ev_prev is not None:
                 o, p = ev["out"], ev_prev["out"]
@@ -930,6 +964,7 @@ def _outer_loop(ctx, state, extrapolate):
                 return ev, n, True, res
             x = accel.step(x, gx) if accel is not None else x + beta * (gx - x)
             k += 1
+        _stash(best_ev, best_res)
         return ev_prev, max_it, False, res
 
     # After full commits the trajectory is smooth, so a linear extrapolation in
@@ -965,6 +1000,7 @@ def _outer_loop(ctx, state, extrapolate):
 
     for accel, beta, picard in passes:
         ev = None
+        pass_picard[0] = picard
         while True:
             try:
                 ev, n, ok, res = attempt(accel, beta)
@@ -1002,6 +1038,22 @@ def _outer_loop(ctx, state, extrapolate):
                 if exc.geom:
                     raise StepError(str(exc)) from exc
         return ev, _outer_info(n, res, picard, nt, False)
+    # The last iterate can walk back above the accept gate after an earlier one
+    # was already inside it. That earlier map evaluation is a stalled step; the
+    # gate is not widened. A pass that ended under the gate never reaches here.
+    if stalls:
+        res_s, ev, picard, nt = min(stalls, key=lambda item: item[0])
+        if res_s <= accept:
+            n = max_it
+            if not ev["strict"]:
+                try:
+                    ev = strict(ev)
+                    n += 1
+                    nt += int(ev["out"].n_newton)
+                except _NotAccepted as exc:
+                    if exc.geom:
+                        raise StepError(str(exc)) from exc
+            return ev, _outer_info(n, res_s, picard, nt, False)
     detail = "" if last_reject is None else f": {last_reject}"
     raise StepError("outer iteration did not converge"
                     + ("" if best is None else f" (residual {best[3]:.3e})")

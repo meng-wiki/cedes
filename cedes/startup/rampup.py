@@ -216,7 +216,9 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
                   voltages=None):
     """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
 
-    Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
+    A failed step longer than ``dt_min`` is retried at ``max(dt/2, dt_min)``, so a step
+    only slightly above the floor (for example 0.499 ms) is still attempted at ``dt_min``
+    before rescue. Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
 
     1. freeze the limiter contact and the mask, and iterate with Picard only;
     2. the same freeze, with ``solver.outer_accept`` raised to ``rescue_accept``
@@ -237,11 +239,14 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
         except StepError as exc:
             if first_exc is None:
                 first_exc = exc
-            if dt / 2.0 < float(dt_min) - 1e-9:
-                return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
-                                        first_exc, exc)
-            dt /= 2.0
-            halved = True
+            floor = float(dt_min)
+            # Halving 0.499 ms would land at 0.2495 and used to skip the configured floor.
+            if dt > floor + 1e-9:
+                dt = max(dt / 2.0, floor)
+                halved = True
+                continue
+            return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
+                                    first_exc, exc)
 
 
 class PlasmaIpTarget:
