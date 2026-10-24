@@ -131,6 +131,9 @@ def test_disk_start_14795_maps_the_chord_and_hands_over():
                                 ds.DiskParams.from_cfg(cfg.get("rampup", "disk")))
     i = ctx["phase_b"].at(ph.rampup_ms)
     assert res.ok
+    assert ctx["phase_b"].meta["ip_mode"] == "linear"
+    assert res.meta["target_iter"] == 0
+    assert res.Ip == pytest.approx(ctx["phase_b"].meta["I_target_A"], rel=1e-3)
     disk, c0 = info["passes"][0], info["passes"][-1]
     assert np.isfinite(disk["rho_ch"]).sum() >= 8
     # Flux-conserving C0 sits slightly off the chord: the innermost mapped ρ is still in the core.
@@ -160,8 +163,13 @@ def test_three_shots_keep_the_14795_disk_and_ksigma_cap():
         assert cfg.get("rampup", "step", "vs_pid", "start_ms") == pytest.approx(520.0)
         assert cfg.get("rampup", "disk", "radius_m") == pytest.approx(0.25)
         assert cfg.get("startup", "phase_b", "disk_radius_m") == pytest.approx(0.25)
-        assert cfg.get("rampup", "step", "ip_fit", "max") == pytest.approx(4.0)
-        assert cfg.get("rampup", "step", "ip_fit", "scalar") == "sigma_corr"
+        fit = cfg.get("rampup", "step", "ip_fit")
+        assert fit["scalar"] == "eccd"
+        assert fit["by_scalar"]["sigma_corr"]["max"] == pytest.approx(4.0)
+        assert fit["by_scalar"]["eccd"]["min"] == pytest.approx(0.0)
+        assert "ip_fit" not in (cfg.get("rampup", "flattop") or {})
+        assert "ip_fit" not in (cfg.get("rampup", "rampdown") or {})
+        assert cfg.get("startup", "phase_b", "ip", "mode") == "linear"
         assert cfg.get("rampup", "rampdown", "solver", "ip_range_kA") == [1, 800]
         assert cfg.get("rampup", "ip_target") == "synthetic"
 
@@ -232,6 +240,12 @@ def test_resume_does_not_replay_startup(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "loop", fake_loop)
     cfg = Config.load(ROOT / "configs/14795.yaml", [])
     ru.run_resume(cfg, tmp_path / "checkpoint_flattop", 1430.0, None, verbose=False)
+
+
+def test_auto_mode_rejects_linear_breakdown():
+    cfg = Config.load(ROOT / "configs/14795.yaml", ["rampup.phases.mode=auto"])
+    with pytest.raises(ValueError, match="manual"):
+        ru.run(cfg, 600.0, None, verbose=False)
 
 
 def test_held_rows_are_interpolated(tmp_path):

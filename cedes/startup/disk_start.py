@@ -5,7 +5,8 @@ configuration instead of the switch-1 and switch-2 criteria:
 
 * ``0 … breakdown_ms``: circuits only, no plasma current.
 * ``breakdown_ms … rampup_ms``: phase B. The plasma is a fixed-shape current
-  (``startup.phase_b.shape``) carrying IP_EXP − pickup, coupled to the circuits.
+  (``startup.phase_b.shape``). With ``phase_b.ip.mode: linear`` its current
+  ramps from ``start_A`` to I_T; ``measured`` still uses IP_EXP − pickup.
 * ``rampup_ms``: C0 below, then ``coupling.step.advance`` with ``rampup.step``.
 * ``flattop_ms … rampdown_ms``: ``rampup.flattop`` merged in over ``flattop_blend_ms``.
 * ``rampdown_ms … end_ms``: the same free-boundary step, now in the ramp-down.
@@ -25,7 +26,8 @@ and γ moves the current centroid onto RP. ``rampup.c0.passives: flux_conserving
 (default ``fixed``) lets the vessel and circuit 13 respond as ideal conductors
 across that relaxation, which is what a 520 ms handover needs. The plasma
 current target is then IP_EXP minus the pickup of those new passive currents,
-repeated a few times. ``n_refine`` more passes map the chord
+repeated a few times. In linear breakdown mode the target stays I_T and that
+repeat is skipped. ``n_refine`` more passes map the chord
 on the solved surfaces and solve again from the last solution. The first time
 step then maps the chord on the accepted C0 surfaces, as every later step does on
 the previous step's surfaces.
@@ -67,6 +69,14 @@ class ManualPhases:
             raise ValueError(
                 "rampup.phases must satisfy breakdown < rampup < flattop ≤ rampdown ≤ end, "
                 f"got {ph}")
+        ip = ((cfg.get("startup", "phase_b", default=None) or {}).get("ip") or {})
+        if str(ip.get("mode", "measured")) == "linear":
+            dt = float(cfg.get("rampup", "ab_dt_ms", default=0.5))
+            span = ph.rampup_ms - ph.breakdown_ms
+            if span < 2.0 * dt - 1e-12:
+                raise ValueError(
+                    "linear breakdown needs rampup_ms − breakdown_ms ≥ 2·ab_dt_ms "
+                    f"({span:g} ms < {2.0 * dt:g} ms)")
         return ph
 
 
@@ -264,8 +274,10 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
         from cedes.coupling.step import _reduced_resistance
         solve = make_flux_evaluate(_reduced_resistance(ctx["R_phys"], exp.turns), Iy_disk)
     res, seen, direct, refine_failed = None, [], False, None
-    # Flux-conserving passives change the pickup, so the plasma-current target is updated and resolved.
-    n_target = 3 if mode == "flux_conserving" else 1
+    # Flux-conserving passives change the pickup, so the measured-mode target is updated and resolved.
+    # Linear mode keeps I_T: retargeting would replace it with one raw IP_EXP sample.
+    linear = str(pb.meta.get("ip_mode", "")) == "linear"
+    n_target = 1 if linear or mode != "flux_conserving" else 3
     target_iter = 0
     for target_iter in range(n_target):
         if target_iter > 0:
@@ -324,6 +336,16 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
                            "Ip_target_A": float(Ip), "target_iter": target_iter})
             pp, p0, kin = chord_pressure(scfg, t_ms, on_eq, sign)
             passes[-1].update({"p0_next_Pa": p0, "Te0_eV": float(kin["Te"][0]), "ne0": float(kin["ne"][0])})
+        if linear:
+            if res is not None and getattr(res.eq, "I_e", None) is not None:
+                pick = float(ctx["sensor"].pickup(np.asarray(res.eq.I_e)[13:]))
+                I_T = float(pb.meta.get("I_target_A", Ip))
+                I_bar = float(pb.meta.get("I_bar_exp_A", float("nan")))
+                res.meta["pickup_A"] = pick
+                res.meta["pickup_c0_A"] = pick
+                res.meta["Ip_target_A"] = float(I_T)
+                res.meta["synthetic_gap_A"] = I_bar - I_T - pick
+            break
         if mode != "flux_conserving" or res is None or getattr(res.eq, "I_e", None) is None:
             break
         ip_exp = float(np.interp(t_ms, exp.t_ms, exp.Ip))
