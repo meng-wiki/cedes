@@ -143,7 +143,7 @@ def test_ff_edge_clip_only_in_the_handover_window():
 
 def test_window_ff_weight_holds_then_matches_the_old_blend():
     st = _HandoverState(520.0, 520.0, np.ones(4))
-    cfg = Config(raw={"handover_relax": {"ff_ms": 5.0}}, root=".")
+    cfg = Config(raw={"handover_relax": {"ff_ms": 5.0, "ff_hold_ms": 20.0}}, root=".")
     assert _window_ff_weight(cfg, st, 524.0, 1.0) == 0.0
     assert _window_ff_weight(cfg, st, 535.0, 1.0) == 0.0
     mid = _window_ff_weight(cfg, st, 537.5, 1.0)
@@ -152,6 +152,8 @@ def test_window_ff_weight_holds_then_matches_the_old_blend():
     assert _window_ff_weight(cfg, st, 560.0, 1.0) == 1.0
     bare = _HandoverState(520.0, 520.0, None)
     assert _window_ff_weight(cfg, bare, 524.0, 0.4) == 0.4
+    plain = Config(raw={"handover_relax": {"ff_ms": 5.0}}, root=".")
+    assert _window_ff_weight(plain, st, 524.0, 0.7) == 0.7
 
 
 def test_handover_smoothstep_and_ip_tau():

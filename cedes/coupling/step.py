@@ -1269,21 +1269,24 @@ def _finish(ctx, state, ev, outer, mix):
 
 
 def _window_ff_weight(cfg, state, t_next, w: float) -> float:
-    """Hold the 2D FF' for the 20 ms handover window, then the usual blend.
+    """Optionally hold the 2D FF' for ``ff_hold_ms`` after handover.
 
-    The smoothstep of ``ff_ms`` sits at the end of the window, so the weight is
-    back to the unrestricted value at ``t_handover + 20`` and later times
-    are unchanged. λ still carries the current; this only chooses the shape.
+    The smoothstep of ``ff_ms`` sits at the end of that window, so the weight
+    is back to the unrestricted value at ``t_handover + ff_hold_ms``. Shots
+    that do not set ``ff_hold_ms`` keep the 5 ms blend. λ still carries the
+    current; this only chooses the shape.
     """
     hr = cfg.get("handover_relax", default=None) or {}
     ff_ms = float(hr.get("ff_ms", 0.0) or 0.0)
+    hold_ms = float(hr.get("ff_hold_ms", 0.0) or 0.0)
     t_h = float(getattr(state, "t_handover_ms", float("nan")))
-    if ff_ms <= 0.0 or getattr(state, "ff_ck", None) is None or not np.isfinite(t_h):
+    if (hold_ms <= 0.0 or ff_ms <= 0.0 or getattr(state, "ff_ck", None) is None
+            or not np.isfinite(t_h)):
         return float(w)
     rel = float(t_next) - t_h
-    if rel >= 20.0:
+    if rel >= hold_ms:
         return float(w)
-    x = float(np.clip((rel - (20.0 - ff_ms)) / ff_ms, 0.0, 1.0))
+    x = float(np.clip((rel - (hold_ms - ff_ms)) / ff_ms, 0.0, 1.0))
     return float(3.0 * x * x - 2.0 * x * x * x)
 
 

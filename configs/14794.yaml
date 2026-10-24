@@ -150,7 +150,7 @@ rampup:
     # 电流扩散、Ip 边界和电路照常完整求解，只有二维电流形状滞后。0 = 关。
     # 520 ms 交接：Ip 目标从击穿直线的斜率出发，临界阻尼地接上 IP_EXP − 拾取（τ = target_tau_ms），
     # 全程硬边界。软边界会把 Ip 的差攒到收紧时刻再还，不再使用。
-    handover_relax: {ff_ms: 5.0, ip_tau0_ms: 0.0, ip_tight_ms: 0.0, target_tau_ms: 2.0}
+    handover_relax: {ff_ms: 5.0, ip_tau0_ms: 0.0, ip_tight_ms: 0.0, target_tau_ms: 2.0, ff_hold_ms: 20}
     # 520–620 ms：Ip 由实验给定（平滑后的合成电流），k_σ 冻结。这是解释量，不是电压驱动。
     # 窗口内是硬边界；目标本身由 handover_relax.target_tau_ms 的二阶跟踪给出。
     ip_bc: {end_ms: 620, smooth_ms: 3, tau_ms: 0, freeze_fit: true}

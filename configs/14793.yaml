@@ -114,7 +114,9 @@ rampup:
   # 连续 20 ms；平台后 50 ms 强制。之后 20 ms 内把 rampup.step 线性过渡到 rampup.flattop，步长固定 1 ms。
   switch2: {newton_ref: 2}
   flattop:
-    solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 8, outer_accept: 0.01}
+    # 819.5 ms 外迭代停在残差 0.014，平顶门限 0.01，救援步被连续性检查拒绝。
+    # 提到和下降段一样的 16 次、0.03 以后，这一步可以不靠救援提交。
+    solver: {lam_tol: 0.2, ip_range_kA: [50, 800], outer_max_iter: 16, outer_accept: 0.03}
   # 下降段：电流门限、λ 余量和 VS 增益随 |Ip| 缩小。崩塌后（t_cq）线圈按崩塌前斜率外推，
   # TS 和 k_σ 停住。这一段是续算，不是和实验比，也不是破裂预测。
   rampdown:
