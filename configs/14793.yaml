@@ -139,8 +139,12 @@ rampup:
       outer_accept: 0.03
     vs_pid:
       # 与 14795 相同：从 520 ms 的第一个自由边界平衡起闭环。
+      # 1096 ms 起 VS 电压顶在 ±150 V，Z 在 1 ms 内跳到 −15 mm，1101 ms 平衡炸掉。
+      # 1000–1200 ms 改用 Z 保持，下降段再接实验 Z。
       measured_before_start: true
       start_ms: 520
+      implicit: hold
+      hold_ms: [1000, 1200]
     transport:
       te_shape: analytic
       # α=2、β=1，与 configs/14795.yaml 相同（去掉 σ 修正后回到默认形状）。
