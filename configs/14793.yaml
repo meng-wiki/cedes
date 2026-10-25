@@ -133,8 +133,9 @@ rampup:
     # 14793 平顶拟合份额 0.8–1.0，下降段 PI 每步都顶在 0.02/ms 的上限上（非感应源每 ms 变 10 kA）。
     # 1200–1416 ms 把 Ip 当边界量（同 520–620 ms），x 冻结在 1200 ms 的值，非感应源跟着目标下降。
     # 目标取累计最小值（去掉 1337 ms 的 +61 kA 尖峰），起点的差按 5 ms 衰减。缺的环电压记成 v_miss。
+    # clip_at_end：平滑窗截到 end_ms，1415 ms 的目标不再读到 1416.5 ms 以后的崩塌。
     ip_bc: {start_ms: 1200, end_ms: 1416, smooth_ms: 3, tau_ms: 0, freeze_fit: true,
-            envelope: running_min, gap_tau_ms: 5, ni_from_target: true}
+            envelope: running_min, gap_tau_ms: 5, ni_from_target: true, clip_at_end: true}
     # 接触点从内壁翻到上下侧、这一步 λ 出界且环向磁通比越过 1.3 时，按绝对环向磁通重映射一次再试。
     # 新扩进来的壳层 FF′ 取 0。λ 门限不放宽。缺省不写这个块的炮走原来的拒绝路径。
     contact_remap: {min_ratio: 1.3, hold_ms: 10, hold_gap: -0.02}
