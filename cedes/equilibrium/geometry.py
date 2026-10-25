@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import jax
+import jax.numpy as jnp
 import numpy as np
+from jax import lax
 
-from cedes.equilibrium.profiles import N_S, resample
+from cedes.equilibrium.profiles import N_S, resample, resample_jax
 from cedes.equilibrium.surfaces import build_surface_geometry_jit
 
 
@@ -134,3 +137,90 @@ def geometry_from_equilibrium(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec,
     geo.surf_F = np.asarray(raw["F"], dtype=np.float64)
     geo.F_edge = float(spec.F_edge)
     return geo
+
+
+def _finite_ratio_j(x, y, power):
+    x = jnp.asarray(x, dtype=jnp.float64)
+    y = jnp.asarray(y, dtype=jnp.float64)
+    m = x > 1e-6
+    ratio = jnp.where(m, y / jnp.maximum(x, 1e-8) ** power, 0.0)
+    idx = jnp.argmax(m)
+    return jnp.where(jnp.any(m), jnp.where(m, ratio, ratio[idx]), ratio)
+
+
+def _monotonic_rho(rho_in):
+    """``rho[i] = min(1, rho[i-1] + 1e-6)`` when the ray search steps backward. 65 points."""
+    rho = jnp.clip(jnp.asarray(rho_in, dtype=jnp.float64), 0.0, 1.0)
+    rho = rho.at[0].set(0.0).at[-1].set(1.0)
+
+    def step(prev, x):
+        y = jnp.where(x <= prev, jnp.minimum(1.0, prev + 1e-6), x)
+        return y, y
+
+    _carry, mid = lax.scan(step, jnp.float64(0.0), rho[1:])
+    out = jnp.concatenate([jnp.zeros(1, dtype=jnp.float64), mid])
+    return out.at[-1].set(1.0)
+
+
+def geometry_arrays(raw, F_edge):
+    """``geometry_from_equilibrium`` after the surface kernel, entirely in jnp.
+
+    ``raw`` is the dict from ``build_surface_geometry``. ``monotonic`` is the kernel
+    flag, before this repair, matching the numpy wrapper.
+    """
+    rho_s = _monotonic_rho(raw["rho"])
+    rho = jnp.linspace(0.0, 1.0, N_S)
+    h = rho[1] - rho[0]
+    rho_h = 0.5 * (rho[1:] + rho[:-1])
+
+    def onto(name):
+        return resample_jax(rho_s, raw[name], rho)
+
+    kr = _finite_ratio_j(rho_s, raw["K"], 1)
+    vr = _finite_ratio_j(rho_s, raw["V"], 2)
+    dr = _finite_ratio_j(rho_s, raw["D"], 2)
+    gr = _finite_ratio_j(rho_s, raw["G"], 2)
+    ir = _finite_ratio_j(rho_s, raw["I_enc"], 2)
+    K = resample_jax(rho_s, kr, rho) * rho
+    K = K.at[0].set(0.0)
+    V = jnp.maximum(resample_jax(rho_s, vr, rho) * rho ** 2, 0.0)
+    D = jnp.maximum(resample_jax(rho_s, dr, rho) * rho ** 2, 0.0)
+    G = jnp.maximum(resample_jax(rho_s, gr, rho) * rho ** 2, 0.0)
+    I_enc = jnp.maximum(resample_jax(rho_s, ir, rho) * rho ** 2, 0.0)
+    kr_u = resample_jax(rho_s, kr, rho)
+    kr_u = kr_u.at[0].set(kr_u[1])
+    K_half = jnp.maximum(resample_jax(rho, kr_u, rho_h) * rho_h, 0.0)
+    V_half = jnp.maximum(resample_jax(rho, V / jnp.maximum(rho, h) ** 2, rho_h) * rho_h ** 2, 0.0)
+    i_over = jnp.where(rho > 0.0, I_enc / jnp.maximum(rho, h) ** 2, I_enc[1] / h ** 2)
+    I_half = jnp.maximum(resample_jax(rho, i_over, rho_h) * rho_h ** 2, 0.0)
+    R_in_u = onto("R_in")
+    R_out_u = onto("R_out")
+    q = jnp.abs(onto("q"))
+    psiN = jnp.clip(raw["psiN"], 0.0, 1.0)
+    q95 = jnp.interp(jnp.float64(0.95), psiN, jnp.abs(raw["q"]))
+    dV = jnp.maximum(jnp.diff(raw["V"], prepend=0.0), 0.0)
+    vol = jnp.sum(dV)
+    bp2 = jnp.sum(raw["Bp2"] * dV) / jnp.maximum(vol, 1e-18)
+    s = resample_jax(rho_s, raw["s"], rho)
+    return {
+        "rho": rho, "h": h, "s": s, "F": onto("F"), "q": q, "K": K, "K_half": K_half,
+        "V": V, "V_half": V_half, "D": D, "G": G, "I_enc": I_enc, "I_half": I_half,
+        "inv_r2": jnp.maximum(onto("inv_r2"), 1e-8),
+        "B2": jnp.maximum(onto("B2"), 1e-8),
+        "eps": jnp.maximum(onto("eps"), 0.0),
+        "ft": jnp.clip(onto("f_t"), 0.0, 0.99),
+        "R_geo_s": 0.5 * (R_in_u + R_out_u),
+        "Phi_b": raw["Phi_b"], "q0": q[0], "q95": q95,
+        "R_in": raw["R_in"][-1], "R_out": raw["R_out"][-1],
+        "Z_min": raw["Z_min"][-1], "Z_max": raw["Z_max"][-1],
+        "L": raw["L"][-1], "Bp2_vol": bp2, "volume": vol,
+        "lcfs_R": raw["lcfs_R"], "lcfs_Z": raw["lcfs_Z"],
+        "monotonic": raw["monotonic"],
+        "surf_rho": raw["rho"], "surf_s": raw["s"], "surf_q": jnp.abs(raw["q"]),
+        "surf_L": raw["L"], "surf_F": raw["F"], "F_edge": jnp.asarray(F_edge, dtype=jnp.float64),
+    }
+
+
+# Keep the import used by callers that already jitted the kernel. The postprocess
+# above is inlined into ``step_core``; this alias exists so a test can jit it alone.
+geometry_arrays_jit = jax.jit(geometry_arrays)

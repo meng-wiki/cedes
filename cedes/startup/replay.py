@@ -181,8 +181,28 @@ def _write(path: Path, rows: list[dict]) -> None:
             w.writerow(row)
 
 
+def phase_config(cfg: Config, phase: str) -> Config:
+    """Step configuration the time loop would use in ``phase``.
+
+    ``rampdown`` stacks ``rampup.flattop`` then ``rampup.rampdown`` on ``rampup.step``,
+    the same merges as ``rampup.loop``. ``step`` is ramp-up only (the old replay).
+    """
+    from cedes.startup.rampup import _merge, step_config
+
+    scfg = step_config(cfg)
+    if phase == "step":
+        return scfg
+    ru = cfg.get("rampup", default={}) or {}
+    flat = _merge(scfg.raw, ru.get("flattop", {}) or {})
+    if phase == "flattop":
+        return Config(raw=flat, root=cfg.root)
+    if phase == "rampdown":
+        return Config(raw=_merge(flat, ru.get("rampdown", {}) or {}), root=cfg.root)
+    raise ValueError(f"unknown phase {phase!r}; choose step, flattop or rampdown")
+
+
 def main(argv=None) -> None:
-    from cedes.startup.rampup import PlasmaIpTarget, _sensor_pickup, host_context, step_config
+    from cedes.startup.rampup import PlasmaIpTarget, _sensor_pickup, host_context
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("config")
@@ -191,11 +211,13 @@ def main(argv=None) -> None:
     ap.add_argument("--pickup", type=float, default=None, help="frozen pickup [A] for pickup_hold")
     ap.add_argument("--dt", type=float, default=None, help="step [ms]; default: fail.json or 0.25")
     ap.add_argument("--ablate", default="all")
+    ap.add_argument("--phase", default="step", choices=("step", "flattop", "rampdown"),
+                    help="which merged step config to use (default: ramp-up step only)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--set", action="append", default=[], dest="sets")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
-    scfg = step_config(cfg)
+    scfg = phase_config(cfg, args.phase)
     ctx = host_context(cfg)
     state = State.load(args.state)
     target = PlasmaIpTarget(ctx["experiment"])

@@ -14,6 +14,7 @@ COLUMNS = [
     "fit", "fit_err", "sigma_scale", "i_ni", "i_bs", "f_bs",
     "n_outer", "outer_conv", "outer_res", "picard", "n_newton_tot", "saw", "rho_mix", "rho_q1", "s1",
     "n_lam_reject", "n_geom_reject", "w_ff", "z_ref", "ip_target", "vs_hold", "v_miss", "ip_bc", "post_cq",
+    "n_gmres_tot", "n_eval_tot",
 ]
 
 
