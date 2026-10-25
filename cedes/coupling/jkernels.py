@@ -436,8 +436,13 @@ def _lstsq_k(k, dF, dG, f, gx, beta, cond_max):
     return jnp.where(bad, one, full), bad
 
 
-def anderson_step(hist, x, gx, beta, restart_growth, cond_max):
-    """One Anderson update. History layout matches ``Anderson.step`` (drop, then append, then solve)."""
+def anderson_step(hist, x, gx, beta, restart_growth, cond_max, m=M_AND):
+    """One Anderson update. History layout matches ``Anderson.step`` (drop, then append, then solve).
+
+    ``m`` is the history depth. The default is ``M_AND`` so the full-vector outer
+    iteration keeps its previous compile.
+    """
+    m = int(m)
     f = gx - x
     nf = jnp.linalg.norm(f)
     restart = nf > restart_growth * hist["best"]
@@ -463,5 +468,5 @@ def anderson_step(hist, x, gx, beta, restart_growth, cond_max):
         return run
 
     picard = x + beta * f
-    branches = [lambda _: (picard, hist)] + [k_solve(k) for k in range(1, M_AND + 1)]
-    return lax.switch(jnp.clip(hist["n"], 0, M_AND), branches, None)
+    branches = [lambda _: (picard, hist)] + [k_solve(k) for k in range(1, m + 1)]
+    return lax.switch(jnp.clip(hist["n"], 0, m), branches, None)

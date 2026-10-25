@@ -24,7 +24,7 @@ from cedes.coupling.state import State
 from cedes.coupling.step import StepError
 
 ABLATIONS = ("none", "ip_hold", "pickup_hold", "coils_hold", "vs_off", "vs_soft",
-             "ff_hold", "kin_hold", "unpin", "fit_hold", "zref_hold")
+             "ff_hold", "kin_hold", "unpin", "fit_hold", "zref_hold", "ptc")
 
 _FIELDS = ("ablation", "converged", "outer_res", "n_outer", "n_geom_reject",
            "lam", "Ip", "R_out", "Z_A", "v_vs", "message")
@@ -129,6 +129,8 @@ def _prepare_ablation(name: str, state, experiment, cfg: Config, pickup: float |
             return {**vs_cfg, "z_ref_m": held_z}
 
         patches.append((stepmod, "_experiment_z_ref", wrapped))
+    elif name == "ptc":
+        sets.append("solver.newton_mode=ptc")
     else:
         raise ValueError(f"unknown ablation {name!r}; choose from {ABLATIONS}")
     if sets:

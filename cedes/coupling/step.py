@@ -122,6 +122,11 @@ class StepRecord:
     # Every Newton of this step, including trials the outer iteration rejected.
     n_gmres_tot: int = 0
     n_eval_tot: int = 0
+    t_shell_ms: float = 0.0
+    t_core_ms: float = 0.0
+    n_geom: int = 0
+    n_geom_fallback: int = 0
+    n_gmres_full: int = 0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))

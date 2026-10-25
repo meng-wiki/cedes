@@ -166,6 +166,73 @@ def flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted):
     return R_s.T, Z_s.T, s, psiN
 
 
+def flux_surfaces_warm(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, r_prev):
+    """Same surfaces as ``flux_surfaces``, starting from the previous radii.
+
+    ``r_prev`` has shape (N_S, N_THETA) and is the radius relative to the axis.
+    Every ray and every surface has to pass the bracket check; otherwise the
+    whole batch falls back to the cold march. The returned bool is that fallback.
+    """
+    s = jnp.linspace(0.0, 1.0, N_S)
+    edge = jnp.where(diverted, 0.995, 1.0)
+    psiN = s ** 2 * edge
+    r_th = jnp.swapaxes(r_prev, 0, 1)
+
+    def psi_at(ct, st, rr):
+        return _psiN(psi, R, Z, R_A + rr * ct, Z_A + rr * st, psi_A, psi_B)
+
+    def checks(ct, st, radii):
+        r_box = _rmax(R_A, Z_A, ct, st, R, Z)
+        delta = r_box / jnp.float64(N_MARCH)
+        r_e0 = radii[-1]
+        vm = psi_at(ct, st, jnp.maximum(r_e0 - delta, 0.0))
+        vp = psi_at(ct, st, r_e0 + delta)
+        inward = vmap(lambda j: psi_at(ct, st, r_e0 * j / 16.0))(jnp.arange(1, 16, dtype=jnp.float64))
+        edge_ok = (
+            (vm < edge) & (vp >= edge) & (r_e0 > delta) & (r_e0 + delta < r_box) & jnp.all(inward < edge)
+        )
+
+        def one(pN, r_guess):
+            lo = jnp.clip(r_guess - delta, 0.0, r_e0)
+            hi = jnp.clip(r_guess + delta, 0.0, r_e0)
+            bracket = (psi_at(ct, st, lo) < pN) & (psi_at(ct, st, hi) >= pN) & (hi > lo)
+            return bracket | (pN < 1.0e-6)
+
+        inner_ok = vmap(one)(psiN, radii).at[-1].set(edge_ok)
+        return jnp.all(inner_ok), delta, r_box
+
+    ok_th, delta_th, _rbox = vmap(checks)(_COS, _SIN, r_th)
+    all_ok = jnp.all(ok_th)
+
+    def warm(_):
+        def one_theta(ct, st, radii, delta):
+            r_e0 = radii[-1]
+            lo_e = jnp.maximum(r_e0 - delta, 0.0)
+            hi_e = r_e0 + delta
+            r_b = _bisect(
+                psi, R, Z, R_A, Z_A, ct, st, hi_e, edge, psi_A, psi_B, r_lo=lo_e, r0=r_e0)
+
+            def one_s(pN, r_guess):
+                lo = jnp.clip(r_guess - delta, 0.0, r_b)
+                hi = jnp.clip(r_guess + delta, 0.0, r_b)
+                r = _bisect(
+                    psi, R, Z, R_A, Z_A, ct, st, hi, pN, psi_A, psi_B, r_lo=lo, r0=r_guess)
+                r = jnp.where(pN < 1.0e-6, r_b * jnp.sqrt(jnp.maximum(pN, 0.0)), r)
+                return R_A + r * ct, Z_A + r * st
+
+            return vmap(one_s)(psiN, radii)
+
+        Rs, Zs = vmap(one_theta)(_COS, _SIN, r_th, delta_th)
+        return Rs.T, Zs.T
+
+    def cold(_):
+        Rc, Zc, _s, _p = flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted)
+        return Rc, Zc
+
+    R_s, Z_s = lax.cond(all_ok, warm, cold, None)
+    return R_s, Z_s, s, psiN, jnp.logical_not(all_ok)
+
+
 def flux_newton_counts(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted):
     """Newton iteration counts inside ``flux_surfaces``.
 
@@ -289,9 +356,19 @@ def _axis_fix(surf, s, F_edge, R_A):
     return out
 
 
-def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, lam):
-    """Line integrals on the √ψ_N mesh, plus ρ_tor and the diffusion coefficient K."""
-    R_s, Z_s, s, psiN = flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted)
+def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, lam,
+                           r_prev=None, geom_warm=False):
+    """Line integrals on the √ψ_N mesh, plus ρ_tor and the diffusion coefficient K.
+
+    ``geom_warm`` starts the ray roots from ``r_prev`` and falls back to the cold
+    march when any bracket fails. The default leaves the cold path unchanged.
+    """
+    if geom_warm:
+        R_s, Z_s, s, psiN, fell = flux_surfaces_warm(
+            psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, r_prev)
+    else:
+        R_s, Z_s, s, psiN = flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted)
+        fell = jnp.bool_(False)
     # F(ψ) from FF', with λ included. p is carried for β_p.
     grid = jnp.linspace(0.0, 1.0, 256)
     _pp, ff = evaluate(spec, jnp.sqrt(grid))
@@ -336,6 +413,7 @@ def build_surface_geometry(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, spec, la
         "Z_min": surf["Z_min"], "Z_max": surf["Z_max"],
         "Bp2": surf["Bp2"], "L": surf["L"], "I_enc": D / MU0,
         "monotonic": mono, "lcfs_R": R_s[-1], "lcfs_Z": Z_s[-1],
+        "geom_fallback": fell, "r_rel": jnp.hypot(R_s - R_A, Z_s - Z_A),
     }
 
 

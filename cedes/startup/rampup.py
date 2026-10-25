@@ -178,7 +178,7 @@ def _sensor_pickup(ctx, I_e) -> float:
 
 
 def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol, first_exc, exc,
-                     rescue_hold: str = ""):
+                     rescue_hold: str = "", rescue_ptc: bool = False):
     """At ``dt_min``: frozen Picard, then one optional input hold, then one relaxed accept.
 
     The step is not halved any further. A relaxed step whose Ip or R_out jumps is rejected
@@ -210,6 +210,14 @@ def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
             if hasattr(state, "ff_ck"):
                 state.ff_ck = old_ck
             rescue_notes.append(f"rescue hold {hold}: {hold_exc}")
+    if rescue_ptc:
+        ptc_raw = _merge(scfg.raw, {"solver": {"newton_mode": "ptc"}})
+        try:
+            st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                              Config(raw=ptc_raw, root=scfg.root), ctx["R_phys"], dt, **drive)
+            return st, [rec], "rescued", "ptc"
+        except StepError as ptc_exc:
+            rescue_notes.append(f"pseudo-transient continuation: {ptc_exc}")
     relax = {"outer_accept": float(rescue_accept), "continuity_check": True}
     if rescue_lam_tol is not None:
         relax["lam_tol"] = max(float(rescue_lam_tol),
@@ -229,7 +237,7 @@ def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
 
 def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
                   rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None,
-                  voltages=None, rescue_hold: str = ""):
+                  voltages=None, rescue_hold: str = "", rescue_ptc: bool = False):
     """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved, kind).
 
     A failed step longer than ``dt_min`` is retried at ``max(dt/2, dt_min)``, so a step
@@ -265,7 +273,7 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
                 halved = True
                 continue
             return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
-                                    first_exc, exc, rescue_hold)
+                                    first_exc, exc, rescue_hold, rescue_ptc)
 
 
 class PlasmaIpTarget:
@@ -333,6 +341,7 @@ class Stepper:
         self.rescue_min_ms = None
         self.rescue_lam_tol = None
         self.rescue_hold = ""
+        self.rescue_ptc = False
         self.rescue_run = 0
         self.kinds: list[str] = []
 
@@ -354,7 +363,7 @@ class Stepper:
         st, recs, halved, kind = step_adaptive(
             state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
             self.rescue_min_ms, self.rescue_lam_tol, voltages=voltages,
-            rescue_hold=self.rescue_hold)
+            rescue_hold=self.rescue_hold, rescue_ptc=self.rescue_ptc)
         if halved == "rescued":
             self.rescue_run += 1
         else:
@@ -500,6 +509,7 @@ def _arm_rescue(stp: Stepper, dt_cfg: dict) -> None:
     stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
     rh = dt_cfg.get("rescue_hold")
     stp.rescue_hold = "" if rh in (None, False, "") else str(rh).strip().lower()
+    stp.rescue_ptc = bool(dt_cfg.get("rescue_ptc", False))
 
 
 def _phase_b_ip(cfg: Config) -> dict:
@@ -845,6 +855,20 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     od.mkdir(parents=True, exist_ok=True)
     df = table_of(out)
     df.to_csv(od / "rampup.csv", index=False)
+    traces = [(float(r.t_ms), getattr(r, "outer_trace", None)) for r in out["stepper"].rows]
+    traces = [(t, tr) for t, tr in traces if tr is not None]
+    if traces:
+        lines = ["t_ms,k,res,d_ip,d_ax,n_mask"]
+        for t_ms, tr in traces:
+            res = np.asarray(tr["res"])
+            for k in range(res.size):
+                if not np.isfinite(res[k]):
+                    continue
+                lines.append(
+                    f"{t_ms:.6g},{k},{res[k]:.6e},{float(tr['d_ip'][k]):.6e},"
+                    f"{float(tr['d_ax'][k]):.6e},{int(tr['n_mask'][k])}"
+                )
+        (od / "outer_trace.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     import pandas as pd
     pb = out["ctx"].get("phase_b")
     exp = out["ctx"]["experiment"]

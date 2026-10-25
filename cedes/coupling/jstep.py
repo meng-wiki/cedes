@@ -18,6 +18,7 @@ from jax import lax
 
 from cedes.constants import E_CHARGE, MU0, TWOPI
 from cedes.cde.solver import dirichlet_u, edge_flux, ffprime_nodes, half_fluxes, linear_response
+from cedes.coupling.reduced import broyden_propose, broyden_secant, h_reset_now
 from cedes.coupling.jkernels import (
     N_KNOT,
     anderson_init,
@@ -60,7 +61,7 @@ from cedes.equilibrium.interp import sample_psi
 from cedes.equilibrium.newton import newton_krylov
 from cedes.equilibrium.profiles import N_S, ProfileSpec, resample_jax
 from cedes.equilibrium.residual import external_flux, make_coupled_eval
-from cedes.equilibrium.surfaces import build_surface_geometry
+from cedes.equilibrium.surfaces import N_THETA, build_surface_geometry
 from cedes.transport.neoclassical import sauter_sigma
 
 
@@ -88,6 +89,11 @@ class StepStatic:
     orth: str
     has_channels: bool
     stall_exit: bool = False
+    implicit_ff: bool = False
+    outer_reduce: str = "off"
+    geom_warm: bool = False
+    trace_outer: bool = False
+    newton_mode: str = "newton"
 
 
 def _s_fix(n):
@@ -368,6 +374,20 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         if static.vs_mode in ("newton", "hold"):
             vs = (11, params["vs_turns"], params["law"])
             vs_hold = static.vs_mode == "hold"
+        spec_fn = None
+        if static.implicit_ff:
+            def spec_fn(psi_B):
+                ub = -sign * psi_B
+                _a0, _a1, ub1, _d = ip_boundary(
+                    frozen["a0"], frozen["a1"], ub, params["delta"], params["in_window"],
+                    params["i_target"], params["w_ip"])
+                uu = dirichlet_u(frozen["w0"], frozen["w1"], ub1)
+                ffn = ff_of(uu, frozen)
+                return ProfileSpec(
+                    s_nodes=s_u, pprime=spec.pprime,
+                    ffprime=resample_jax(frozen["s"], ffn, s_u),
+                    Ip_target=spec.Ip_target, F_edge=spec.F_edge,
+                )
         eval_fn, _pack, predict = make_coupled_eval(
             tables, spec, solver,
             params["known"], params["unknown"], tables.M_ee, tables.M_ey,
@@ -376,14 +396,16 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
             static.n_U, static.n_k, static.n_e, 13, static.n_y, static.nR - 2, static.nZ - 2,
             frozen["f_RA"], frozen["f_ZA"], frozen["f_psiA"], frozen["f_psiB"],
             frozen["mask"], frozen["diverted"], jnp.zeros((4, 3)),
-            vs=vs, lim_ok=frozen["lim"], vs_hold=vs_hold,
+            vs=vs, lim_ok=frozen["lim"], vs_hold=vs_hold, spec_fn=spec_fn,
         )
         x0 = _pack(psi_g, lam_g, predict(iy_g))
         _x, _F, extras, nrm, k, ng, done, _rh, n_ev = newton_krylov(
             eval_fn, x0, n_int, max_iter, params["newton_tol"],
-            restart=static.gmres_restart, orth=static.orth,
+            restart=static.gmres_restart, orth=static.orth, mode=static.newton_mode,
         )
-        return after_newton(frozen, extras, nrm, k, ng, n_ev, done, x, V_e, force_strict)
+        ev, code, hard, ng, n_ev, nn, V_out, accepted = after_newton(
+            frozen, extras, nrm, k, ng, n_ev, done, x, V_e, force_strict)
+        return ev, code, hard, ng, n_ev, nn, V_out, accepted, extras["n_gmres_full"]
 
     def frozen_from_ev(ev):
         return {key: ev[key] for key in (
@@ -400,24 +422,41 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
             "F_edge": ev["F_edge"], "diverted": ev["diverted"],
         }
 
-    def map_then(x, iy_g, lam_g, V_e, force_strict, pre_ev):
+    def _side(n_call, n_fb, n_full, r_rel, r_ok):
+        return {
+            "n_gcall": jnp.asarray(n_call, dtype=jnp.int32),
+            "n_gfb": jnp.asarray(n_fb, dtype=jnp.int32),
+            "n_gfull": jnp.asarray(n_full, dtype=jnp.int32),
+            "r_rel": r_rel,
+            "r_ok": jnp.asarray(r_ok, dtype=jnp.bool_),
+        }
+
+    def map_then(x, iy_g, lam_g, V_e, force_strict, pre_ev, r_prev):
+        r_blank = jnp.zeros((ns, N_THETA), dtype=jnp.float64)
         if force_strict:
             psi_g, _ie, _ff, _v = unpack(x)
-            return newton_call(frozen_from_ev(pre_ev), psi_g, iy_g, lam_g, V_e, x, True)
+            ev, code, hard, ng, ne, nn, V_out, accepted, n_full = newton_call(
+                frozen_from_ev(pre_ev), psi_g, iy_g, lam_g, V_e, x, True)
+            return ev, code, hard, ng, ne, nn, V_out, accepted, _side(0, 0, n_full, r_prev, False)
         psi_it, i_it, ff_y, v = unpack(x)
         V_use = V_e
         if static.vs_mode == "outer":
             V_use = V_e.at[11].set(v / params["vs_turns"])
         psi_ext = external_flux(tables, i_it[:13], i_it[13:])
         psi = psi_it + psi_ext
-        free = _locate(psi, tables, sign)
-        pinned = _locate_pinned(psi, tables, sign, params["lim_pin"])
-        loc = jax.tree.map(lambda a, b: jnp.where(params["pin_valid"], b, a), free, pinned)
+
+        def free_loc(_):
+            return _locate(psi, tables, sign)
+
+        def pin_loc(_):
+            return _locate_pinned(psi, tables, sign, params["lim_pin"])
+
+        loc = lax.cond(params["pin_valid"], pin_loc, free_loc, None)
         has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
         if static.freeze_mask:
             mask = params["mask_pin"]
 
-        def reject(code, surf):
+        def reject(code, surf, called):
             ev = dict(blank)
             ev["surf_rho"] = surf["surf_rho"]
             ev["surf_s"] = surf["surf_s"]
@@ -429,14 +468,17 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
             ev["f_psiB"] = psi_B
             ev["ff_gs"] = ff_y
             z = jnp.int32(0)
-            return ev, code, False, z, z, z, V_use, False
+            return ev, code, False, z, z, z, V_use, False, _side(called, 0, 0, r_blank, False)
 
         def build(_):
             spec_g = ProfileSpec(
                 s_nodes=s_fix, pprime=jnp.zeros((ns,), dtype=jnp.float64),
                 ffprime=resample_jax(s_fix, ff_y, s_fix), Ip_target=jnp.float64(1.0), F_edge=js.F_edge,
             )
-            raw = build_surface_geometry(psi, tables.R, tables.Z, R_A, Z_A, psi_A, psi_B, diverted, spec_g, jnp.float64(1.0))
+            raw = build_surface_geometry(
+                psi, tables.R, tables.Z, R_A, Z_A, psi_A, psi_B, diverted, spec_g, jnp.float64(1.0),
+                r_prev=r_prev, geom_warm=static.geom_warm,
+            )
             geo = geometry_arrays(raw, js.F_edge)
             kin = kinetic_ts(
                 geo["rho"], geo["s"], geo["s"], geo["q"], geo["Phi_b"], params["t_kin"],
@@ -491,15 +533,20 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
             }
 
             def bad_geom(_):
-                return reject(jnp.int32(2), frozen)
+                ev, code, hard, ng, ne, nn, V_out, accepted, _side0 = reject(jnp.int32(2), frozen, 1)
+                side = _side(1, raw["geom_fallback"], 0, raw["r_rel"], True)
+                return ev, code, hard, ng, ne, nn, V_out, accepted, side
 
             def ok_geom(_):
-                return newton_call(frozen, psi_it, iy_g, lam_g, V_use, x, False)
+                ev, code, hard, ng, ne, nn, V_out, accepted, n_full = newton_call(
+                    frozen, psi_it, iy_g, lam_g, V_use, x, False)
+                side = _side(1, raw["geom_fallback"], n_full, raw["r_rel"], True)
+                return ev, code, hard, ng, ne, nn, V_out, accepted, side
 
             return lax.cond(geo["monotonic"], ok_geom, bad_geom, None)
 
         def no_axis(_):
-            return reject(jnp.int32(6), blank)
+            return reject(jnp.int32(6), blank, 0)
 
         return lax.cond(has, build, no_axis, None)
 
@@ -516,14 +563,27 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
     x_start0 = jnp.where(extrapolated, x_ex, x_now)
     iy_start0 = jnp.where(extrapolated, iy_ex, js.Iy)
 
-    def empty_pass(x_start, iy_start, swapped, V_e, n_gmres, n_eval, n_lam, n_geom):
+    n_red = ns if static.vs_mode != "outer" else ns + 1
+    if static.vs_mode != "outer":
+        red = slice(n_grid + n_base, n_prefix)
+    else:
+        red = jnp.arange(n_grid + n_base, n_prefix + 1)
+
+    def empty_pass(x_start, iy_start, swapped, V_e, n_gmres, n_eval, n_lam, n_geom,
+                   n_gcall, n_gfb, n_gfull):
         return {
             "ok": jnp.bool_(False), "fail": jnp.bool_(True), "hard": jnp.bool_(False),
             "code": jnp.int32(0), "at_start": jnp.bool_(False), "stash": jnp.bool_(False),
             "stall_res": jnp.float64(jnp.inf), "stall_ev": blank, "stall_nn": jnp.int32(0),
             "ev": blank, "res": jnp.float64(jnp.inf), "n_outer": jnp.int32(0),
             "n_newton": jnp.int32(0), "n_gmres": n_gmres, "n_eval": n_eval,
-            "n_lam": n_lam, "n_geom": n_geom, "picard": jnp.bool_(False),
+            "n_lam": n_lam, "n_geom": n_geom,
+            "n_gcall": n_gcall, "n_gfb": n_gfb, "n_gfull": n_gfull,
+            "r_rel": jnp.zeros((ns, N_THETA)), "r_ok": jnp.bool_(False),
+            "H": jnp.zeros((n_red, n_red)),
+            "tr_res": jnp.full((32,), jnp.inf), "tr_dip": jnp.full((32,), jnp.inf),
+            "tr_dax": jnp.full((32,), jnp.inf), "tr_nmask": jnp.zeros((32,), dtype=jnp.int32),
+            "picard": jnp.bool_(False),
             "x_start": x_start, "iy_start": iy_start, "swapped": swapped, "V_e": V_e,
             "has_reject": jnp.bool_(False), "rej_lam": jnp.float64(0.0),
             "rej_resid": jnp.float64(0.0), "rej_rms": jnp.float64(0.0),
@@ -537,15 +597,18 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
             "rej_L": jnp.zeros((ns,), dtype=jnp.float64),
         }
 
-    def one_attempt(x_start, iy_start, use_anderson, V_e, n_gmres, n_eval, n_lam, n_geom, picard):
-        hist0 = anderson_init(n_x)
+    def one_attempt(x_start, iy_start, use_anderson, V_e, n_gmres, n_eval, n_lam, n_geom,
+                    n_gcall, n_gfb, n_gfull, r_rel, r_ok, picard):
+        hist0 = anderson_init(n_red, m=8) if static.outer_reduce == "anderson" else anderson_init(n_x)
         carry = {
             "x": x_start, "x_good": x_start, "iy": iy_start, "lam": js.lam,
             "has_prev": jnp.bool_(False), "ev": blank, "best_ev": blank,
             "best_res": jnp.float64(jnp.inf), "best_ok": jnp.bool_(False),
             "res": jnp.float64(jnp.inf), "k": jnp.int32(0), "n_back": jnp.int32(0),
             "n_newton": jnp.int32(0), "n_gmres": n_gmres, "n_eval": n_eval,
-            "n_lam": n_lam, "n_geom": n_geom, "hist": hist0, "V_e": V_e,
+            "n_lam": n_lam, "n_geom": n_geom,
+            "n_gcall": n_gcall, "n_gfb": n_gfb, "n_gfull": n_gfull,
+            "hist": hist0, "V_e": V_e,
             "stop": jnp.bool_(False), "ok": jnp.bool_(False), "fail": jnp.bool_(False),
             "hard": jnp.bool_(False), "code": jnp.int32(0), "at_start": jnp.bool_(False),
             "stash": jnp.bool_(False), "n_outer": jnp.int32(0),
@@ -554,15 +617,38 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         if static.stall_exit:
             carry["res_hist"] = jnp.full((32,), jnp.inf)
             carry["early"] = jnp.bool_(False)
+        if static.geom_warm:
+            carry["r_rel"] = r_rel
+            carry["r_ok"] = r_ok
+        if static.outer_reduce == "broyden":
+            fresh = -params["a_beta"] * jnp.eye(n_red)
+            carry["H"] = jnp.where(js.H_ok, js.H_outer, fresh)
+            carry["y_prev"] = jnp.zeros((n_red,))
+            carry["r_prev"] = jnp.zeros((n_red,))
+            carry["y_now"] = jnp.zeros((n_red,))
+            carry["r_now"] = jnp.zeros((n_red,))
+            carry["has_r"] = jnp.bool_(False)
+        if static.trace_outer:
+            carry["tr_res"] = jnp.full((32,), jnp.inf)
+            carry["tr_dip"] = jnp.full((32,), jnp.inf)
+            carry["tr_dax"] = jnp.full((32,), jnp.inf)
+            carry["tr_nmask"] = jnp.zeros((32,), dtype=jnp.int32)
 
         def cond(c):
             return (c["k"] < params["outer_max"]) & (~c["stop"]) & (~c["fail"]) & (~c["ok"])
 
         def body(c):
-            ev, code, hard, ng, ne, nn, V_out, accepted = map_then(
-                c["x"], c["iy"], c["lam"], c["V_e"], False, c["ev"])
+            r_in = c["r_rel"] if static.geom_warm else js.r_surf
+            ev, code, hard, ng, ne, nn, V_out, accepted, side = map_then(
+                c["x"], c["iy"], c["lam"], c["V_e"], False, c["ev"], r_in)
             c["n_gmres"] = c["n_gmres"] + ng
             c["n_eval"] = c["n_eval"] + ne
+            c["n_gcall"] = c["n_gcall"] + side["n_gcall"]
+            c["n_gfb"] = c["n_gfb"] + side["n_gfb"]
+            c["n_gfull"] = c["n_gfull"] + side["n_gfull"]
+            if static.geom_warm:
+                c["r_rel"] = jnp.where(side["r_ok"], side["r_rel"], c["r_rel"])
+                c["r_ok"] = c["r_ok"] | side["r_ok"]
             c["V_e"] = V_out
             c["code"] = code
             c["hard"] = hard
@@ -581,6 +667,9 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
                     c["n_back"] = c["n_back"] + 1
                     c["x"] = 0.5 * (c["x"] + c["x_good"])
                     c["hist"] = anderson_reset(c["hist"])
+                    if static.outer_reduce == "broyden":
+                        c["has_r"] = jnp.bool_(False)
+                        c["H"] = -params["a_beta"] * jnp.eye(n_red)
                     return c
 
                 def give_up(c):
@@ -605,6 +694,18 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
                 d_ax = jnp.float64(jnp.inf)
                 d_ip = jnp.where(c["has_prev"], jnp.abs(ev["Ip"] - c["ev"]["Ip"]) / jnp.maximum(jnp.abs(ev["Ip"]), 1.0), d_ip)
                 d_ax = jnp.where(c["has_prev"], jnp.hypot(ev["R_A"] - c["ev"]["R_A"], ev["Z_A"] - c["ev"]["Z_A"]), d_ax)
+                if static.trace_outer:
+                    i = jnp.minimum(c["k"], jnp.int32(31))
+                    c["tr_res"] = c["tr_res"].at[i].set(res)
+                    c["tr_dip"] = c["tr_dip"].at[i].set(d_ip)
+                    c["tr_dax"] = c["tr_dax"].at[i].set(d_ax)
+                    c["tr_nmask"] = c["tr_nmask"].at[i].set(jnp.sum(ev["mask"]).astype(jnp.int32))
+                if static.outer_reduce == "broyden" and use_anderson:
+                    y_red = c["x"][red]
+                    r_red = gx[red] - y_red
+                    c["H"] = broyden_secant(c["H"], y_red, r_red, c["y_prev"], c["r_prev"], c["has_r"])
+                    c["y_now"] = y_red
+                    c["r_now"] = r_red
                 c["ev"] = ev
                 c["iy"] = ev["Iy"]
                 c["lam"] = ev["lam"]
@@ -622,10 +723,12 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
                         return c
 
                     def polish(c):
-                        ev2, code2, hard2, ng2, ne2, nn2, V2, acc2 = map_then(
-                            c["x"], ev["Iy"], ev["lam"], c["V_e"], True, ev)
+                        r_in = c["r_rel"] if static.geom_warm else js.r_surf
+                        ev2, code2, hard2, ng2, ne2, nn2, V2, acc2, side2 = map_then(
+                            c["x"], ev["Iy"], ev["lam"], c["V_e"], True, ev, r_in)
                         c["n_gmres"] = c["n_gmres"] + ng2
                         c["n_eval"] = c["n_eval"] + ne2
+                        c["n_gfull"] = c["n_gfull"] + side2["n_gfull"]
                         c["V_e"] = V2
                         c["code"] = code2
                         c["hard"] = hard2
@@ -651,13 +754,32 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
                     return lax.cond(ev["strict"], already, polish, c)
 
                 def do_step(c):
-                    if use_anderson:
-                        x_new, hist = anderson_step(
-                            c["hist"], c["x"], gx, params["a_beta"], jnp.float64(4.0), jnp.float64(1.0e10))
-                        c["x"] = x_new
-                        c["hist"] = hist
+                    if static.outer_reduce == "off":
+                        if use_anderson:
+                            x_new, hist = anderson_step(
+                                c["hist"], c["x"], gx, params["a_beta"], jnp.float64(4.0), jnp.float64(1.0e10))
+                            c["x"] = x_new
+                            c["hist"] = hist
+                        else:
+                            c["x"] = c["x"] + params["p_beta"] * (gx - c["x"])
                     else:
-                        c["x"] = c["x"] + params["p_beta"] * (gx - c["x"])
+                        y_red = c["x"][red]
+                        gy_red = gx[red]
+                        if static.outer_reduce == "broyden" and use_anderson:
+                            y_new, H_new = broyden_propose(
+                                c["H"], c["y_now"], c["r_now"], c["r_prev"], c["has_r"], params["a_beta"])
+                            c["H"] = H_new
+                            c["y_prev"] = c["y_now"]
+                            c["r_prev"] = c["r_now"]
+                            c["has_r"] = jnp.bool_(True)
+                        elif use_anderson:
+                            y_new, hist = anderson_step(
+                                c["hist"], y_red, gy_red, params["a_beta"],
+                                jnp.float64(4.0), jnp.float64(1.0e10), m=8)
+                            c["hist"] = hist
+                        else:
+                            y_new = y_red + params["p_beta"] * (gy_red - y_red)
+                        c["x"] = gx.at[red].set(y_new)
                     c["k"] = c["k"] + 1
                     if static.stall_exit:
                         # k counts finished outer rounds. Stop when the last three
@@ -694,7 +816,9 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         ended = (~c["ok"]) & (~c["fail"])
         c["stash"] = c["stash"] | (ended & c["best_ok"])
         c["n_outer"] = jnp.where(ended, params["outer_max"], c["n_outer"])
-        out = empty_pass(x_start, iy_start, jnp.bool_(False), c["V_e"], c["n_gmres"], c["n_eval"], c["n_lam"], c["n_geom"])
+        out = empty_pass(
+            x_start, iy_start, jnp.bool_(False), c["V_e"], c["n_gmres"], c["n_eval"],
+            c["n_lam"], c["n_geom"], c["n_gcall"], c["n_gfb"], c["n_gfull"])
         out["ok"] = c["ok"]
         out["fail"] = c["fail"]
         out["hard"] = c["hard"]
@@ -723,15 +847,30 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         out["rej_q"] = c["rej_ev"]["surf_q"]
         out["rej_F"] = c["rej_ev"]["surf_F"]
         out["rej_L"] = c["rej_ev"]["surf_L"]
+        if static.geom_warm:
+            out["r_rel"] = c["r_rel"]
+            out["r_ok"] = c["r_ok"]
+        if static.outer_reduce == "broyden":
+            out["H"] = c["H"]
+        if static.trace_outer:
+            out["tr_res"] = c["tr_res"]
+            out["tr_dip"] = c["tr_dip"]
+            out["tr_dax"] = c["tr_dax"]
+            out["tr_nmask"] = c["tr_nmask"]
         return out
 
-    def one_pass(x_start, iy_start, use_anderson, swapped, V_e, n_gmres, n_eval, n_lam, n_geom, picard):
-        a = one_attempt(x_start, iy_start, use_anderson, V_e, n_gmres, n_eval, n_lam, n_geom, picard)
+    def one_pass(x_start, iy_start, use_anderson, swapped, V_e, n_gmres, n_eval, n_lam, n_geom,
+                 n_gcall, n_gfb, n_gfull, r_rel, r_ok, picard):
+        a = one_attempt(
+            x_start, iy_start, use_anderson, V_e, n_gmres, n_eval, n_lam, n_geom,
+            n_gcall, n_gfb, n_gfull, r_rel, r_ok, picard)
         geom = (a["code"] == 2) | (a["code"] == 6)
         need = a["fail"] & (~a["hard"]) & a["at_start"] & geom & extrapolated & (~swapped)
 
         def retry(a):
-            b = one_attempt(x_now, js.Iy, use_anderson, a["V_e"], a["n_gmres"], a["n_eval"], a["n_lam"], a["n_geom"], picard)
+            b = one_attempt(
+                x_now, js.Iy, use_anderson, a["V_e"], a["n_gmres"], a["n_eval"], a["n_lam"], a["n_geom"],
+                a["n_gcall"], a["n_gfb"], a["n_gfull"], a["r_rel"], a["r_ok"], picard)
             b["swapped"] = jnp.bool_(True)
             b["x_start"] = x_now
             b["iy_start"] = js.Iy
@@ -756,22 +895,32 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
     z_i = jnp.int32(0)
     V0 = params["V_e"]
     if static.picard_only:
-        passed = one_pass(x_start0, iy_start0, False, jnp.bool_(False), V0, z_i, z_i, z_i, z_i, True)
-        anderson = empty_pass(x_start0, iy_start0, jnp.bool_(False), V0, z_i, z_i, z_i, z_i)
+        passed = one_pass(
+            x_start0, iy_start0, False, jnp.bool_(False), V0, z_i, z_i, z_i, z_i,
+            z_i, z_i, z_i, js.r_surf, js.r_surf_ok, True)
+        anderson = empty_pass(x_start0, iy_start0, jnp.bool_(False), V0, z_i, z_i, z_i, z_i, z_i, z_i, z_i)
         # Picard-only: the single pass is the whole iteration. Pretend Anderson did not run.
         anderson = passed
-        picard_pass = empty_pass(x_start0, iy_start0, jnp.bool_(False), V0, passed["n_gmres"], passed["n_eval"], passed["n_lam"], passed["n_geom"])
+        picard_pass = empty_pass(
+            x_start0, iy_start0, jnp.bool_(False), V0, passed["n_gmres"], passed["n_eval"],
+            passed["n_lam"], passed["n_geom"], passed["n_gcall"], passed["n_gfb"], passed["n_gfull"])
     else:
-        anderson = one_pass(x_start0, iy_start0, True, jnp.bool_(False), V0, z_i, z_i, z_i, z_i, False)
+        anderson = one_pass(
+            x_start0, iy_start0, True, jnp.bool_(False), V0, z_i, z_i, z_i, z_i,
+            z_i, z_i, z_i, js.r_surf, js.r_surf_ok, False)
         skip = anderson["ok"] | anderson["hard"] | ((~anderson["fail"]) & (anderson["res"] <= params["outer_accept"]))
 
         def run_p(a):
-            return one_pass(a["x_start"], a["iy_start"], False, a["swapped"], a["V_e"],
-                            a["n_gmres"], a["n_eval"], a["n_lam"], a["n_geom"], True)
+            return one_pass(
+                a["x_start"], a["iy_start"], False, a["swapped"], a["V_e"],
+                a["n_gmres"], a["n_eval"], a["n_lam"], a["n_geom"],
+                a["n_gcall"], a["n_gfb"], a["n_gfull"], a["r_rel"], a["r_ok"], True)
 
         def skip_p(a):
-            return empty_pass(a["x_start"], a["iy_start"], a["swapped"], a["V_e"],
-                              a["n_gmres"], a["n_eval"], a["n_lam"], a["n_geom"])
+            return empty_pass(
+                a["x_start"], a["iy_start"], a["swapped"], a["V_e"],
+                a["n_gmres"], a["n_eval"], a["n_lam"], a["n_geom"],
+                a["n_gcall"], a["n_gfb"], a["n_gfull"])
 
         picard_pass = lax.cond(skip, skip_p, run_p, anderson)
 
@@ -826,6 +975,18 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
     n_eval = picard_pass["n_eval"]
     n_lam = picard_pass["n_lam"]
     n_geom = picard_pass["n_geom"]
+    n_gcall = picard_pass["n_gcall"]
+    n_gfb = picard_pass["n_gfb"]
+    n_gfull = picard_pass["n_gfull"]
+    use_p_mem = (ev_p_ok | use_p_cand | (use_p_st & st_gate)) & ~ev_a_ok
+    r_last = jnp.where(use_p_mem, picard_pass["r_rel"], anderson["r_rel"])
+    r_last_ok = jnp.where(use_p_mem, picard_pass["r_ok"], anderson["r_ok"])
+    H_last = jnp.where(use_p_mem, picard_pass["H"], anderson["H"])
+    if static.trace_outer:
+        tr_res = jnp.where(use_p_mem, picard_pass["tr_res"], anderson["tr_res"])
+        tr_dip = jnp.where(use_p_mem, picard_pass["tr_dip"], anderson["tr_dip"])
+        tr_dax = jnp.where(use_p_mem, picard_pass["tr_dax"], anderson["tr_dax"])
+        tr_nmask = jnp.where(use_p_mem, picard_pass["tr_nmask"], anderson["tr_nmask"])
     nn = jnp.where(ev_a_ok | use_a_cand, anderson["n_newton"], jnp.int32(0))
     nn = jnp.where(ev_p_ok | use_p_cand, picard_pass["n_newton"], nn)
     nn = jnp.where(use_a_st & st_gate, anderson["stall_nn"], nn)
@@ -842,30 +1003,32 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
     # Strict polish for a stalled accept. A converged pass already polished inside the attempt.
     need_strict = commit & ~outer_conv & ~ev["strict"] & ev["pre_ok"]
 
-    def polish(ev, n_gmres, n_eval, nn, n_outer, V_e):
-        ev2, code2, hard2, ng2, ne2, nn2, V2, acc2 = map_then(ev["x"], ev["Iy"], ev["lam"], V_e, True, ev)
+    def polish(ev, n_gmres, n_eval, nn, n_outer, V_e, n_gfull):
+        ev2, code2, hard2, ng2, ne2, nn2, V2, acc2, side2 = map_then(
+            ev["x"], ev["Iy"], ev["lam"], V_e, True, ev, r_last)
         n_gmres = n_gmres + ng2
         n_eval = n_eval + ne2
+        n_gfull = n_gfull + side2["n_gfull"]
         geom = (code2 == 2) | (code2 == 6)
 
         def took(ev2):
-            return ev2, n_gmres, n_eval, nn + nn2, n_outer + 1, V2, jnp.int32(0), jnp.bool_(False)
+            return ev2, n_gmres, n_eval, nn + nn2, n_outer + 1, V2, jnp.int32(0), jnp.bool_(False), n_gfull
 
         def missed(ev2):
             # Non-geometry rejection keeps the inexact trial. Geometry becomes a hard StepError.
             status = jnp.where(hard2, code2, jnp.where(geom, jnp.int32(2), jnp.int32(0)))
             ev_keep = jax.tree.map(lambda a, b: jnp.where(status == 0, a, b), ev, ev2)
-            return ev_keep, n_gmres, n_eval, nn, n_outer, V2, status, status != 0
+            return ev_keep, n_gmres, n_eval, nn, n_outer, V2, status, status != 0, n_gfull
 
         return lax.cond(acc2, took, missed, ev2)
 
     V_e = picard_pass["V_e"]
 
-    def no_polish(ev, n_gmres, n_eval, nn, n_outer, V_e):
-        return ev, n_gmres, n_eval, nn, n_outer, V_e, jnp.int32(0), jnp.bool_(False)
+    def no_polish(ev, n_gmres, n_eval, nn, n_outer, V_e, n_gfull):
+        return ev, n_gmres, n_eval, nn, n_outer, V_e, jnp.int32(0), jnp.bool_(False), n_gfull
 
-    ev, n_gmres, n_eval, nn, n_outer, V_e, st_polish, polish_bad = lax.cond(
-        need_strict, polish, no_polish, ev, n_gmres, n_eval, nn, n_outer, V_e)
+    ev, n_gmres, n_eval, nn, n_outer, V_e, st_polish, polish_bad, n_gfull = lax.cond(
+        need_strict, polish, no_polish, ev, n_gmres, n_eval, nn, n_outer, V_e, n_gfull)
 
     # Reject text: the later pass wins when it actually rejected.
     has_rej = anderson["has_reject"]
@@ -976,7 +1139,12 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         s_nodes=s_fix, pprime=jnp.zeros((ns,), dtype=jnp.float64),
         ffprime=on_fix(ev["s"], ff), Ip_target=jnp.float64(1.0), F_edge=js.F_edge,
     )
-    raw_c = build_surface_geometry(psi_tot, tables.R, tables.Z, RA2, ZA2, pA2, pB2, div2, spec_c, jnp.float64(1.0))
+    raw_c = build_surface_geometry(
+        psi_tot, tables.R, tables.Z, RA2, ZA2, pA2, pB2, div2, spec_c, jnp.float64(1.0),
+        r_prev=r_last, geom_warm=static.geom_warm,
+    )
+    n_gcall = n_gcall + jnp.int32(1)
+    n_gfb = n_gfb + raw_c["geom_fallback"].astype(jnp.int32)
     geo_c = geometry_arrays(raw_c, js.F_edge)
     den_c = jnp.where(jnp.abs(pB2 - pA2) > 1e-12, pB2 - pA2, 1e-12)
     rho_c = jnp.zeros((static.n_ch,), dtype=jnp.float64)
@@ -991,6 +1159,18 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
     lim_ok_state = jnp.where(params["pin_valid"], params["lim_pin"], js.lim_ok)
     lim_ok_ok = jnp.where(params["pin_valid"], jnp.bool_(True), js.lim_ok_ok)
     saw_until = jnp.where(saw_hit, params["t_next"] + params["saw_period"], js.saw_until_ms)
+    if static.outer_reduce == "broyden":
+        H_out = H_last
+        H_ok_out = (~saw_hit) & (~picard_flag)
+    else:
+        H_out = js.H_outer
+        H_ok_out = jnp.bool_(False)
+    if static.geom_warm:
+        r_out = jnp.where(cache_ok, raw_c["r_rel"], js.r_surf)
+        r_ok_out = cache_ok
+    else:
+        r_out = js.r_surf
+        r_ok_out = jnp.bool_(False)
     js_out = replace(
         js,
         t_ms=params["t_next"], dt_prev=dt_ms,
@@ -1014,6 +1194,7 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         rout_c=jnp.where(cache_ok, rout_c, js.rout_c),
         has_c=cache_ok,
         ip_tgt=params["ip_tgt"], ip_tgt_dot=params["ip_tgt_dot"],
+        H_outer=H_out, H_ok=H_ok_out, r_surf=r_out, r_surf_ok=r_ok_out,
     )
     # A failed step must not look like a commit. The host raises and keeps the previous state.
     js_out = jax.tree.map(lambda new, old: jnp.where(status == 0, new, old), js_out, js)
@@ -1038,7 +1219,13 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
         "delta_u": shape["delta_u"], "delta_l": shape["delta_l"], "s_pol": s_pol,
         "rout0": rout0, "ip0": ip0, "v_miss": TWOPI * (ev["delta"] - js.ip_bc_delta) / dt_s,
         "F_edge": js.F_edge,
+        "n_geom_call": n_gcall, "n_geom_fallback": n_gfb, "n_gmres_full": n_gfull,
     }
+    if static.trace_outer:
+        info["tr_res"] = tr_res
+        info["tr_dip"] = tr_dip
+        info["tr_dax"] = tr_dax
+        info["tr_nmask"] = tr_nmask
     return js_out, ev, info
 
 
@@ -1117,9 +1304,19 @@ def _as_f(v):
     return np.asarray(v, dtype=np.float64)
 
 
+def _on(cfg, name) -> bool:
+    v = cfg.get("solver", name, default=False)
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "on", "true", "yes")
+    return bool(v)
+
+
 def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extrapolate=True, voltages=None):
     """Host shell: ``_prepare`` once, then ``step_core``. ``advance`` keeps this signature."""
+    import time
     from cedes.coupling.step import run_mode
+
+    t0 = time.perf_counter()
 
     if run_mode(cfg) == "predictive":
         raise ValueError("jax engine does not run predictive mode in this round")
@@ -1184,18 +1381,45 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
     lo, hi = (1.0e3 * float(x) for x in cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     oni = cfg.get("solver", "outer_newton_iter", default=0)
     oni = 0 if oni in (None, False) else int(oni)
+    host_restart = int(cfg.get("solver", "gmres_restart", default=40))
+    jax_restart = cfg.get("solver", "jax_gmres_restart", default=None)
+    restart = host_restart if jax_restart in (None, False, "") else int(jax_restart)
+    forced_restart = getattr(state, "_jax_restart", None)
+    if forced_restart is not None:
+        restart = int(forced_restart)
+    reduce = str(cfg.get("solver", "outer_reduce", default="off") or "off").strip().lower()
+    if reduce not in ("off", "anderson", "broyden"):
+        reduce = "off"
+    newton_mode = str(cfg.get("solver", "newton_mode", default="newton") or "newton").strip().lower()
+    if newton_mode not in ("newton", "ptc"):
+        newton_mode = "newton"
+    static_key = (
+        str(ctx.vs_mode), bool(ctx.picard_only), bool(freeze), str(ctx.saw["mode"]),
+        _fit_profile(spec), str(cfg.get("cde", "resistivity", default="sauter")),
+    )
+    prev_key = getattr(state, "_static_key", None)
+    dt_ratio = float(dt_ms) / max(float(state.dt_prev), 1e-9)
+    reset_h = h_reset_now(prev_key is not None and prev_key != static_key, dt_ratio)
+    n_red = N_S if str(ctx.vs_mode) != "outer" else N_S + 1
     static = StepStatic(
         nR=int(solver.nR), nZ=int(solver.nZ), n_s=N_S, n_e=int(np.asarray(state.I_e).size),
         n_y=n_y, n_lim=n_lim, n_ch=n_ch, n_k=int(known.size), n_U=int(unknown.size),
         vs_mode=str(ctx.vs_mode), saw_mode=str(ctx.saw["mode"]), fit_profile=_fit_profile(spec),
         resistivity=str(cfg.get("cde", "resistivity", default="sauter")),
         picard_only=bool(ctx.picard_only), freeze_mask=freeze, continuity=bool(ctx.continuity),
-        gmres_restart=int(cfg.get("solver", "gmres_restart", default=40)),
+        gmres_restart=restart,
         orth=str(cfg.get("solver", "orth", default="cgs2")),
         has_channels=n_ch > 0,
         stall_exit=str(cfg.get("solver", "stall_exit", default="off")).lower() == "on",
+        implicit_ff=_on(cfg, "implicit_ff"),
+        outer_reduce=reduce,
+        geom_warm=_on(cfg, "geom_warm"),
+        trace_outer=_on(cfg, "trace_outer"),
+        newton_mode=newton_mode,
     )
-    js = to_jstate(state, n_lim, max(n_ch, 1))
+    js = to_jstate(state, n_lim, max(n_ch, 1), n_red=n_red)
+    if reset_h:
+        js = replace(js, H_ok=np.bool_(False))
     te = ctx.kin_state.te_shape
     ne = ctx.kin_state.ne_shape
     js = replace(
@@ -1282,12 +1506,19 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
         p["outer_newton"] = np.int32(outer_newton)
         return step_core(js, p, tables, solver, static)
 
+    t1 = time.perf_counter()
     js2, ev, info = once(oni)
-    extra_g = extra_e = 0
+    extra_g = extra_e = extra_full = extra_call = extra_fb = extra_nt = 0
     if int(np.asarray(info["status"])) in (1, 2, 3, 6, 7) and 0 < oni < 8:
         extra_g = int(np.asarray(info["n_gmres"]))
         extra_e = int(np.asarray(info["n_eval"]))
+        extra_full = int(np.asarray(info["n_gmres_full"]))
+        extra_call = int(np.asarray(info["n_geom_call"]))
+        extra_fb = int(np.asarray(info["n_geom_fallback"]))
+        extra_nt = int(np.asarray(info["n_newton"]))
         js2, ev, info = once(8)
+    jax.block_until_ready(js2.psi_pl)
+    t2 = time.perf_counter()
     status = int(np.asarray(info["status"]))
     if status != 0:
         info = dict(info)
@@ -1297,6 +1528,15 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
         _raise_status(status, info, state)
     new = apply_jstate(state, js2)
     new.fit_scalar = "" if spec is None else str(spec.scalar)
+    new._static_key = static_key
+    acc_full = int(getattr(state, "_n_gfull", 0)) + int(np.asarray(info["n_gmres_full"])) + extra_full
+    acc_nt = int(getattr(state, "_n_nt", 0)) + int(np.asarray(info["n_newton"])) + extra_nt
+    new._n_gfull = acc_full
+    new._n_nt = acc_nt
+    if forced_restart == 24 or (acc_nt >= 20 and restart <= 16 and acc_full > 0.01 * acc_nt):
+        new._jax_restart = 24
+    elif forced_restart is not None:
+        new._jax_restart = int(forced_restart)
     f = lambda a: float(np.asarray(a))
     Ip = f(ev["Ip"])
     rec = StepRecord(
@@ -1332,7 +1572,20 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
         s_pol=f(info["s_pol"]),
         n_gmres_tot=int(np.asarray(info["n_gmres"])) + extra_g,
         n_eval_tot=int(np.asarray(info["n_eval"])) + extra_e,
+        t_shell_ms=0.0, t_core_ms=(t2 - t1) * 1.0e3,
+        n_geom=int(np.asarray(info["n_geom_call"])) + extra_call,
+        n_geom_fallback=int(np.asarray(info["n_geom_fallback"])) + extra_fb,
+        n_gmres_full=int(np.asarray(info["n_gmres_full"])) + extra_full,
     )
+    rec.t_shell_ms = ((t1 - t0) + (time.perf_counter() - t2)) * 1.0e3
+    if static.trace_outer:
+        rec.outer_trace = {
+            "t_ms": float(ctx.t_next),
+            "res": np.asarray(info["tr_res"], dtype=np.float64),
+            "d_ip": np.asarray(info["tr_dip"], dtype=np.float64),
+            "d_ax": np.asarray(info["tr_dax"], dtype=np.float64),
+            "n_mask": np.asarray(info["tr_nmask"], dtype=np.int32),
+        }
     S = float(rec.s_pol) * np.asarray(area_fraction(ev["V"], ev["R_geo"]))
     rec.profile = {
         "rho": np.asarray(ev["rho"], dtype=np.float64),
