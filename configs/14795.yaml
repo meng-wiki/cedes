@@ -113,10 +113,11 @@ rampup:
   # 开关 1 判据（在 14795 上定、冻结；与方案的差异见 cedes/startup/switching.py 文档）。
   switch1: {}
   c0: {passives: flux_conserving}
-  # 救援停在 min_ms：先冻结接触点和 mask、只走 Picard，再放宽 outer_accept 并做连续性检查。
-  # rescue_lam_tol：这次救援同时把 solver.lam_tol 放宽到这个值（平顶是 0.2）。不再减半到 0.0625 ms。
+  # 救援停在 min_ms：先冻结接触点和 mask、只走 Picard，再冻结这一步的 Z 参考，
+  # 最后放宽 outer_accept 并做连续性检查。
+  # rescue_lam_tol：放宽那一级同时把 solver.lam_tol 放到这个值（平顶是 0.2）。不再减半到 0.0625 ms。
   dt: {max_ms: 1.0, min_ms: 0.25, frac: 0.02, flattop_ms: 1.0, rescue_accept: 0.1, rescue_min_ms: 0.0625,
-       rescue_lam_tol: 0.35}
+       rescue_lam_tol: 0.35, rescue_hold: zref}
   ip_target: synthetic
   # 开关 2（方案 5.7 节）：Ip ≥ 0.95 I_flat（IP_REF 平台）、40 ms 爬升率 < 2/s、li 与 q95 稳定、GS 健康，
   # 连续 20 ms；平台后 50 ms 强制。之后 20 ms 内把 rampup.step 线性过渡到 rampup.flattop，步长固定 1 ms。
@@ -132,7 +133,7 @@ rampup:
       implicit: hold
       hold_ms: [1200, 2000]
       # 以当前时刻为中心的 30 ms 平均：滤掉 Z_EXP 25–31 ms 周期的振荡，无滞后，限幅 ±5 cm。
-      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05}
+      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05, ramp_ms: 20}
     cq: {drop_frac: 0.30, window_ms: 2.0, ip_frac: 0.7, trend_ms: 5, max_extrap_ms: 10, not_before_ms: 1000}
   step:
     solver:

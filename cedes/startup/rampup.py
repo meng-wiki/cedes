@@ -177,12 +177,14 @@ def _sensor_pickup(ctx, I_e) -> float:
     return float(ctx["sensor"].pickup(np.asarray(I_e)[13:]))
 
 
-def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol, first_exc, exc):
-    """At ``dt_min``: freeze the contact and the mask and use Picard, then one relaxed accept.
+def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol, first_exc, exc,
+                     rescue_hold: str = ""):
+    """At ``dt_min``: frozen Picard, then one optional input hold, then one relaxed accept.
 
     The step is not halved any further. A relaxed step whose Ip or R_out jumps is rejected
     inside ``advance`` (``solver.continuity_check``). ``rescue_min_ms`` is unused: flipping
     the limiter contact is discrete, and a shorter step does not get past it.
+    ``rescue_hold`` is empty on a normal rescue and skips the middle attempt.
     """
     if rescue_accept is None:
         raise StepError(f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}") from exc
@@ -191,9 +193,23 @@ def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
     try:
         st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
                           Config(raw=frozen, root=scfg.root), ctx["R_phys"], dt, **drive)
-        return st, [rec], "rescued"
+        return st, [rec], "rescued", "picard"
     except StepError as picard_exc:
         rescue_notes.append(f"frozen Picard: {picard_exc}")
+    hold = str(rescue_hold or "").strip().lower()
+    if hold:
+        held = _merge(scfg.raw, {"solver": {
+            "freeze_mask": True, "picard_only": True, "rescue_hold": hold,
+        }})
+        old_ck = getattr(state, "ff_ck", None)
+        try:
+            st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                              Config(raw=held, root=scfg.root), ctx["R_phys"], dt, **drive)
+            return st, [rec], "rescued", hold
+        except StepError as hold_exc:
+            if hasattr(state, "ff_ck"):
+                state.ff_ck = old_ck
+            rescue_notes.append(f"rescue hold {hold}: {hold_exc}")
     relax = {"outer_accept": float(rescue_accept), "continuity_check": True}
     if rescue_lam_tol is not None:
         relax["lam_tol"] = max(float(rescue_lam_tol),
@@ -202,7 +218,7 @@ def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
     try:
         st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
                           Config(raw=raw, root=scfg.root), ctx["R_phys"], dt, **drive)
-        return st, [rec], "rescued"
+        return st, [rec], "rescued", "relaxed"
     except StepError as relax_exc:
         rescue_notes.append(f"relaxed accept: {relax_exc}")
     detail = "; ".join(rescue_notes)
@@ -213,18 +229,21 @@ def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
 
 def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
                   rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None,
-                  voltages=None):
-    """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
+                  voltages=None, rescue_hold: str = ""):
+    """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved, kind).
 
     A failed step longer than ``dt_min`` is retried at ``max(dt/2, dt_min)``, so a step
     only slightly above the floor (for example 0.499 ms) is still attempted at ``dt_min``
     before rescue. Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
 
     1. freeze the limiter contact and the mask, and iterate with Picard only;
-    2. the same freeze, with ``solver.outer_accept`` raised to ``rescue_accept``
+    2. the same freeze, with ``solver.rescue_hold`` set, when that name is non-empty;
+    3. the same freeze, with ``solver.outer_accept`` raised to ``rescue_accept``
        (and ``solver.lam_tol`` to ``rescue_lam_tol`` when given) and a continuity check.
 
-    ``rescue_min_ms`` is accepted for callers and ignored. The step is not halved below ``dt_min``.
+    ``kind`` is ``""`` on a step that did not need rescue, otherwise ``picard``,
+    the hold name, or ``relaxed``. ``rescue_min_ms`` is accepted for callers and ignored.
+    The step is not halved below ``dt_min``.
     """
     del rescue_min_ms
     dt = float(dt_ms)
@@ -235,7 +254,7 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
         try:
             st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"], scfg,
                               ctx["R_phys"], dt, **drive)
-            return st, [rec], halved
+            return st, [rec], halved, ""
         except StepError as exc:
             if first_exc is None:
                 first_exc = exc
@@ -246,7 +265,7 @@ def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_a
                 halved = True
                 continue
             return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
-                                    first_exc, exc)
+                                    first_exc, exc, rescue_hold)
 
 
 class PlasmaIpTarget:
@@ -313,6 +332,9 @@ class Stepper:
         self.rescue_accept = None
         self.rescue_min_ms = None
         self.rescue_lam_tol = None
+        self.rescue_hold = ""
+        self.rescue_run = 0
+        self.kinds: list[str] = []
 
     def shapes(self, t_ms: float) -> dict:
         c = self.scfg
@@ -329,8 +351,18 @@ class Stepper:
         if self.target is not None:
             self.target.offset = _sensor_pickup(self.ctx, state.I_e)
             ctx = {**self.ctx, "experiment": self.target}
-        st, recs, halved = step_adaptive(state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
-                                         self.rescue_min_ms, self.rescue_lam_tol, voltages=voltages)
+        st, recs, halved, kind = step_adaptive(
+            state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
+            self.rescue_min_ms, self.rescue_lam_tol, voltages=voltages,
+            rescue_hold=self.rescue_hold)
+        if halved == "rescued":
+            self.rescue_run += 1
+        else:
+            self.rescue_run = 0
+        if self.rescue_run > 3:
+            raise StepError(
+                f"failed at t={float(st.t_ms):.3f} ms: more than 3 consecutive rescues ({kind})"
+            )
         r = recs[-1]
         if self.ni is not None:
             sh = self.shapes(st.t_ms)
@@ -343,6 +375,7 @@ class Stepper:
                 self.profiles.append((float(x.t_ms), float(x.i_ni), p))
         self.synth.extend([x.Ip + _sensor_pickup(self.ctx, st.I_e) for x in recs])
         self.halved.extend([halved] * len(recs))
+        self.kinds.extend([kind] * len(recs))
         ec = [c for c in comps if c.get("channel") != "ee"]
         self.ni_log.append({
             "I_eccd": float(sum(c["I_A"] for c in ec)),
@@ -465,6 +498,8 @@ def _arm_rescue(stp: Stepper, dt_cfg: dict) -> None:
     stp.rescue_min_ms = None if rm in (None, False) else float(rm)
     rl = dt_cfg.get("rescue_lam_tol")
     stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
+    rh = dt_cfg.get("rescue_hold")
+    stp.rescue_hold = "" if rh in (None, False, "") else str(rh).strip().lower()
 
 
 def _phase_b_ip(cfg: Config) -> dict:
@@ -799,6 +834,7 @@ def table_of(out: dict):
     df["Ip_synth"] = stp.synth
     df["ip_exp"] = np.interp(df.t_ms, exp.t_ms, exp.Ip)
     df["halved"] = stp.halved
+    df["rescue_kind"] = stp.kinds if len(stp.kinds) == len(df) else [""] * len(df)
     df["j_ni"] = df.i_ni / df.s_pol.where(df.s_pol > 0)
     for k in ("I_eccd", "I_ee", "W_ee", "rho_eccd"):
         df[k] = [x[k] for x in stp.ni_log]
