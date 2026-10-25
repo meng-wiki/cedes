@@ -1,0 +1,6 @@
+# Native Windows CUDA for this machine (RTX 50 / driver CUDA 13).
+# Official jax[cuda13] wheels are Linux-only. winjax is the Windows PJRT plugin.
+# Its 0.11.2 plugin links cupti64_2026.2.1.dll, which is in nvidia-cuda-cupti 13.3.75
+# and not in the newer 13.4 wheel that a bare ``pip install winjax`` selects.
+winjax==0.11.2
+nvidia-cuda-cupti==13.3.75

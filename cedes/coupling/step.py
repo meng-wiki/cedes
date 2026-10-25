@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 
 import jax
@@ -273,7 +274,10 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     """
     if run_mode(cfg) == "predictive":
         experiment = without_ip(experiment)
-    engine = str(cfg.get("solver", "engine", default="host")).strip().lower()
+    # ``CEDES_SOLVER_ENGINE`` selects the step without editing the shot file.
+    # Unset, the configured ``solver.engine`` is used (default host).
+    env_engine = os.environ.get("CEDES_SOLVER_ENGINE", "").strip().lower()
+    engine = env_engine or str(cfg.get("solver", "engine", default="host")).strip().lower()
     if engine not in ("host", "jax"):
         raise ValueError(f"solver.engine must be host or jax, got {engine!r}")
     if engine == "jax" and str(cfg.get("solver", "outer", default="legacy")) == "anderson":

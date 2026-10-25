@@ -1117,6 +1117,16 @@ def _as_f(v):
     return np.asarray(v, dtype=np.float64)
 
 
+def _note_step_device(arr) -> None:
+    """One line, the first time a free-boundary step returns. The array is still on device."""
+    if getattr(_note_step_device, "done", False):
+        return
+    _note_step_device.done = True
+    dev = getattr(arr, "device", None)
+    if dev is not None:
+        print(f"jax step_core device: {dev}", flush=True)
+
+
 def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extrapolate=True, voltages=None):
     """Host shell: ``_prepare`` once, then ``step_core``. ``advance`` keeps this signature."""
     from cedes.coupling.step import run_mode
@@ -1139,7 +1149,7 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
     m_and = int(cfg.get("solver", "anderson_m", default=4))
     if m_and != 4:
         raise ValueError(f"jax engine this round needs anderson_m 4, got {m_and}")
-    n_y = int(np.asarray(tables.M_ey).shape[1])
+    n_y = int(tables.M_ey.shape[1])
     n_int = (int(solver.nR) - 2) * (int(solver.nZ) - 2)
     if n_y != n_int:
         raise ValueError(f"plasma-current size {n_y} is not the interior {n_int}")
@@ -1154,7 +1164,7 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
     else:
         ch_R = np.asarray(channels[0], dtype=np.float64)
         ch_Z = np.asarray(channels[1], dtype=np.float64)
-    n_lim = int(np.asarray(tables.limiter_samples).shape[0])
+    n_lim = int(tables.limiter_samples.shape[0])
     n_ch = int(ch_R.size)
     known = np.asarray(ctx.known, dtype=np.int32).ravel()
     unknown = np.asarray(ctx.unknown, dtype=np.int32).ravel()
@@ -1283,6 +1293,7 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
         return step_core(js, p, tables, solver, static)
 
     js2, ev, info = once(oni)
+    _note_step_device(js2.psi_pl)
     extra_g = extra_e = 0
     if int(np.asarray(info["status"])) in (1, 2, 3, 6, 7) and 0 < oni < 8:
         extra_g = int(np.asarray(info["n_gmres"]))
