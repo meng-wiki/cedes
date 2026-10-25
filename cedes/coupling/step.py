@@ -420,6 +420,13 @@ def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
         raise ValueError("ip_bc.start_ms is required when rampup.phases.rampup_ms is absent")
     start, end = float(start), float(block["end_ms"])
     smooth = float(block.get("smooth_ms", 3.0) or 0.0)
+    # Off unless a shot asks: the smoothing window may then not read past end_ms.
+    clip = bool(block.get("clip_at_end", False))
+
+    def _times(tc):
+        tt = float(tc) + np.linspace(-0.5, 0.5, 7) * smooth
+        return np.minimum(tt, end) if clip else tt
+
     tau = float(block.get("tau_ms", 0.0) or 0.0)
     hr = cfg.get("handover_relax", default=None) or {}
     t_h = float(getattr(state, "t_handover_ms", float("nan")))
@@ -432,17 +439,14 @@ def _ip_bc_setup(cfg, experiment, state, t_next, dt_ms):
     i_target_prev = None
     tgt = None
     if in_window:
-        times = float(t_next) + np.linspace(-0.5, 0.5, 7) * smooth
-        i_target = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times])))
-        times_prev = float(state.t_ms) + np.linspace(-0.5, 0.5, 7) * smooth
-        i_target_prev = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in times_prev])))
+        i_target = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in _times(t_next)])))
+        i_target_prev = abs(float(np.mean([experiment.scalar("Ip", float(t)) for t in _times(state.t_ms)])))
     envelope = str(block.get("envelope", "") or "")
     gap_tau = float(block.get("gap_tau_ms", 0.0) or 0.0)
     if in_window and envelope == "running_min":
         # Ramp-down target never rises: a short IP_EXP spike is not followed.
         def m_at(t):
-            tt = float(t) + np.linspace(-0.5, 0.5, 7) * smooth
-            return abs(float(np.mean([experiment.scalar("Ip", float(x)) for x in tt])))
+            return abs(float(np.mean([experiment.scalar("Ip", float(x)) for x in _times(t)])))
         grid_next = np.arange(start, float(t_next) + 1e-9, 0.5)
         grid_prev = np.arange(start, float(state.t_ms) + 1e-9, 0.5)
         i_target = (min(min(m_at(t) for t in grid_next), m_at(t_next))

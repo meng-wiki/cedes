@@ -280,6 +280,85 @@ def test_running_min_envelope_drops_a_spike_and_never_rises():
     assert plain["i_target"] == pytest.approx(ip_of(1300.0))
 
 
+def _window_mean(ip_of, t, smooth):
+    tt = float(t) + np.linspace(-0.5, 0.5, 7) * smooth
+    return abs(float(np.mean([ip_of(x) for x in tt]))), tt
+
+
+def _running_min_target(ip_of, start, t, smooth):
+    def m_at(tc):
+        return _window_mean(ip_of, tc, smooth)[0]
+    grid = np.arange(start, float(t) + 1e-9, 0.5)
+    return min(min(m_at(tc) for tc in grid), m_at(t)) if grid.size else m_at(t)
+
+
+def test_clip_at_end_defaults_off_and_holds_samples_inside_the_window():
+    """Missing the key keeps the old target bit for bit. With it, late samples stop at end_ms."""
+    end = 1416.0
+    smooth = 3.0
+    start = 1200.0
+    edge = end - 0.5 * smooth
+
+    def ip_of(t):
+        t = float(t)
+        if t <= end:
+            return 155.0e3
+        return 155.0e3 - 80.0e3 * (t - end)
+
+    class Exp:
+        def __init__(self):
+            self.seen = []
+
+        def scalar(self, name, t_ms):
+            assert name == "Ip"
+            self.seen.append(float(t_ms))
+            return ip_of(t_ms)
+
+    block = {
+        "start_ms": start, "end_ms": end, "smooth_ms": smooth, "tau_ms": 0,
+        "freeze_fit": True, "envelope": "running_min",
+    }
+    bare = Config(raw={"mode": "interpretive", "ip_bc": block}, root=".")
+    explicit = Config(raw={"mode": "interpretive", "ip_bc": {**block, "clip_at_end": False}}, root=".")
+    clipped = Config(raw={"mode": "interpretive", "ip_bc": {**block, "clip_at_end": True}}, root=".")
+    plain_block = {k: v for k, v in block.items() if k != "envelope"}
+    plain = Config(raw={"mode": "interpretive", "ip_bc": plain_block}, root=".")
+    plain_clip = Config(raw={"mode": "interpretive", "ip_bc": {**plain_block, "clip_at_end": True}}, root=".")
+
+    for t_next in (1410.0, edge - 0.25, edge, edge + 0.25, 1415.71, end):
+        st = _GapState(t_next - 0.25, 155.0e3)
+        off = _ip_bc_setup(bare, Exp(), st, t_next, 0.25)
+        same = _ip_bc_setup(explicit, Exp(), st, t_next, 0.25)
+        want = _running_min_target(ip_of, start, t_next, smooth)
+        want_prev = _running_min_target(ip_of, start, st.t_ms, smooth)
+        assert off["i_target"] == want and off["i_target_prev"] == want_prev
+        assert same["i_target"] == off["i_target"] and same["i_target_prev"] == off["i_target_prev"]
+        bare_plain = _ip_bc_setup(plain, Exp(), st, t_next, 0.25)
+        assert bare_plain["i_target"] == _window_mean(ip_of, t_next, smooth)[0]
+        assert bare_plain["i_target_prev"] == _window_mean(ip_of, st.t_ms, smooth)[0]
+
+        seen = Exp()
+        on = _ip_bc_setup(clipped, seen, st, t_next, 0.25)
+        assert seen.seen and max(seen.seen) <= end + 1e-9
+        if t_next <= edge + 1e-9:
+            assert on["i_target"] == off["i_target"]
+            assert on["i_target_prev"] == off["i_target_prev"]
+        else:
+            assert on["i_target"] > off["i_target"]
+            _, late = _window_mean(ip_of, t_next, smooth)
+            assert float(np.max(late)) > end
+
+        seen_plain = Exp()
+        on_plain = _ip_bc_setup(plain_clip, seen_plain, st, t_next, 0.25)
+        assert seen_plain.seen and max(seen_plain.seen) <= end + 1e-9
+        if t_next <= edge + 1e-9:
+            assert on_plain["i_target"] == bare_plain["i_target"]
+            assert on_plain["i_target_prev"] == bare_plain["i_target_prev"]
+        else:
+            assert on_plain["i_target"] == pytest.approx(155.0e3)
+            assert on_plain["i_target"] > bare_plain["i_target"]
+
+
 def test_gap_tau_decays_one_step_at_a_time_and_zero_matches_the_old_target():
     t = np.linspace(500.0, 700.0, 401)
     ip = 1.0e5 + 2.0e3 * (t - 500.0)
@@ -339,6 +418,7 @@ def test_shots_other_than_14793_leave_the_new_keys_off():
             assert "envelope" not in block
             assert "gap_tau_ms" not in block
             assert "ni_from_target" not in block
+            assert "clip_at_end" not in block
         zr = ((cfg.get("rampup", "rampdown") or {}).get("vs_pid") or {}).get("z_ref") or {}
         assert "ramp_ms" not in zr
         eccd = cfg.get("rampup", "step", "ip_fit", "by_scalar", "eccd")
@@ -351,9 +431,11 @@ def test_shots_other_than_14793_leave_the_new_keys_off():
     shot = Config.load(root / "configs/14793.yaml")
     step_bc = shot.get("rampup", "step", "ip_bc")
     assert "envelope" not in step_bc and "gap_tau_ms" not in step_bc and "ni_from_target" not in step_bc
+    assert "clip_at_end" not in step_bc
     rd = shot.get("rampup", "rampdown", "ip_bc")
     assert rd["start_ms"] == 1200 and rd["end_ms"] == 1416
     assert rd["envelope"] == "running_min" and rd["gap_tau_ms"] == 5 and rd["ni_from_target"] is True
+    assert rd["clip_at_end"] is True
     assert shot.get("rampup", "rampdown", "vs_pid", "z_ref", "ramp_ms") == 20
     assert shot.get("rampup", "step", "handover_relax").get("ff_hold_ms") is None
     # Round-5 shorts did not meet the 760 ms Rmin gate, so 14793 stays on the round-4 PI.
