@@ -84,7 +84,7 @@ def test_14795_uses_manual_phases_and_disk():
 def test_run_dispatches_to_manual(monkeypatch):
     seen = {}
 
-    def fake(cfg, ph, t_end, out_dir, verbose):
+    def fake(cfg, ph, t_end, out_dir, verbose, save_at=()):
         seen["ph"] = ph
         return {"manual": True}
 

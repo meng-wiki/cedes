@@ -71,6 +71,9 @@ class State:
     # old checkpoints, which then take the current-diffusion FF' at once.
     ff_ck: np.ndarray | None = None
     t_handover_ms: float = float("nan")
+    # Handover tracking filter of the Ip target [A] and its rate [A/ms]. NaN when off or settled.
+    ip_tgt: float = float("nan")
+    ip_tgt_dot: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -94,6 +97,7 @@ class State:
             t_cq_ms=self.t_cq_ms,
             fit_scalar=np.array(self.fit_scalar),
             t_handover_ms=self.t_handover_ms,
+            ip_tgt=self.ip_tgt, ip_tgt_dot=self.ip_tgt_dot,
             **({} if self.ff_ck is None else {"ff_ck": np.asarray(self.ff_ck)}),
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
@@ -137,4 +141,6 @@ class State:
             fit_scalar=str(z["fit_scalar"]) if "fit_scalar" in z.files else "sigma_corr",
             ff_ck=np.asarray(z["ff_ck"]) if "ff_ck" in z.files else None,
             t_handover_ms=float(z["t_handover_ms"]) if "t_handover_ms" in z.files else float("nan"),
+            ip_tgt=float(z["ip_tgt"]) if "ip_tgt" in z.files else float("nan"),
+            ip_tgt_dot=float(z["ip_tgt_dot"]) if "ip_tgt_dot" in z.files else float("nan"),
         )
