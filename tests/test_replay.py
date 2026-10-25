@@ -21,6 +21,15 @@ def flat_bundle():
     return cfg, state, bundle
 
 
+def test_prepare_coil_currents_match_the_measurement_without_gap(flat_bundle):
+    """No gap_fit block: the currents handed to the circuit are the measured ones."""
+    cfg, state, b = flat_bundle
+    assert cfg.get("gap_fit") is None and cfg.get("contact_remap") is None
+    ctx = _prepare(state, b["tables"], b["solver"], b["exp"], b["ts"], cfg, b["R_phys"], 1.0)
+    measured = np.asarray(b["exp"].coils_at(float(state.t_ms) + 1.0), dtype=np.float64)
+    assert np.array_equal(np.asarray(ctx.I_known[:11], dtype=np.float64), measured[:11])
+
+
 def test_ablation_none_matches_advance(flat_bundle):
     from cedes.startup.replay import replay_advance
     cfg, state, b = flat_bundle

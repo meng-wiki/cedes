@@ -287,3 +287,171 @@ def uniform_source(rho, F, V, R_geo, I: float) -> np.ndarray:
     dI = float(I) * np.diff(area_fraction(V, R_geo, edges, rho))
     F = np.asarray(F, dtype=np.float64)
     return dI / np.where(np.abs(F) > 1e-8, F, 1e-8)
+
+
+@dataclass
+class GapSpec:
+    """Slow coil-current bias that explains the inner-wall flux gap.
+
+    Absent from a shot's config, the block does not exist and nothing is added
+    to the measured coil currents. ``coils`` are 1-indexed measurement circuits.
+    ``dg_dI`` and ``dz_dI`` are the fixed ∂g_in/∂I_k and ∂Z_A/∂I_k from a
+    one-step scan, one entry per measurement coil.
+    """
+
+    coils: tuple
+    dg_dI: np.ndarray
+    dz_dI: np.ndarray
+    window_ms: tuple
+    efit_rmin_max: float
+    tau_ms: float
+    filter_ms: float
+    rate_frac_per_ms: float
+    max_frac: float
+    vloop_max_V: float
+    ip_freeze: float
+    ip_release: float
+
+
+def gap_spec(cfg, t_ms: float) -> GapSpec | None:
+    """``gap_fit`` on the merged step config. Missing block → None.
+
+    ``t_ms`` selects nothing: the window is applied by the caller, so a resume
+    inside the window still sees the block.
+    """
+    del t_ms
+    block = cfg.get("gap_fit", default=None)
+    if block in (None, False) or (isinstance(block, str) and str(block).lower() in ("off", "none", "false")):
+        return None
+    if not isinstance(block, dict):
+        raise ValueError("gap_fit must be a mapping")
+    coils = tuple(int(c) for c in block.get("coils", ()))
+    if not coils:
+        raise ValueError("gap_fit.coils must name at least one measurement coil")
+    dg = np.asarray(block.get("dg_dI", []), dtype=np.float64).ravel()
+    dz = np.asarray(block.get("dz_dI", []), dtype=np.float64).ravel()
+    if dg.size != 11 or dz.size != 11:
+        raise ValueError("gap_fit.dg_dI and dz_dI must each have 11 entries")
+    window = block.get("window_ms", [0.0, 0.0])
+    guard = block.get("ip_guard", [0.02, 0.015])
+    return GapSpec(
+        coils=coils,
+        dg_dI=dg,
+        dz_dI=dz,
+        window_ms=(float(window[0]), float(window[1])),
+        efit_rmin_max=float(block.get("efit_rmin_max", 0.28)),
+        tau_ms=float(block.get("tau_ms", 30.0)),
+        filter_ms=float(block.get("filter_ms", 10.0)),
+        rate_frac_per_ms=float(block.get("rate_frac_per_ms", 0.002)),
+        max_frac=float(block.get("max_frac", 0.05)),
+        vloop_max_V=float(block.get("vloop_max_V", 0.05)),
+        ip_freeze=float(guard[0]),
+        ip_release=float(guard[1]),
+    )
+
+
+def gap_pattern(M_p, dZ_dI, dg_dI, coils) -> np.ndarray:
+    """Unit coil pattern with Σ M_pk p_k = 0, Σ (∂Z/∂I_k) p_k = 0, and ∂g_in/∂b maximised.
+
+    Coils outside ``coils`` (1-indexed) stay at zero. The sign is chosen so
+    ∂g_in/∂b = dg · p ≥ 0. A zero projection (no direction left in the
+    nullspace) returns zeros.
+    """
+    M = np.asarray(M_p, dtype=np.float64).ravel()
+    dZ = np.asarray(dZ_dI, dtype=np.float64).ravel()
+    dg = np.asarray(dg_dI, dtype=np.float64).ravel()
+    p = np.zeros(M.size, dtype=np.float64)
+    idx = [int(c) - 1 for c in coils if 0 <= int(c) - 1 < M.size]
+    if not idx:
+        return p
+    g = dg[idx]
+    C = np.vstack([M[idx], dZ[idx]])
+    _u, s, vt = np.linalg.svd(C, full_matrices=True)
+    tol = 1e-10 * (float(s[0]) if s.size else 1.0)
+    rank = int(np.sum(s > tol)) if s.size else 0
+    null = vt[rank:].T
+    if null.size == 0:
+        return p
+    v = null @ (null.T @ g)
+    nrm = float(np.linalg.norm(v))
+    if nrm < 1e-30:
+        return p
+    p[idx] = v / nrm
+    return p
+
+
+def gap_frozen(rel_avg: float, was_frozen: bool, freeze_at: float, release_at: float) -> bool:
+    """Latch the bias when the 10 ms Ip error reaches ``freeze_at``, release at ``release_at``.
+
+    Between the two levels the previous latch is kept, so 2 % freezes and 1.5 % releases.
+    """
+    a = abs(float(rel_avg))
+    if was_frozen:
+        return not (a <= float(release_at))
+    return a >= float(freeze_at)
+
+
+def gap_ip_average(hist, t_ms: float, rel: float, window_ms: float = 10.0):
+    """Append ``(t_ms, rel)`` and return the mean over the last ``window_ms``."""
+    row = np.array([[float(t_ms), float(rel)]], dtype=np.float64)
+    if hist is None or np.size(hist) == 0:
+        hist = row
+    else:
+        hist = np.vstack([np.asarray(hist, dtype=np.float64), row])
+    keep = hist[:, 0] >= float(t_ms) - float(window_ms) - 1e-9
+    hist = hist[keep]
+    if hist.shape[0] > 32:
+        hist = hist[-32:]
+    return float(np.mean(hist[:, 1])), hist
+
+
+def clip_gap_bias(b_cmd, pattern, bias_prev, I_coil, M_p, dt_ms, rate_frac, max_frac, vloop_max):
+    """Per-coil fraction limits, then a uniform scale so |ΔΨ/Δt| stays under ``vloop_max``.
+
+    Returns ``(bias, b_applied, vloop)``. ``b_applied`` is the component along
+    the unit pattern, so the PI state tracks the bias that was actually applied.
+    """
+    p = np.asarray(pattern, dtype=np.float64).ravel()
+    I = np.abs(np.asarray(I_coil, dtype=np.float64).ravel()[:p.size])
+    prev = np.zeros(p.size, dtype=np.float64) if bias_prev is None else np.asarray(bias_prev, dtype=np.float64).ravel()
+    if prev.size != p.size:
+        prev = np.zeros(p.size, dtype=np.float64)
+    if float(np.linalg.norm(p)) < 1e-30:
+        return prev.copy(), float(np.dot(prev, p)), 0.0
+    des = float(b_cmd) * p
+    lim = float(max_frac) * np.maximum(I, 1.0)
+    des = np.clip(des, -lim, lim)
+    step = float(rate_frac) * np.maximum(I, 1.0) * float(dt_ms)
+    des = np.clip(des, prev - step, prev + step)
+    M = np.asarray(M_p, dtype=np.float64).ravel()[:p.size]
+    dpsi = float(np.dot(M, des - prev))
+    dt_s = max(float(dt_ms) * 1e-3, 1e-9)
+    vloop = dpsi / dt_s
+    if abs(vloop) > float(vloop_max) > 0.0 and abs(dpsi) > 0.0:
+        alpha = (float(vloop_max) * dt_s) / abs(dpsi)
+        des = prev + alpha * (des - prev)
+        dpsi = float(np.dot(M, des - prev))
+        vloop = dpsi / dt_s
+    return des, float(np.dot(des, p)), float(vloop)
+
+
+def gap_update(spec: GapSpec, st, err: float, dt_ms: float, pattern, I_coil, M_p, drive: bool, frozen: bool):
+    """One PI step on the bias amplitude. ``drive`` false holds the applied bias.
+
+    The plant gain is ∂g_in/∂b of this step's pattern, so the velocity-form PI
+    has the same closed-loop time as ``ip_fit``. Rate, amplitude and loop-voltage
+    limits are applied after the PI and the integrator is set to the applied value.
+    """
+    prev_b = 0.0 if st is None or not np.isfinite(getattr(st, "x", np.nan)) else float(st.x)
+    prev_e = 0.0 if st is None else float(st.e_f)
+    gain = abs(float(np.dot(np.asarray(spec.dg_dI, dtype=np.float64).ravel(), np.asarray(pattern, dtype=np.float64).ravel())))
+    gain = max(gain, 1e-12)
+    pi = FitSpec(
+        scalar="eccd", kp=1.0 / (gain * spec.tau_ms * 1e-3), ti_ms=4.0 * spec.tau_ms,
+        tf_ms=spec.filter_ms, sign=1.0, lo=-1.0e12, hi=1.0e12, rate_per_ms=1.0e12,
+        x_init=0.0, sigma_base=1.0, rho0=0.0, width=1.0,
+    )
+    updated = fit_update(pi, None if st is None else FitState(prev_b, prev_e), float(err), float(dt_ms))
+    if not drive or frozen:
+        return FitState(x=prev_b, e_f=updated.e_f), None
+    return updated, updated.x
