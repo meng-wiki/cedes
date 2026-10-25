@@ -308,7 +308,7 @@ class Stepper:
     def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None, target: PlasmaIpTarget | None = None):
         self.ctx, self.scfg, self.ni, self.rec, self.target = ctx, scfg, ni, rec0, target
         self.rows, self.synth, self.halved, self.ni_log = [], [], [], []
-        self.gap_rows, self.remaps = [], []
+        self.gap_rows, self.remaps, self.vis_rows = [], [], []
         # (t_ms, I_ni, {rho, S, I_enc}) about every 10 ms, for the deposition-profile figure.
         self.profiles = []
         self.rescue_accept = None
@@ -344,6 +344,8 @@ class Stepper:
             if getattr(x, "remap_r", None) is not None:
                 self.remaps.append({"t_ms": float(x.t_ms), "r": float(x.remap_r),
                                     "shell": float(getattr(x, "remap_shell", float("nan")))})
+            if getattr(x, "vis_row", None) is not None:
+                self.vis_rows.append(x.vis_row)
         for x in recs:
             p = getattr(x, "profile", None)
             if p is not None and (not self.profiles or np.floor(x.t_ms / 10.0 + 1e-9) > np.floor(self.profiles[-1][0] / 10.0 + 1e-9)):
@@ -823,6 +825,9 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     remaps = getattr(out["stepper"], "remaps", None)
     if remaps:
         pd.DataFrame(remaps).to_csv(od / "contact_remap.csv", index=False)
+    vis_rows = getattr(out["stepper"], "vis_rows", None)
+    if vis_rows:
+        pd.DataFrame(vis_rows).to_csv(od / "visibility.csv", index=False)
     pb = out["ctx"].get("phase_b")
     exp = out["ctx"]["experiment"]
     if pb is not None and out.get("t_switch1") is not None:

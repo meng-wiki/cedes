@@ -231,6 +231,11 @@ vs_pid:
   gain_schedule: {ip_ref_A: 500000, min: 0.1}
   # newton：控制律在耦合 Newton 内按当前迭代的 Z_A 求值（与 14795 相同）。
   implicit: newton
+equilibrium:
+  # 定 ψ_B 的底板样点在 650 ms 以后和磁轴不连通。这些样点在存点上已经通不过
+  # 16 点射线，是被 keep_previous_contact 冻在 lim_ok 里的。加密复核作用在
+  # 这一步真正使用的那组样点上。630 ms 两种 ψ_B 还相同，从这里打开不会跳。
+  limiter_visibility: {from_ms: 630, top_k: 16, n_fine: 256, rounds: 4}
 solver:
   newton_max_iter: 24
   tol: 1.0e-8
