@@ -22,7 +22,8 @@ from cedes.equilibrium.static import solve_coupled
 from cedes.equilibrium.interp import sample_psi
 from cedes.transport.neoclassical import coeff_from_cfg, sauter_sigma, zeff_of
 from cedes.coupling.ip_fit import (
-    FitState, area_fraction, enclosed_ni, fit_spec, fit_update, fitted_ni, poloidal_area, relative_error,
+    FitState, area_fraction, clip_gap_bias, enclosed_ni, fit_spec, fit_update, fitted_ni, gap_frozen,
+    gap_ip_average, gap_pattern, gap_spec, gap_update, poloidal_area, relative_error,
 )
 from cedes.transport.ohmic_shape import chi_amplitude, normalised, ohmic_shape, peaking, relax
 from cedes.cde.sawtooth import (
@@ -39,11 +40,16 @@ from cedes.transport.prescribed import KineticState, kinetic_at, pressure_factor
 
 
 class StepError(RuntimeError):
-    """A step was rejected. ``diag`` carries the rejected equilibrium when it was built."""
+    """A step was rejected. ``diag`` carries the rejected equilibrium when it was built.
 
-    def __init__(self, message: str = "", diag: dict | None = None):
+    ``trial`` is set only when ``contact_remap`` is on and this was the committing
+    pass: the geometry and plasma flux of the rejected equilibrium, for one remap retry.
+    """
+
+    def __init__(self, message: str = "", diag: dict | None = None, trial=None):
         super().__init__(message)
         self.diag = dict(diag or {})
+        self.trial = trial
 
 
 @dataclass
@@ -155,11 +161,14 @@ def _reduced_resistance(R_phys, turns):
 class _NotAccepted(Exception):
     """This outer-iteration trial is not a usable equilibrium. The step itself may still be."""
 
-    def __init__(self, message, lam: bool = False, geom: bool = False, diag: dict | None = None):
+    def __init__(self, message, lam: bool = False, geom: bool = False, diag: dict | None = None,
+                 trial=None):
         super().__init__(message)
         self.lam = bool(lam)
         self.geom = bool(geom)
         self.diag = dict(diag or {})
+        # Kept only for a contact remap. Absent (None) on every other rejection.
+        self.trial = trial
 
 
 def first_current_quench(t_ms, ip, drop: float = 0.30, window_ms: float = 2.0):
@@ -263,6 +272,74 @@ def _locate_pinned(psi, tables, sign_ip, lim_ok):
 _locate_pinned_jit = jax.jit(_locate_pinned)
 
 
+def _anderson_solve(ctx, state, cfg, extrapolate):
+    """Anderson outer loop, with one tighter Newton retry. The accept gate is unchanged."""
+    v_saved = np.array(ctx.V_e, copy=True)
+    v_phys = ctx.v_phys
+    n_lam, n_geom = int(ctx.n_lam_reject), int(ctx.n_geom_reject)
+    try:
+        return _outer_loop(ctx, state, extrapolate)
+    except StepError:
+        # Two Newton steps can miss a fixed point the accept gate would take.
+        # One retry evaluates the map more tightly; the gate itself is unchanged.
+        n_set = cfg.get("solver", "outer_newton_iter", default=0)
+        n_set = 0 if n_set in (None, False) else int(n_set)
+        if n_set <= 0 or n_set >= 8:
+            raise
+        block = ctx.cfg.raw.setdefault("solver", {})
+        old_iter = block.get("outer_newton_iter", None)
+        block["outer_newton_iter"] = 8
+        ctx.V_e[...] = v_saved
+        ctx.v_phys, ctx.n_lam_reject, ctx.n_geom_reject = v_phys, n_lam, n_geom
+        try:
+            return _outer_loop(ctx, state, extrapolate)
+        finally:
+            if old_iter is None:
+                block.pop("outer_newton_iter", None)
+            else:
+                block["outer_newton_iter"] = old_iter
+
+
+def _retry_contact_remap(ctx, state, cfg, extrapolate, exc: StepError):
+    """One remap of (u, FF') when a contact jump pushes λ out of range. None if it does not apply.
+
+    The λ threshold is not widened. A second rejection propagates as the usual StepError.
+    """
+    spec = _contact_spec(cfg)
+    trial = getattr(exc, "trial", None)
+    if spec is None or trial is None or getattr(ctx, "_remap_done", False):
+        return None
+    geo = trial.get("geo")
+    if geo is None or not np.isfinite(getattr(geo, "Phi_b", np.nan)):
+        return None
+    phi0 = float(state.Phi_b)
+    if abs(phi0) < 1.0e-12:
+        return None
+    r = float(geo.Phi_b) / phi0
+    if not (r > spec["min_ratio"] or r < 1.0 / spec["min_ratio"]):
+        return None
+    u2, ff2 = remap_on_contact(state, geo, r)
+    shell = stretched_shell_fraction(np.asarray(state.ffprime, dtype=np.float64), np.asarray(geo.rho), r)
+    ctx.remap_info = {"r": float(r), "shell": float(shell), "t_ms": float(ctx.t_next)}
+    ctx.zero_beta_cde = True
+    ctx.suppress_x_prev = True
+    ctx._remap_done = True
+    ctx.contact_hold_until_ms = float(ctx.t_next) + float(spec["hold_ms"])
+    ctx.contact_hold_gap = float(spec["hold_gap"])
+    st2 = replace(
+        state,
+        u=np.asarray(u2, dtype=np.float64),
+        ffprime=np.asarray(ff2, dtype=np.float64),
+        s_ff=np.asarray(geo.s, dtype=np.float64),
+        ff_fp=None,
+        x_prev=None,
+        psi_pl=np.array(trial["psi_pl"], dtype=np.float64, copy=True),
+        Iy=np.array(trial["Iy"], dtype=np.float64, copy=True),
+        lam=1.0,
+    )
+    return _anderson_solve(ctx, st2, cfg, False)
+
+
 def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True,
             voltages=None):
     """Advance ``state`` by ``dt_ms``. Returns the new state and a record.
@@ -291,30 +368,13 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
                  "n_geom_reject": int(ctx.n_geom_reject)}
         mix = float(cfg.get("solver", "commit_mix", default=0.25))
     elif mode == "anderson":
-        v_saved = np.array(ctx.V_e, copy=True)
-        v_phys = ctx.v_phys
-        n_lam, n_geom = int(ctx.n_lam_reject), int(ctx.n_geom_reject)
         try:
-            ev, outer = _outer_loop(ctx, state, extrapolate)
-        except StepError:
-            # Two Newton steps can miss a fixed point the accept gate would take.
-            # One retry evaluates the map more tightly; the gate itself is unchanged.
-            n_set = cfg.get("solver", "outer_newton_iter", default=0)
-            n_set = 0 if n_set in (None, False) else int(n_set)
-            if n_set <= 0 or n_set >= 8:
+            ev, outer = _anderson_solve(ctx, state, cfg, extrapolate)
+        except StepError as exc:
+            retried = _retry_contact_remap(ctx, state, cfg, extrapolate, exc)
+            if retried is None:
                 raise
-            block = ctx.cfg.raw.setdefault("solver", {})
-            old_iter = block.get("outer_newton_iter", None)
-            block["outer_newton_iter"] = 8
-            ctx.V_e[...] = v_saved
-            ctx.v_phys, ctx.n_lam_reject, ctx.n_geom_reject = v_phys, n_lam, n_geom
-            try:
-                ev, outer = _outer_loop(ctx, state, extrapolate)
-            finally:
-                if old_iter is None:
-                    block.pop("outer_newton_iter", None)
-                else:
-                    block["outer_newton_iter"] = old_iter
+            ev, outer = retried
         mix = 1.0
     else:
         raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
@@ -454,6 +514,148 @@ def _cq_setup(cfg, experiment, state, t_next):
     return float(t_cq) if np.isfinite(t_cq) else float("nan"), post, t_kin
 
 
+def limiter_gap(psi, tables, Z_A, psi_A, psi_B, sign_ip, band_m: float = 0.05):
+    """Inner-wall flux gap g_in = σ_Ip (ψ_in − ψ_B) / (ψ_A − ψ_B).
+
+    ψ_in is the most plasma-side flux on the inboard limiter within ±``band_m`` of Z_A.
+    Touching the inner wall gives 0; a gap that has opened is negative for σ_Ip > 0.
+    """
+    samples = np.asarray(tables.limiter_samples)
+    R = samples[:, 0]
+    Z = samples[:, 1]
+    rmin = float(np.min(np.asarray(tables.limiter_R)))
+    inner = (R - rmin) <= 1.0e-2
+    band = inner & (np.abs(Z - float(Z_A)) <= float(band_m))
+    if not np.any(band):
+        band = inner
+    if not np.any(band):
+        return float("nan")
+    flux = np.asarray(_sample_psi_jit(
+        jnp.asarray(psi), tables.R, tables.Z,
+        jnp.asarray(R[band]), jnp.asarray(Z[band])))
+    sign = float(sign_ip)
+    psi_in = float(flux[int(np.argmax(sign * flux))])
+    den = float(psi_A) - float(psi_B)
+    if abs(den) < 1.0e-12:
+        return float("nan")
+    return sign * (psi_in - float(psi_B)) / den
+
+
+def contact_side(R, Z, tables) -> str:
+    """Which wall the contact sits on: inner, outer, top or bottom."""
+    r = np.asarray(tables.limiter_R)
+    z = np.asarray(tables.limiter_Z)
+    d = {
+        "inner": float(R) - float(np.min(r)),
+        "outer": float(np.max(r)) - float(R),
+        "top": float(np.max(z)) - float(Z),
+        "bottom": float(Z) - float(np.min(z)),
+    }
+    return min(d, key=d.get)
+
+
+def _contact_spec(cfg):
+    """``contact_remap`` block, or None when the shot does not ask for it."""
+    block = cfg.get("contact_remap", default=None)
+    if block in (None, False) or (isinstance(block, str) and str(block).lower() in ("off", "none", "false")):
+        return None
+    if not isinstance(block, dict):
+        block = {}
+    return {
+        "min_ratio": float(block.get("min_ratio", 1.3)),
+        "hold_ms": float(block.get("hold_ms", 10.0)),
+        "hold_gap": float(block.get("hold_gap", -0.02)),
+    }
+
+
+def _flux_bins(rho):
+    return np.diff(np.asarray(rho, dtype=np.float64) ** 2, prepend=0.0)
+
+
+def profile_current(ff, rho, phi_b: float) -> float:
+    """Proxy ∫ FF' dΦ. The physical current scales with this when geometry factors are held."""
+    return float(np.sum(np.asarray(ff, dtype=np.float64) * _flux_bins(rho)) * float(phi_b))
+
+
+def stretched_shell_fraction(ff, rho, r: float) -> float:
+    """Share of FF' current that a normalized-radius copy places outside the old toroidal flux.
+
+    The rejected step paints FF'(ρ) onto the new ρ. The new shell is ρ > 1/√r when r > 1.
+    """
+    if float(r) <= 1.0:
+        return 0.0
+    rho = np.asarray(rho, dtype=np.float64)
+    ff = np.asarray(ff, dtype=np.float64)
+    d = _flux_bins(rho)
+    total = float(np.sum(ff * d))
+    if abs(total) < 1.0e-30:
+        return float("nan")
+    shell = rho > 1.0 / np.sqrt(float(r))
+    return float(np.sum(ff[shell] * d[shell]) / total)
+
+
+def remap_profiles(u, ff, rho, r: float):
+    """Move u and FF' by absolute toroidal flux. r = Φ_new / Φ_old.
+
+    r = 1 copies both arrays. r > 1 keeps the old plasma inside ρ = 1/√r and sets
+    the new shell's FF' to 0 (u there is filled by the caller from ψ). r < 1 puts
+    the current that fell outside the new boundary onto the edge node, so the
+    proxy current is unchanged.
+    """
+    u = np.asarray(u, dtype=np.float64)
+    ff = np.asarray(ff, dtype=np.float64)
+    rho = np.asarray(rho, dtype=np.float64)
+    r = float(r)
+    if abs(r - 1.0) <= 1.0e-15:
+        return u.copy(), ff.copy()
+    x = rho ** 2
+    c = np.cumsum(ff * _flux_bins(rho))
+    x_src = np.clip(r * x, 0.0, 1.0)
+    c_abs = np.interp(x_src, x, c)
+    d_new = _flux_bins(rho) * r
+    ff_new = np.zeros_like(ff)
+    np.divide(np.diff(c_abs, prepend=0.0), d_new, out=ff_new, where=np.abs(d_new) > 1.0e-30)
+    # ρ = 0 has no toroidal-flux bin. Keep FF' on axis; a zero there makes the s-interpolation
+    # drop the core current and pushes λ well above 1.
+    if abs(float(d_new[0])) <= 1.0e-30:
+        ff_new[0] = float(ff[0])
+    shell = r * x > 1.0 + 1.0e-12
+    ff_new[shell] = 0.0
+    # The cap and the shell zero can drop a sliver of current; put it on the last inner node.
+    target = float(c[-1])
+    got = float(np.sum(ff_new * d_new))
+    inner = np.flatnonzero(~shell)
+    if inner.size and abs(target - got) > 0.0:
+        w = d_new[int(inner[-1])]
+        if abs(w) > 1.0e-30:
+            ff_new[int(inner[-1])] += (target - got) / w
+    src = rho * np.sqrt(max(r, 1.0e-30))
+    u_new = np.interp(src, rho, u, left=float(u[0]), right=float(u[-1]))
+    return u_new, ff_new
+
+
+def remap_on_contact(state, trial_geo, r: float):
+    """Remap the committed (u, FF') onto ``trial_geo``. Shell u follows the trial ψ.
+
+    Returns ``(u, ff)`` on ``trial_geo.rho``. FF' of the newly enclosed shell is 0.
+    """
+    rho = np.asarray(trial_geo.rho, dtype=np.float64)
+    u = np.asarray(state.u, dtype=np.float64)
+    ff = np.asarray(state.ffprime, dtype=np.float64)
+    if ff.shape != rho.shape:
+        ff = np.interp(rho, np.linspace(0.0, 1.0, ff.size), ff)
+    if u.shape != rho.shape:
+        u = np.interp(rho, np.linspace(0.0, 1.0, u.size), u)
+    u_new, ff_new = remap_profiles(u, ff, rho, r)
+    if abs(float(r) - 1.0) > 1.0e-15 and float(r) > 1.0:
+        s = np.asarray(trial_geo.s, dtype=np.float64)
+        psi = float(trial_geo.psi_A) + (s ** 2) * (float(trial_geo.psi_B) - float(trial_geo.psi_A))
+        shell = rho * np.sqrt(float(r)) > 1.0 + 1.0e-12
+        u_new = np.array(u_new, copy=True)
+        u_new[shell] = -float(state.sign_ip) * psi[shell]
+    return u_new, ff_new
+
+
 def _contact_pin(state, tables):
     """Limiter set for this step. A new contact is kept only if it clears the old one."""
     ie = np.asarray(state.I_e)
@@ -477,8 +679,17 @@ def _contact_pin(state, tables):
     span = abs(float(psi_A) - float(psi_B))
     old_flux = float(signed[prev]) if 0 <= prev < signed.size else -1.0e30
     if prev_ok is not None and keep_previous_contact(prev, new_idx, old_flux, float(signed[new_idx]), span):
-        return np.asarray(prev_ok, dtype=bool), int(prev)
-    return lim_ok, new_idx
+        chosen = (np.asarray(prev_ok, dtype=bool), int(prev))
+    else:
+        chosen = (lim_ok, new_idx)
+    until = float(getattr(state, "contact_hold_until_ms", float("nan")))
+    # A contact remap holds the new contact for a few ms unless the inner gap opens again.
+    # NaN (the default, and every old checkpoint) leaves the choice above unchanged.
+    if np.isfinite(until) and float(state.t_ms) < until - 1e-9 and prev >= 0 and prev_ok is not None:
+        g = limiter_gap(psi, tables, float(_Z_A), float(psi_A), float(psi_B), float(state.sign_ip))
+        if not (g < float(getattr(state, "contact_hold_gap", -0.02))):
+            return np.asarray(prev_ok, dtype=bool), int(prev)
+    return chosen
 
 
 def _committed_mask(state, tables, lim_pin):
@@ -518,6 +729,100 @@ def _rout_of_state(state, tables) -> float:
         return float(shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, float(R_A), float(Z_A))["R_out"])
     except (ValueError, RuntimeError, IndexError):
         return float("nan")
+
+
+def coil_mutual(tables, Iy, ip, n: int = 11) -> np.ndarray:
+    """M_pk [H] = 2π (G_k · I_y) / I_p on the interior nodes.
+
+    ``G_circ`` is ψ in Wb/rad and ``I_y`` is the interior-node current, not a
+    full-grid map. The loop voltage is 2π dψ/dt, so this is the mutual the
+    circuit equation stores in ``M_ey``: Σ M_pk p_k = 0 leaves the plasma
+    flux linkage unchanged to first order.
+    """
+    Iy = np.asarray(Iy, dtype=np.float64).ravel()
+    iR = np.asarray(tables.int_iR)[:Iy.size]
+    iZ = np.asarray(tables.int_iZ)[:Iy.size]
+    G = np.asarray(tables.G_circ)[:n][:, iR, iZ]
+    return TWOPI * (G @ Iy) / max(abs(float(ip)), 1.0)
+
+
+def _plasma_psi(state, tables):
+    ie = np.asarray(state.I_e)
+    psi_ext = np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
+    return np.asarray(state.psi_pl) + psi_ext
+
+
+def _efit_rmin_now(cfg, experiment, t_ms: float) -> float:
+    from cedes.compare import efit_for
+    raw = getattr(experiment, "_exp", experiment)
+    ef = efit_for(raw, cfg)
+    t = np.asarray(ef.get("t_ms", []), dtype=np.float64)
+    if t.size == 0:
+        return float("nan")
+    return float(np.interp(float(t_ms), t, np.asarray(ef["R_in"], dtype=np.float64)))
+
+
+def _ip_rel_synth(experiment, state) -> float:
+    """(synthetic Ip − IP_EXP) / IP_EXP. Synthetic is the plasma current plus the sensor pickup."""
+    raw = getattr(experiment, "_exp", experiment)
+    ip_exp = float(raw.scalar("Ip", float(state.t_ms)))
+    offset = float(getattr(experiment, "offset", 0.0))
+    return (float(state.ip) + offset - ip_exp) / max(abs(ip_exp), 1.0)
+
+
+def _apply_gap(state, tables, experiment, cfg, I_known, dt_ms, t_next):
+    """Add the inner-gap coil bias to ``I_known``. No ``gap_fit`` block returns ``I_known`` unchanged."""
+    spec = gap_spec(cfg, t_next)
+    bias0 = getattr(state, "gap_bias", None)
+    hist0 = getattr(state, "gap_hist", None)
+    carried = {
+        "gap_b": float(getattr(state, "gap_b", 0.0)),
+        "gap_e": float(getattr(state, "gap_e", 0.0)),
+        "gap_in": float(getattr(state, "gap_in", float("nan"))),
+        "gap_frozen": float(getattr(state, "gap_frozen", 0.0)),
+        "gap_bias": None if bias0 is None else np.asarray(bias0, dtype=np.float64).copy(),
+        "gap_hist": None if hist0 is None else np.asarray(hist0, dtype=np.float64).copy(),
+        "gap_row": None,
+    }
+    if spec is None:
+        return I_known, carried
+    psi = _plasma_psi(state, tables)
+    g = limiter_gap(psi, tables, float(state.Z_A), float(state.psi_A), float(state.psi_B), float(state.sign_ip))
+    M = coil_mutual(tables, state.Iy, state.ip)
+    pattern = gap_pattern(M, spec.dz_dI, spec.dg_dI, spec.coils)
+    rel = _ip_rel_synth(experiment, state)
+    avg, hist = gap_ip_average(carried["gap_hist"], float(state.t_ms), rel)
+    frozen = gap_frozen(avg, carried["gap_frozen"] >= 0.5, spec.ip_freeze, spec.ip_release)
+    rmin = _efit_rmin_now(cfg, experiment, float(t_next))
+    lo, hi = spec.window_ms
+    drive = (lo <= float(t_next) < hi) and np.isfinite(rmin) and float(rmin) <= spec.efit_rmin_max and np.isfinite(g)
+    fresh = carried["gap_bias"] is None and not np.isfinite(carried["gap_in"])
+    st = None if fresh else FitState(carried["gap_b"], carried["gap_e"])
+    I_coil = np.asarray(I_known, dtype=np.float64).ravel()[:11]
+    updated, b_cmd = gap_update(spec, st, -g if np.isfinite(g) else 0.0, dt_ms, pattern, I_coil, M, drive, frozen)
+    bias = np.zeros(11, dtype=np.float64) if carried["gap_bias"] is None else np.asarray(carried["gap_bias"], dtype=np.float64)
+    if bias.size != 11:
+        bias = np.resize(bias, 11)
+    vloop = 0.0
+    if b_cmd is not None:
+        bias, b_applied, vloop = clip_gap_bias(
+            b_cmd, pattern, bias, I_coil, M, dt_ms,
+            spec.rate_frac_per_ms, spec.max_frac, spec.vloop_max_V)
+        updated = FitState(x=b_applied, e_f=updated.e_f)
+    if np.any(bias):
+        I_known = np.array(I_known, copy=True, dtype=np.float64)
+        n = min(11, I_known.shape[0], bias.shape[0])
+        I_known[:n] = I_known[:n] + bias[:n]
+    carried.update(
+        gap_b=float(updated.x), gap_e=float(updated.e_f), gap_in=float(g),
+        gap_frozen=1.0 if frozen else 0.0, gap_bias=bias, gap_hist=hist,
+        gap_row={
+            "t_ms": float(t_next), "g_in": float(g), "b": float(updated.x),
+            "dpsi_dt": float(vloop), "frozen": int(bool(frozen)), "drive": int(bool(drive)),
+            **{f"dI_{k}": float(bias[k - 1]) for k in range(1, 12)},
+        },
+    )
+    return I_known, carried
 
 
 def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages=None):
@@ -625,6 +930,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         dt_ext = min(max(t_next - float(t_cq), 0.0), cap)
         I_c = experiment.coils_at(float(t_cq))
         I_known = I_c + (dt_ext / span) * (I_c - experiment.coils_at(float(t_cq) - span))
+    I_known, gap = _apply_gap(state, tables, experiment, cfg, I_known, dt_ms, t_next)
     n_known = 11
     if vs_measured(vs_cfg, t_next):
         # Before the controller starts the VS coil current is the measured one.
@@ -665,6 +971,9 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         picard_only=bool(cfg.get("solver", "picard_only", default=False)),
         continuity=check_cont,
         rout_prev=_rout_of_state(state, tables) if check_cont else float("nan"),
+        gap_b=gap["gap_b"], gap_e=gap["gap_e"], gap_in=gap["gap_in"],
+        gap_frozen=gap["gap_frozen"], gap_bias=gap["gap_bias"], gap_hist=gap["gap_hist"],
+        gap_row=gap["gap_row"],
     )
 
 
@@ -761,6 +1070,9 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         sigma = _sigma_of(kin, geo, knobs, ctx.coeff, cfg)
     C = 2.0 * sigma * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
     beta_cde = ((geo.Phi_b - state.Phi_b) / max(dt_ms * 1e-3, 1e-6)) / (2.0 * max(state.Phi_b, 1e-12))
+    # A contact remap already moved the mesh with the toroidal flux; do not count that motion again.
+    if getattr(ctx, "zero_beta_cde", False):
+        beta_cde = 0.0
     u_old = np.asarray(state.u, dtype=np.float64)
     s_src = np.zeros_like(u_old) if fit_src is None else np.asarray(fit_src, dtype=np.float64)
     for c in ctx.ni_src:
@@ -807,9 +1119,10 @@ def _rejected_geometry(ctx, out, prof) -> dict:
         shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, float(out.R_A), float(out.Z_A))
         diag["R_in"] = float(shape["R_in"])
         diag["area"] = float(poloidal_area(geo.V, geo.R_geo_s))
+        diag["Phi_b"] = float(geo.Phi_b)
     except Exception:
-        pass
-    return diag
+        geo = None
+    return diag, geo
 
 
 def _format_lambda_reject(diag: dict) -> str:
@@ -878,11 +1191,20 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         # An intermediate (inexact) pass may sit far from λ = 1 because Anderson
         # extrapolated a bad FF'. That trial is rejected; the accepted pass is not.
         # The threshold itself is unchanged; the message records this trial's geometry.
-        diag = _rejected_geometry(ctx, out, pre["prof"])
+        diag, geo_try = _rejected_geometry(ctx, out, pre["prof"])
         msg = _format_lambda_reject(diag)
+        # The committing pass and the inexact passes both see this equilibrium.
+        # The outer loop reports the inexact one, so the trial has to travel with it.
+        trial = None
+        if _contact_spec(cfg) is not None and geo_try is not None:
+            trial = {
+                "geo": geo_try,
+                "psi_pl": np.asarray(out.psi_pl),
+                "Iy": np.asarray(out.Iy),
+            }
         if newton_iter is not None:
-            raise _NotAccepted(msg, lam=True, diag=diag)
-        raise StepError(msg, diag=diag)
+            raise _NotAccepted(msg, lam=True, diag=diag, trial=trial)
+        raise StepError(msg, diag=diag, trial=trial)
     u_b = -sign * float(out.psi_B)
     _a0p, _a1p, ub1, delta_new = ip_boundary(pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
     u_new = np.asarray(_dirichlet_u_jit(w0, w1, ub1))
@@ -1168,7 +1490,14 @@ def _outer_loop(ctx, state, extrapolate):
         + ("" if best is None else f" (residual {best[3]:.3e})")
         + detail,
         diag=None if last_reject is None else getattr(last_reject, "diag", None),
+        trial=None if last_reject is None else getattr(last_reject, "trial", None),
     )
+
+
+def _profile_jumped(ctx, saw_hit: bool) -> bool:
+    """True when the next step must not extrapolate: a Kadomtsev crash, or a contact remap."""
+    return bool(getattr(ctx, "suppress_x_prev", False)) or (
+        bool(saw_hit) and ctx.saw["mode"] == "kadomtsev")
 
 
 def _finish(ctx, state, ev, outer, mix):
@@ -1252,11 +1581,10 @@ def _finish(ctx, state, ev, outer, mix):
         fit_x=float("nan") if fit_st is None else fit_st.x,
         fit_err=0.0 if (fit_st is None or not np.isfinite(fit_st.e_f)) else fit_st.e_f,
         rho_mix=float(rho_mix),
-        # A reconnection makes u and FF' jump, so the next step must not extrapolate across it.
-        x_prev=_pack_phys(state) if (mix == 1.0 and not (saw_hit and ctx.saw["mode"] == "kadomtsev")) else None,
+        # A reconnection, or a contact remap, makes u and FF' jump, so the next step must not extrapolate across it.
+        x_prev=None if (mix != 1.0 or _profile_jumped(ctx, saw_hit)) else _pack_phys(state),
         dt_prev=float(dt_ms),
-        ff_fp=_on_geo(geo.s, ev["ff_new"], _s_fix())
-        if (mix == 1.0 and not (saw_hit and ctx.saw["mode"] == "kadomtsev")) else None,
+        ff_fp=None if (mix != 1.0 or _profile_jumped(ctx, saw_hit)) else _on_geo(geo.s, ev["ff_new"], _s_fix()),
         ip_bc_delta=float(ev.get("delta", getattr(state, "ip_bc_delta", 0.0))),
         lim_idx=int(ctx.lim_pin[1]) if getattr(ctx, "lim_pin", None) else int(getattr(state, "lim_idx", -1)),
         lim_ok=(np.asarray(ctx.lim_pin[0]) if getattr(ctx, "lim_pin", None) else getattr(state, "lim_ok", None)),
@@ -1267,6 +1595,16 @@ def _finish(ctx, state, ev, outer, mix):
         t_handover_ms=float(getattr(state, "t_handover_ms", float("nan"))),
         ip_tgt=(ctx.ipbc["tgt"][0] if ctx.ipbc is not None and ctx.ipbc.get("tgt") else float("nan")),
         ip_tgt_dot=(ctx.ipbc["tgt"][1] if ctx.ipbc is not None and ctx.ipbc.get("tgt") else float("nan")),
+        gap_b=float(getattr(ctx, "gap_b", getattr(state, "gap_b", 0.0))),
+        gap_e=float(getattr(ctx, "gap_e", getattr(state, "gap_e", 0.0))),
+        gap_in=float(getattr(ctx, "gap_in", getattr(state, "gap_in", float("nan")))),
+        gap_frozen=float(getattr(ctx, "gap_frozen", getattr(state, "gap_frozen", 0.0))),
+        gap_bias=getattr(ctx, "gap_bias", getattr(state, "gap_bias", None)),
+        gap_hist=getattr(ctx, "gap_hist", getattr(state, "gap_hist", None)),
+        contact_hold_until_ms=float(getattr(ctx, "contact_hold_until_ms",
+                                            getattr(state, "contact_hold_until_ms", float("nan")))),
+        contact_hold_gap=float(getattr(ctx, "contact_hold_gap",
+                                       getattr(state, "contact_hold_gap", float("nan")))),
     )
     delta_prev = float(getattr(state, "ip_bc_delta", 0.0))
     v_miss = TWOPI * (float(new.ip_bc_delta) - delta_prev) / dt_s
@@ -1307,6 +1645,12 @@ def _finish(ctx, state, ev, outer, mix):
     )
     # Not a StepRecord field: the evolution table stays column-for-column the same.
     rec.diverted = bool(out.diverted)
+    if getattr(ctx, "gap_row", None) is not None:
+        rec.gap_row = ctx.gap_row
+    info = getattr(ctx, "remap_info", None)
+    if info is not None:
+        rec.remap_r = float(info["r"])
+        rec.remap_shell = float(info["shell"])
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
                    "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),
                    "I_enc": np.asarray(geo.I_enc, dtype=np.float64),

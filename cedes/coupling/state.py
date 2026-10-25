@@ -74,6 +74,16 @@ class State:
     # Handover tracking filter of the Ip target [A] and its rate [A/ms]. NaN when off or settled.
     ip_tgt: float = float("nan")
     ip_tgt_dot: float = float("nan")
+    # Inner-gap coil bias. Defaults leave an old checkpoint unchanged: b = 0, no bias vector.
+    gap_b: float = 0.0
+    gap_e: float = 0.0
+    gap_in: float = float("nan")
+    gap_frozen: float = 0.0
+    gap_bias: np.ndarray | None = None
+    gap_hist: np.ndarray | None = None
+    # After a contact remap, keep that contact until this time unless g_in drops below the threshold.
+    contact_hold_until_ms: float = float("nan")
+    contact_hold_gap: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -98,7 +108,12 @@ class State:
             fit_scalar=np.array(self.fit_scalar),
             t_handover_ms=self.t_handover_ms,
             ip_tgt=self.ip_tgt, ip_tgt_dot=self.ip_tgt_dot,
+            gap_b=self.gap_b, gap_e=self.gap_e, gap_in=self.gap_in, gap_frozen=self.gap_frozen,
+            contact_hold_until_ms=self.contact_hold_until_ms,
+            contact_hold_gap=self.contact_hold_gap,
             **({} if self.ff_ck is None else {"ff_ck": np.asarray(self.ff_ck)}),
+            **({} if self.gap_bias is None else {"gap_bias": np.asarray(self.gap_bias)}),
+            **({} if self.gap_hist is None else {"gap_hist": np.asarray(self.gap_hist)}),
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
@@ -143,4 +158,14 @@ class State:
             t_handover_ms=float(z["t_handover_ms"]) if "t_handover_ms" in z.files else float("nan"),
             ip_tgt=float(z["ip_tgt"]) if "ip_tgt" in z.files else float("nan"),
             ip_tgt_dot=float(z["ip_tgt_dot"]) if "ip_tgt_dot" in z.files else float("nan"),
+            gap_b=float(z["gap_b"]) if "gap_b" in z.files else 0.0,
+            gap_e=float(z["gap_e"]) if "gap_e" in z.files else 0.0,
+            gap_in=float(z["gap_in"]) if "gap_in" in z.files else float("nan"),
+            gap_frozen=float(z["gap_frozen"]) if "gap_frozen" in z.files else 0.0,
+            gap_bias=np.asarray(z["gap_bias"]) if "gap_bias" in z.files else None,
+            gap_hist=np.asarray(z["gap_hist"]) if "gap_hist" in z.files else None,
+            contact_hold_until_ms=(float(z["contact_hold_until_ms"])
+                                   if "contact_hold_until_ms" in z.files else float("nan")),
+            contact_hold_gap=(float(z["contact_hold_gap"])
+                              if "contact_hold_gap" in z.files else float("nan")),
         )

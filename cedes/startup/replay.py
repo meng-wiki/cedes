@@ -52,6 +52,34 @@ class _FrozenView:
         return getattr(self.__dict__["_exp"], name)
 
 
+def parse_coil_bias(items) -> list[tuple[int, float]]:
+    """``k:frac`` with k the 1-indexed measurement coil. Current is multiplied by 1+frac."""
+    out = []
+    for item in items or []:
+        k, _, frac = str(item).partition(":")
+        if not frac:
+            raise ValueError(f"--coil-bias expects k:frac, got {item!r}")
+        out.append((int(k), float(frac)))
+    return out
+
+
+class _CoilBias:
+    """Experiment view that scales selected measurement-coil currents. Passive currents are untouched."""
+
+    def __init__(self, experiment, biases):
+        self._exp = experiment
+        self._bias = tuple(biases)
+
+    def coils_at(self, t_ms: float):
+        I = np.array(self._exp.coils_at(t_ms), copy=True, dtype=np.float64)
+        for k, frac in self._bias:
+            I[int(k) - 1] *= 1.0 + float(frac)
+        return I
+
+    def __getattr__(self, name):
+        return getattr(self._exp, name)
+
+
 def _with_sets(cfg: Config, sets) -> Config:
     raw = copy.deepcopy(cfg.raw)
     for item in sets:
@@ -256,6 +284,8 @@ def main(argv=None) -> None:
     ap.add_argument("--phase", default="step", choices=("step", "rampdown"),
                     help="step: ramp-up settings; rampdown: flat-top merged, then ramp-down")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--coil-bias", action="append", default=[],
+                    help="k:frac multiplies measurement coil k (1-indexed) by 1+frac")
     ap.add_argument("--set", action="append", default=[], dest="sets")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
@@ -264,6 +294,9 @@ def main(argv=None) -> None:
     state = State.load(args.state)
     target = PlasmaIpTarget(ctx["experiment"])
     target.offset = _sensor_pickup(ctx, state.I_e)
+    biases = parse_coil_bias(args.coil_bias)
+    if biases:
+        target = _CoilBias(target, biases)
     pickup = args.pickup
     if args.state_ref:
         ref = State.load(args.state_ref)

@@ -308,6 +308,7 @@ class Stepper:
     def __init__(self, ctx: dict, scfg: Config, ni=None, rec0=None, target: PlasmaIpTarget | None = None):
         self.ctx, self.scfg, self.ni, self.rec, self.target = ctx, scfg, ni, rec0, target
         self.rows, self.synth, self.halved, self.ni_log = [], [], [], []
+        self.gap_rows, self.remaps = [], []
         # (t_ms, I_ni, {rho, S, I_enc}) about every 10 ms, for the deposition-profile figure.
         self.profiles = []
         self.rescue_accept = None
@@ -337,6 +338,12 @@ class Stepper:
             self.ni.update(state.t_ms, st.t_ms, r, sh["alpha_ne"], sh["beta_ne"])
         self.rec = r
         self.rows.extend(recs)
+        for x in recs:
+            if getattr(x, "gap_row", None) is not None:
+                self.gap_rows.append(x.gap_row)
+            if getattr(x, "remap_r", None) is not None:
+                self.remaps.append({"t_ms": float(x.t_ms), "r": float(x.remap_r),
+                                    "shell": float(getattr(x, "remap_shell", float("nan")))})
         for x in recs:
             p = getattr(x, "profile", None)
             if p is not None and (not self.profiles or np.floor(x.t_ms / 10.0 + 1e-9) > np.floor(self.profiles[-1][0] / 10.0 + 1e-9)):
@@ -810,6 +817,12 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     df = table_of(out)
     df.to_csv(od / "rampup.csv", index=False)
     import pandas as pd
+    gap_rows = getattr(out["stepper"], "gap_rows", None)
+    if gap_rows:
+        pd.DataFrame(gap_rows).to_csv(od / "gap_fit.csv", index=False)
+    remaps = getattr(out["stepper"], "remaps", None)
+    if remaps:
+        pd.DataFrame(remaps).to_csv(od / "contact_remap.csv", index=False)
     pb = out["ctx"].get("phase_b")
     exp = out["ctx"]["experiment"]
     if pb is not None and out.get("t_switch1") is not None:
