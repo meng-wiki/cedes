@@ -249,8 +249,16 @@ def backtrack(eval_fn, x, dx, F, extras, alpha_max, phip0):
 
 
 def newton_krylov(eval_fn, x0, n_psi: int, max_iter: int, tol, restart: int = 40,
-                  trust_frac: float = 0.3, eta0: float = 0.1, orth: str = "mgs"):
-    """Solve F(x) = 0. ``eval_fn`` returns ``(F, extras)``."""
+                  trust_frac: float = 0.3, eta0: float = 0.1, orth: str = "mgs",
+                  mode: str = "newton"):
+    """Solve F(x) = 0. ``eval_fn`` returns ``(F, extras)``.
+
+    ``mode="ptc"`` is pseudo-transient continuation: full steps on (J + I/τ),
+    no line search. The default Newton path is unchanged apart from counting
+    GMRES cycles that run out to ``restart``.
+    """
+    if mode == "ptc":
+        return _newton_ptc(eval_fn, x0, tol, restart, orth)
     F0, ex0 = eval_fn(x0)
     n = x0.size
     sqrtn = jnp.sqrt(float(n))
@@ -261,17 +269,17 @@ def newton_krylov(eval_fn, x0, n_psi: int, max_iter: int, tol, restart: int = 40
 
     state = (
         x0, F0, ex0, nrm0, nrm0, jnp.int32(0), jnp.int32(0),
-        jnp.zeros(N_HIST), converged(F0, nrm0), False, jnp.int32(1),
+        jnp.zeros(N_HIST), converged(F0, nrm0), False, jnp.int32(1), jnp.int32(0),
     )
 
     # When neither the line search nor the Picard step is accepted, x is
     # unchanged and the next iteration repeats the same rejected step.
     def cond(s):
-        _x, F, _ex, nrm, _np, k, _ng, _rh, done, stalled, _ne = s
+        _x, F, _ex, nrm, _np, k, _ng, _rh, done, stalled, _ne, _nf = s
         return (k < max_iter) & (~done) & (~stalled) & (~converged(F, nrm))
 
     def body(s):
-        x, F, extras, nrm, nrm_prev, k, ng, rh, _done, _stalled, n_ev = s
+        x, F, extras, nrm, nrm_prev, k, ng, rh, _done, _stalled, n_ev, n_full = s
         ratio = nrm / jnp.where(nrm_prev < 1e-30, 1.0, nrm_prev)
         eta = jnp.where(k == 0, eta0, jnp.clip(0.9 * ratio ** 2, 1e-4, 0.1))
 
@@ -280,6 +288,7 @@ def newton_krylov(eval_fn, x0, n_psi: int, max_iter: int, tol, restart: int = 40
         _f, matvec = jax.linearize(lambda z: eval_fn(z)[0], x)
 
         dx, n_mv = gmres(matvec, -F, eta, restart, orth)
+        n_full = n_full + (n_mv == jnp.int32(restart)).astype(jnp.int32)
         dF = matvec(dx)
         phip = jnp.vdot(F, dF)
         psi_scale = jnp.max(jnp.abs(x[:n_psi])) + 1e-12
@@ -315,10 +324,65 @@ def newton_krylov(eval_fn, x0, n_psi: int, max_iter: int, tol, restart: int = 40
         stalled = (~ok) & (~use_p)
         # linearize evaluates the residual once; backtracking and the Picard fallback add the rest.
         n_ev = n_ev + jnp.int32(1) + n_bt + jnp.where(~ok, jnp.int32(1), jnp.int32(0))
-        return x_n, F_n, ex_n, nrm_n, nrm, k + 1, ng + n_mv, rh, done, stalled, n_ev
+        return x_n, F_n, ex_n, nrm_n, nrm, k + 1, ng + n_mv, rh, done, stalled, n_ev, n_full
 
-    x, F, extras, nrm, _np, k, ng, rh, done, _stalled, n_ev = lax.while_loop(cond, body, state)
+    x, F, extras, nrm, _np, k, ng, rh, done, _stalled, n_ev, n_full = lax.while_loop(
+        cond, body, state)
     # A solve that starts converged reports zero iterations.
     k = jnp.where(converged(F0, nrm0), jnp.int32(0), k)
     done = converged(F, nrm)
+    extras = dict(extras)
+    extras["n_gmres_full"] = n_full
     return x, F, extras, nrm, k, ng, done, rh, n_ev
+
+
+def _newton_ptc(eval_fn, x0, tol, restart: int, orth: str, max_iter: int = 40):
+    """Pseudo-transient continuation. Full step, no line search.
+
+    Each iteration solves (J + I/τ) dx = −F. τ starts at 1e-2 and follows
+    the switched evolution relaxation τ ← τ |F_prev| / |F|, capped at 1e6.
+    Convergence is the same residual test as Newton.
+    """
+    F0, ex0 = eval_fn(x0)
+    n = x0.size
+    sqrtn = jnp.sqrt(float(n))
+    nrm0 = jnp.linalg.norm(F0)
+    tau0 = jnp.float64(1.0e-2)
+    cap = jnp.float64(1.0e6)
+
+    def converged(F, nrm):
+        return (nrm / sqrtn < tol) | (jnp.max(jnp.abs(F)) < 1e-9)
+
+    def cond(s):
+        _x, F, _ex, nrm, _np, k, _ng, _ne, _tau, _nf = s
+        return (k < max_iter) & (~converged(F, nrm))
+
+    def body(s):
+        x, F, extras, nrm, nrm_prev, k, ng, n_ev, tau, n_full = s
+        _f, matvec = jax.linearize(lambda z: eval_fn(z)[0], x)
+        inv_tau = 1.0 / tau
+
+        def mv(v):
+            return matvec(v) + v * inv_tau
+
+        ratio = nrm / jnp.where(nrm_prev < 1e-30, 1.0, nrm_prev)
+        eta = jnp.where(k == 0, jnp.float64(0.1), jnp.clip(0.9 * ratio ** 2, 1e-4, 0.1))
+        dx, n_mv = gmres(mv, -F, eta, restart, orth)
+        n_full = n_full + (n_mv == jnp.int32(restart)).astype(jnp.int32)
+        x_n = x + dx
+        F_n, ex_n = eval_fn(x_n)
+        nrm_n = jnp.linalg.norm(F_n)
+        # SER: τ_{k+1} = τ_k · |F_{k−1}| / |F_k|, with the residual just obtained as |F_k|.
+        tau_n = jnp.minimum(tau * nrm / jnp.maximum(nrm_n, 1e-30), cap)
+        n_ev = n_ev + jnp.int32(2)
+        return x_n, F_n, ex_n, nrm_n, nrm, k + jnp.int32(1), ng + n_mv, n_ev, tau_n, n_full
+
+    state = (
+        x0, F0, ex0, nrm0, nrm0, jnp.int32(0), jnp.int32(0), jnp.int32(1), tau0, jnp.int32(0),
+    )
+    x, F, extras, nrm, _np, k, ng, n_ev, _tau, n_full = lax.while_loop(cond, body, state)
+    k = jnp.where(converged(F0, nrm0), jnp.int32(0), k)
+    done = converged(F, nrm)
+    extras = dict(extras)
+    extras["n_gmres_full"] = n_full
+    return x, F, extras, nrm, k, ng, done, jnp.zeros(N_HIST), n_ev

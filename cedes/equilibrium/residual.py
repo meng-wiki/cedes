@@ -88,7 +88,7 @@ def apply_map(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip, scale: str = 
 
 def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
                      R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, scale: str = "ff",
-                     lim_ok=None):
+                     lim_ok=None, spec_fn=None):
     """Same map with the separatrix held fixed, so the residual stays smooth.
 
     The current domain is the mask from the outer geometry iteration. ψ_A and
@@ -113,6 +113,10 @@ def apply_map_frozen(psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
     den = jnp.where(jnp.abs(psi_B - psi_A) < 1e-30, 1e-30, psi_B - psi_A)
     psiN = jnp.clip((psi - psi_A) / den, 0.0, 1.0)
     psiN = jnp.where(mask, psiN, 1.0)
+    # spec_fn, when given, rebuilds FF' from this iterate's ψ_B before the GS map.
+    # None keeps the caller-supplied spec, which is the host and the explicit path.
+    if spec_fn is not None:
+        spec = spec_fn(psi_B)
     return _from_boundary(
         psi, psi_pl, lam, tables, spec, solver, sign_ip, scale,
         has_axis, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, x_pts,
@@ -162,7 +166,7 @@ def make_coupled_eval(
     psi_s, dt, a0, a1, sign_ip,
     n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
     R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
-    vs=None, lim_ok=None, vs_hold=False,
+    vs=None, lim_ok=None, vs_hold=False, spec_fn=None,
 ):
     """Residual of (ψ, λ, I_U). Plasma current closes through a0 + a1 u_b.
 
@@ -231,6 +235,7 @@ def make_coupled_eval(
         phi, extras = apply_map_frozen(
             psi_pl, lam, psi_ext, tables, spec, solver, sign_ip,
             R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, lim_ok=lim_ok,
+            spec_fn=spec_fn,
         )
         F_psi = (psi_pl[1:-1, 1:-1] - phi[1:-1, 1:-1]) / psi_s
         u_b = -sign_ip * extras["psi_B"]

@@ -14,6 +14,8 @@ import numpy as np
 from cedes.coupling.state import State
 from cedes.equilibrium.profiles import N_S
 
+N_THETA = 128
+
 
 def _register(cls):
     try:
@@ -92,9 +94,15 @@ class JState:
     rho_ch_c: np.ndarray
     rout_c: np.ndarray
     has_c: np.ndarray
+    # Inverse Jacobian of the reduced outer map, and the previous flux-surface radii.
+    # Both are live-step memory, like the commit cache: a checkpoint loads them as absent.
+    H_outer: np.ndarray
+    H_ok: np.ndarray
+    r_surf: np.ndarray
+    r_surf_ok: np.ndarray
 
 
-def to_jstate(state: State, n_lim: int, n_ch: int) -> JState:
+def to_jstate(state: State, n_lim: int, n_ch: int, n_red: int = N_S) -> JState:
     """Copy a host state. Cache flags come from attributes, never from the npz."""
     psi = np.asarray(state.psi_pl, dtype=np.float64)
     ie = np.asarray(state.I_e, dtype=np.float64)
@@ -113,6 +121,18 @@ def to_jstate(state: State, n_lim: int, n_ch: int) -> JState:
     rho_c = np.zeros((n_ch,), dtype=np.float64)
     if has_c and getattr(state, "rho_ch_c", None) is not None:
         rho_c = np.asarray(state.rho_ch_c, dtype=np.float64)
+    H = getattr(state, "H_outer", None)
+    H_ok = bool(getattr(state, "H_ok", False)) and H is not None and tuple(np.shape(H)) == (n_red, n_red)
+    if not H_ok:
+        H = np.zeros((n_red, n_red), dtype=np.float64)
+    else:
+        H = np.asarray(H, dtype=np.float64)
+    r_surf = getattr(state, "r_surf", None)
+    r_ok = bool(getattr(state, "r_surf_ok", False)) and r_surf is not None and tuple(np.shape(r_surf)) == (N_S, N_THETA)
+    if not r_ok:
+        r_surf = np.zeros((N_S, N_THETA), dtype=np.float64)
+    else:
+        r_surf = np.asarray(r_surf, dtype=np.float64)
     f = np.float64
 
     def s(v):
@@ -140,6 +160,7 @@ def to_jstate(state: State, n_lim: int, n_ch: int) -> JState:
         lim_ok_c=lim_c, lim_idx_c=np.asarray(int(getattr(state, "lim_idx_c", -1)), dtype=np.int32),
         rho_ch_c=rho_c, rout_c=s(float(getattr(state, "rout_c", np.nan))),
         has_c=np.asarray(has_c),
+        H_outer=H, H_ok=np.bool_(H_ok), r_surf=r_surf, r_surf_ok=np.bool_(r_ok),
     )
 
 
@@ -178,6 +199,10 @@ def apply_jstate(template: State, js: JState) -> State:
         ip_tgt=f(js.ip_tgt), ip_tgt_dot=f(js.ip_tgt_dot),
     )
     st.has_c = bool(np.asarray(js.has_c))
+    st.H_outer = np.asarray(js.H_outer, dtype=np.float64)
+    st.H_ok = bool(np.asarray(js.H_ok))
+    st.r_surf = np.asarray(js.r_surf, dtype=np.float64)
+    st.r_surf_ok = bool(np.asarray(js.r_surf_ok))
     if st.has_c:
         st.lim_ok_c = np.asarray(js.lim_ok_c, dtype=bool)
         st.lim_idx_c = int(np.asarray(js.lim_idx_c))
