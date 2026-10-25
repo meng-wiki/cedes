@@ -105,13 +105,35 @@ def test_step_adaptive_halves_then_rescues(monkeypatch):
         ru.step_adaptive("s", ctx, cfg, 1.0, 0.25)
     assert [c[0] for c in calls] == [1.0, 0.5, 0.25]
     calls.clear()
-    st, recs, halved = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1)
-    assert halved == "rescued" and recs[0].t_ms == 0.25
+    st, recs, halved, kind = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1)
+    assert halved == "rescued" and kind == "relaxed" and recs[0].t_ms == 0.25
     assert calls[-1] == (0.25, 0.1) and cfg.get("solver", "outer_accept") == 0.03
     calls.clear()
     with pytest.raises(StepError, match="dt=0.250"):
         ru.step_adaptive("s", ctx, cfg, 0.499, 0.25)
     assert [c[0] for c in calls] == [0.499, 0.25]
+
+
+def test_rescue_hold_runs_after_picard_and_before_the_relaxed_accept(monkeypatch):
+    from cedes.config import Config
+    from cedes.coupling.step import StepError
+    calls = []
+
+    def fake_advance(state, tj, solver, exp, ts, scfg, R_phys, dt):
+        hold = str(scfg.get("solver", "rescue_hold", default="") or "")
+        calls.append((dt, hold))
+        if hold != "zref":
+            raise StepError("outer iteration did not converge (residual 6e-02)")
+        return state, SimpleNamespace(t_ms=dt)
+
+    monkeypatch.setattr(ru, "advance", fake_advance)
+    ctx = {"tj": None, "solver": None, "experiment": None, "ts": None, "R_phys": None}
+    cfg = Config(raw={"solver": {"outer_accept": 0.03}}, root=Path("."))
+    st, recs, halved, kind = ru.step_adaptive(
+        "s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_hold="zref")
+    assert halved == "rescued" and kind == "zref" and recs[0].t_ms == 0.25
+    assert calls == [(1.0, ""), (0.5, ""), (0.25, ""), (0.25, ""), (0.25, "zref")]
+    assert cfg.get("solver", "outer_accept") == 0.03
 
 
 def test_reference_at_window_average():

@@ -226,15 +226,28 @@ class ChordProfiles:
 
         ``rho_ch`` is ρ_tor of the 15 channels on the equilibrium being computed.
         Without it, ρ comes from ``rho_<shot>.npz``.
+
+        The same ``(q, t_ms, rho_ch)`` is reused inside one step (Te and ne are
+        different ``q``). The cache returns copies, so a later caller cannot
+        change the stored knots.
         """
+        rho_key = None if rho_ch is None else np.asarray(rho_ch, dtype=np.float64).tobytes()
+        key = (str(q), float(t_ms), rho_key)
+        cache = self.__dict__.setdefault("_knot_cache", {})
+        hit = cache.get(key)
+        if hit is not None:
+            return hit[0].copy(), hit[1].copy()
         if rho_ch is None:
             y, sig = self._at_channels(q, t_ms)
-            return self._assemble(q, self.rho_map.at(t_ms), y, sig)
-        rho = np.asarray(rho_ch, dtype=np.float64)
-        if rho.shape != (self.n_ch,):
-            raise ValueError(f"rho_ch has length {rho.size}, the chord has {self.n_ch} channels")
-        y, sig = self._at_channels(q, t_ms, rho)
-        return self._assemble(q, rho, y, sig)
+            result = self._assemble(q, self.rho_map.at(t_ms), y, sig)
+        else:
+            rho = np.asarray(rho_ch, dtype=np.float64)
+            if rho.shape != (self.n_ch,):
+                raise ValueError(f"rho_ch has length {rho.size}, the chord has {self.n_ch} channels")
+            y, sig = self._at_channels(q, t_ms, rho)
+            result = self._assemble(q, rho, y, sig)
+        cache[key] = (np.array(result[0], copy=True), np.array(result[1], copy=True))
+        return result
 
     def _assemble(self, q: str, rho, y, sig) -> tuple[np.ndarray, np.ndarray]:
         rho = np.asarray(rho, dtype=np.float64)

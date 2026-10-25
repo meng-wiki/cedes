@@ -24,7 +24,7 @@ from cedes.coupling.state import State
 from cedes.coupling.step import StepError
 
 ABLATIONS = ("none", "ip_hold", "pickup_hold", "coils_hold", "vs_off", "vs_soft",
-             "ff_hold", "kin_hold", "unpin")
+             "ff_hold", "kin_hold", "unpin", "fit_hold", "zref_hold")
 
 _FIELDS = ("ablation", "converged", "outer_res", "n_outer", "n_geom_reject",
            "lam", "Ip", "R_out", "Z_A", "v_vs", "message")
@@ -114,6 +114,21 @@ def _prepare_ablation(name: str, state, experiment, cfg: Config, pickup: float |
         patches.append((stepmod, "_cq_setup", wrapped))
     elif name == "unpin":
         patches.append((stepmod, "_contact_pin", lambda *a, **k: None))
+    elif name == "fit_hold":
+        real = stepmod.fit_update
+
+        def wrapped(spec, prev, err, dt):
+            return stepmod._hold_fit(real(spec, prev, err, dt), prev, spec)
+
+        patches.append((stepmod, "fit_update", wrapped))
+    elif name == "zref_hold":
+        # The committed Z_A is within 0.5 mm of the previous z_ref on a held step.
+        held_z = float(state.Z_A)
+
+        def wrapped(vs_cfg, *a, **k):
+            return {**vs_cfg, "z_ref_m": held_z}
+
+        patches.append((stepmod, "_experiment_z_ref", wrapped))
     else:
         raise ValueError(f"unknown ablation {name!r}; choose from {ABLATIONS}")
     if sets:

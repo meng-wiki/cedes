@@ -109,9 +109,9 @@ def test_rescue_relaxes_lam_tol_only_on_the_last_try(monkeypatch):
     monkeypatch.setattr(ru, "advance", fake_advance)
     ctx = {"tj": None, "solver": None, "experiment": None, "ts": None, "R_phys": None}
     cfg = Config(raw={"solver": {"lam_tol": 0.2, "outer_accept": 0.01}}, root=ROOT)
-    st, recs, halved = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125,
-                                        rescue_lam_tol=0.35)
-    assert halved == "rescued" and recs == ["rec"]
+    st, recs, halved, kind = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125,
+                                              rescue_lam_tol=0.35)
+    assert halved == "rescued" and kind == "relaxed" and recs == ["rec"]
     # Halve to min_ms, then Picard+frozen mask, then the relaxed accept. Not below 0.25 ms.
     assert [x[0] for x in seen] == [1.0, 0.5, 0.25, 0.25, 0.25]
     assert seen[-1][1:] == (0.35, 0.1) and all(x[1] == 0.2 for x in seen[:-1])

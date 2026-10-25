@@ -523,8 +523,13 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     t_next = float(state.t_ms) + float(dt_ms)
     ipbc = _ip_bc_setup(cfg, experiment, state, t_next, dt_ms)
     t_cq, post_cq, t_kin = _cq_setup(cfg, experiment, state, t_next)
+    rescue_hold = str(cfg.get("solver", "rescue_hold", default="") or "").strip().lower()
+    if rescue_hold == "kin":
+        t_kin = float(state.t_ms)
     vs_cfg = scale_gains(dict(cfg.get("vs_pid", default={}) or {}), state.ip)
     vs_cfg = _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq)
+    if rescue_hold == "zref":
+        vs_cfg = {**vs_cfg, "z_ref_m": float(state.Z_A)}
     v_phys, pid = vs_voltage(state.pid, state.Z_A, t_next, dt_ms, vs_cfg)
     turns = experiment.turns
     V_e = np.zeros_like(I_e)
@@ -564,7 +569,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         fit_st = fit_update(spec, prev, err, dt_ms)
         # The ramp-up window is short of flux, not of conductivity. After the
         # current collapses, k_σ is not asked to follow a current the model does not have.
-        if (ipbc is not None and ipbc["freeze_fit"]) or post_cq:
+        if (ipbc is not None and ipbc["freeze_fit"]) or post_cq or rescue_hold == "fit":
             fit_st = _hold_fit(fit_st, prev, spec)
         knobs["sigma_scale"] = spec.sigma_base
         if spec.scalar == "chi_shape":
@@ -652,7 +657,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
         ipbc=ipbc, n_lam_reject=0, n_geom_reject=0, n_gmres_tot=0, n_eval_tot=0,
-        w_ff=_window_ff_weight(cfg, state, t_next, _handover_weight(cfg, state, t_next)),
+        w_ff=_rescue_ff(state, cfg, t_next, rescue_hold),
         z_ref=float(vs_cfg.get("z_ref_m", 0.0)),
         lim_pin=lim_pin,
         mask_pin=_committed_mask(state, tables, lim_pin) if freeze_mask else None,
@@ -1293,6 +1298,16 @@ def _finish(ctx, state, ev, outer, mix):
     return new, rec
 
 
+def _rescue_ff(state, cfg, t_next, rescue_hold: str) -> float:
+    """FF' weight for this step. ``rescue_hold == ff`` freezes the committed shape."""
+    w = _window_ff_weight(cfg, state, t_next, _handover_weight(cfg, state, t_next))
+    if rescue_hold != "ff":
+        return w
+    src = state.ff_fp if getattr(state, "ff_fp", None) is not None else state.ffprime
+    state.ff_ck = np.asarray(src, dtype=np.float64).copy()
+    return 0.0
+
+
 def _window_ff_weight(cfg, state, t_next, w: float) -> float:
     """Optionally hold the 2D FF' for ``ff_hold_ms`` after handover.
 
@@ -1382,7 +1397,14 @@ def _experiment_z_ref(vs_cfg, experiment, t_next, t_cq, post_cq):
     z = float(np.mean(np.interp(
         tt, np.asarray(experiment.t_ms, dtype=np.float64), np.asarray(experiment.Z, dtype=np.float64))))
     lim = float(zr.get("clip_m", 0.08))
-    return {**vs_cfg, "z_ref_m": float(np.clip(z, -lim, lim))}
+    z = float(np.clip(z, -lim, lim))
+    ramp = float(zr.get("ramp_ms", 0.0) or 0.0)
+    if ramp > 0.0:
+        # Leave the previous constant reference smoothly instead of stepping onto Z_EXP.
+        s = float(np.clip((float(t_next) - float(zr.get("from_ms", 0.0))) / ramp, 0.0, 1.0))
+        w = s * s * (3.0 - 2.0 * s)
+        z = w * z + (1.0 - w) * float(vs_cfg.get("z_ref_m", 0.0))
+    return {**vs_cfg, "z_ref_m": z}
 
 
 def _f2_grid(ff_y, s_ff, F_edge, psi_A, psi_B) -> np.ndarray:

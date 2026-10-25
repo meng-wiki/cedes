@@ -117,6 +117,6 @@ def test_switch1_and_handover_14795():
     state, _geo, table = ru.handover(ctx, cfg, pr)
     assert table["Ip_rel"] < 1e-6 and table["passive_identical"]
     assert abs(table["R_cur_m"] - table["RP_m"]) < 0.10
-    st, recs, _ = ru.step_adaptive(state, ctx, ru.step_config(cfg), 0.5)
+    st, recs, _, _kind = ru.step_adaptive(state, ctx, ru.step_config(cfg), 0.5)
     assert state.t_ms + 0.25 - 1e-9 <= st.t_ms <= state.t_ms + 0.5 + 1e-9
     assert abs(recs[-1].Ip - table["Ip_eq_A"]) / table["Ip_eq_A"] < 0.1

@@ -127,7 +127,7 @@ rampup:
       implicit: hold
       hold_ms: [1200, 2000]
       # 以当前时刻为中心的 30 ms 平均：滤掉 Z_EXP 25–31 ms 周期的振荡，无滞后，限幅 ±5 cm。
-      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05}
+      z_ref: {source: experiment, from_ms: 1200, smooth_ms: 30, centred: true, clip_m: 0.05, ramp_ms: 20}
     cq: {drop_frac: 0.30, window_ms: 2.0, ip_frac: 0.7, trend_ms: 5, max_extrap_ms: 10, not_before_ms: 1000}
   step:
     solver:

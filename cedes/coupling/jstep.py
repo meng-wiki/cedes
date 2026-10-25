@@ -87,6 +87,7 @@ class StepStatic:
     gmres_restart: int
     orth: str
     has_channels: bool
+    stall_exit: bool = False
 
 
 def _s_fix(n):
@@ -550,6 +551,9 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
             "stash": jnp.bool_(False), "n_outer": jnp.int32(0),
             "has_reject": jnp.bool_(False), "rej_ev": blank,
         }
+        if static.stall_exit:
+            carry["res_hist"] = jnp.full((32,), jnp.inf)
+            carry["early"] = jnp.bool_(False)
 
         def cond(c):
             return (c["k"] < params["outer_max"]) & (~c["stop"]) & (~c["fail"]) & (~c["ok"])
@@ -655,6 +659,31 @@ def step_core(js: JState, params, tables, solver, static: StepStatic):
                     else:
                         c["x"] = c["x"] + params["p_beta"] * (gx - c["x"])
                     c["k"] = c["k"] + 1
+                    if static.stall_exit:
+                        # k counts finished outer rounds. Stop when the last three
+                        # did not beat 0.8 times the best residual before them, and
+                        # that earlier best is already inside outer_accept. The
+                        # committed value is still the minimum-residual stash.
+                        n = c["k"]
+                        hist = c["res_hist"].at[n - 1].set(c["res"])
+                        c["res_hist"] = hist
+
+                        def consider(c):
+                            idx = jnp.arange(32)
+                            prior = jnp.min(jnp.where(idx < n - 3, c["res_hist"], jnp.inf))
+                            last3 = jnp.min(jnp.where((idx >= n - 3) & (idx < n), c["res_hist"], jnp.inf))
+                            stall = (last3 >= 0.8 * prior) & (prior <= params["outer_accept"])
+
+                            def halt(c):
+                                c["stop"] = jnp.bool_(True)
+                                c["stash"] = c["best_ok"]
+                                c["early"] = jnp.bool_(True)
+                                c["n_outer"] = c["k"]
+                                return c
+
+                            return lax.cond(stall, halt, lambda c: c, c)
+
+                        c = lax.cond(n >= 4, consider, lambda c: c, c)
                     return c
 
                 return lax.cond(converged, do_conv, do_step, c)
@@ -1090,7 +1119,7 @@ def _as_f(v):
 
 def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extrapolate=True, voltages=None):
     """Host shell: ``_prepare`` once, then ``step_core``. ``advance`` keeps this signature."""
-    from cedes.startup.rampup import run_mode
+    from cedes.coupling.step import run_mode
 
     if run_mode(cfg) == "predictive":
         raise ValueError("jax engine does not run predictive mode in this round")
@@ -1161,8 +1190,10 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
         vs_mode=str(ctx.vs_mode), saw_mode=str(ctx.saw["mode"]), fit_profile=_fit_profile(spec),
         resistivity=str(cfg.get("cde", "resistivity", default="sauter")),
         picard_only=bool(ctx.picard_only), freeze_mask=freeze, continuity=bool(ctx.continuity),
-        gmres_restart=int(cfg.get("solver", "gmres_restart", default=40)), orth="cgs2",
+        gmres_restart=int(cfg.get("solver", "gmres_restart", default=40)),
+        orth=str(cfg.get("solver", "orth", default="cgs2")),
         has_channels=n_ch > 0,
+        stall_exit=str(cfg.get("solver", "stall_exit", default="off")).lower() == "on",
     )
     js = to_jstate(state, n_lim, max(n_ch, 1))
     te = ctx.kin_state.te_shape
