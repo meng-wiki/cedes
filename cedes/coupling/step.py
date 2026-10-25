@@ -127,13 +127,25 @@ class StepRecord:
     n_geom: int = 0
     n_geom_fallback: int = 0
     n_gmres_full: int = 0
+    t_step_ms: float = 0.0
+    n_mask: int = 0
+    lim_idx: int = -1
+    diverted: bool = False
+    n_compact_fb: int = 0
+    n_lim_miss: int = 0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
 
 
-def _locate(psi, tables, sign_ip):
-    has, R_A, Z_A, psi_A, xpts, valid = find_critical(
+def _locate_full(psi, tables, sign_ip):
+    """``_locate`` plus the X-point nodes the compact residual freezes.
+
+    The first nine values are the ones ``_locate`` has always returned. The
+    extra three are ``x_pts`` (4×3), ``x_cand`` and ``x_ok``.
+    """
+    from cedes.equilibrium.boundary import x_point_flags
+    has, R_A, Z_A, psi_A, xpts, valid, _x_ij = find_critical(
         psi, tables.R, tables.Z, tables.inside_limiter, sign_ip,
         x_search_region=tables.x_search_region,
     )
@@ -142,10 +154,19 @@ def _locate(psi, tables, sign_ip):
         psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
         has, R_A, Z_A, psi_A, xpts, valid, sign_ip, lim_ok=lim_ok,
     )
-    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok
+    x_ok, x_cand = x_point_flags(
+        psi, tables.R, tables.Z, R_A, Z_A, psi_A, psi_B, xpts, valid, sign_ip,
+    )
+    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok, xpts, x_cand, x_ok
+
+
+def _locate(psi, tables, sign_ip):
+    located = _locate_full(psi, tables, sign_ip)
+    return located[:9]
 
 
 _locate_jit = jax.jit(_locate)
+_locate_full_jit = jax.jit(_locate_full)
 _sample_psi_jit = jax.jit(sample_psi)
 _dirichlet_u_jit = jax.jit(dirichlet_u)
 _external_flux_jit = jax.jit(external_flux)
@@ -250,9 +271,10 @@ def keep_previous_contact(prev_idx: int, new_idx: int, signed_prev: float, signe
     return (float(signed_new) - float(signed_prev)) < float(eps_frac) * abs(float(psi_span))
 
 
-def _locate_pinned(psi, tables, sign_ip, lim_ok):
-    """``_locate`` with the limiter set already chosen. The outer iteration does not switch it."""
-    has, R_A, Z_A, psi_A, xpts, valid = find_critical(
+def _locate_pinned_full(psi, tables, sign_ip, lim_ok):
+    """``_locate_pinned`` plus ``x_pts``, ``x_cand`` and ``x_ok``."""
+    from cedes.equilibrium.boundary import x_point_flags
+    has, R_A, Z_A, psi_A, xpts, valid, _x_ij = find_critical(
         psi, tables.R, tables.Z, tables.inside_limiter, sign_ip,
         x_search_region=tables.x_search_region,
     )
@@ -260,10 +282,19 @@ def _locate_pinned(psi, tables, sign_ip, lim_ok):
         psi, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
         has, R_A, Z_A, psi_A, xpts, valid, sign_ip, lim_ok=lim_ok,
     )
-    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok
+    x_ok, x_cand = x_point_flags(
+        psi, tables.R, tables.Z, R_A, Z_A, psi_A, psi_B, xpts, valid, sign_ip,
+    )
+    return has, R_A, Z_A, psi_A, psi_B, diverted, mask, psiN, lim_ok, xpts, x_cand, x_ok
+
+
+def _locate_pinned(psi, tables, sign_ip, lim_ok):
+    """``_locate`` with the limiter set already chosen. The outer iteration does not switch it."""
+    return _locate_pinned_full(psi, tables, sign_ip, lim_ok)[:9]
 
 
 _locate_pinned_jit = jax.jit(_locate_pinned)
+_locate_pinned_full_jit = jax.jit(_locate_pinned_full)
 
 
 def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True,
@@ -330,6 +361,16 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     else:
         raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
     return _finish(ctx, state, ev, outer, mix)
+
+
+def _prescribed_fit(path, t_next: float) -> FitState:
+    """Diagnostic: ``fit`` is the CSV column at ``t_next``, and the integrator does not run."""
+    import pandas as pd
+    tab = pd.read_csv(path)
+    t = np.asarray(tab["t_ms"], dtype=np.float64)
+    y = np.asarray(tab["fit"], dtype=np.float64)
+    order = np.argsort(t)
+    return FitState(x=float(np.interp(float(t_next), t[order], y[order])), e_f=float("nan"))
 
 
 def _hold_fit(fit_st, prev, spec):
@@ -571,11 +612,15 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         err = relative_error(ip_exp_now, float(state.ip), sign)
         spec = _ecrh_gate(spec, experiment, t_next)
         prev = _previous_fit(state, spec)
-        fit_st = fit_update(spec, prev, err, dt_ms)
-        # The ramp-up window is short of flux, not of conductivity. After the
-        # current collapses, k_σ is not asked to follow a current the model does not have.
-        if (ipbc is not None and ipbc["freeze_fit"]) or post_cq or rescue_hold == "fit":
-            fit_st = _hold_fit(fit_st, prev, spec)
+        prescribed = cfg.get("ip_fit", "prescribe_from", default=None)
+        if prescribed not in (None, "", False):
+            fit_st = _prescribed_fit(prescribed, t_next)
+        else:
+            fit_st = fit_update(spec, prev, err, dt_ms)
+            # The ramp-up window is short of flux, not of conductivity. After the
+            # current collapses, k_σ is not asked to follow a current the model does not have.
+            if (ipbc is not None and ipbc["freeze_fit"]) or post_cq or rescue_hold == "fit":
+                fit_st = _hold_fit(fit_st, prev, spec)
         knobs["sigma_scale"] = spec.sigma_base
         if spec.scalar == "chi_shape":
             knobs["chi_c"] = fit_st.x
@@ -692,17 +737,36 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:13], I_e_iter[13:]))
     psi = np.asarray(psi_pl) + psi_ext
     pin = getattr(ctx, "lim_pin", None)
-    if pin is None:
+    pinned_mask = getattr(ctx, "mask_pin", None)
+    mode = str(cfg.get("solver", "mask_mode", default="hard") or "hard").strip().lower()
+    want_frac = mode == "frac" and pinned_mask is None
+    x_pts = x_ok = None
+    if want_frac:
+        if pin is None:
+            loc = jax.device_get(_locate_full_jit(jnp.asarray(psi), tables, sign))
+        else:
+            loc = jax.device_get(_locate_pinned_full_jit(
+                jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
+        has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok, x_pts, _x_cand, x_ok = loc
+    elif pin is None:
         loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
+        has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     else:
         loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
-    has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
+        has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     if not bool(has):
         raise _NotAccepted("no magnetic axis in the step map", geom=True)
-    pinned_mask = getattr(ctx, "mask_pin", None)
     if pinned_mask is not None:
         # Rescue: the cell set stays the one of the committed equilibrium.
         mask = pinned_mask
+    cand = None
+    if want_frac:
+        from cedes.equilibrium.boundary import plasma_halfplanes
+        from cedes.equilibrium.critical import _dilate
+        half = np.asarray(plasma_halfplanes(
+            tables.R, tables.Z, jnp.asarray(x_pts), jnp.asarray(x_ok), float(R_A), float(Z_A)))
+        grown = np.asarray(_dilate(jnp.asarray(mask), 1))
+        cand = grown & (np.asarray(tables.inside_limiter) > 0.5) & half
     geo = geometry_from_equilibrium(
         jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
         float(psi_A), float(psi_B), bool(diverted),
@@ -784,6 +848,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
     return dict(R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
                 mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
+                cand=None if cand is None else np.asarray(cand),
                 geo=geo, kin=kin, ohm=ohm,
                 a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
                 u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]),
@@ -827,6 +892,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             "R_A": R_A, "Z_A": Z_A, "psi_A": psi_A, "psi_B": psi_B,
             "mask": pre["mask"], "diverted": pre["diverted"], "lim_ok": pre["lim_ok"],
             "x_pts": np.zeros((4, 3), dtype=np.float64),
+            "cand": pre.get("cand"), "frac": pre.get("cand") is not None,
         },
         max_iter=int(newton_iter or cfg.get("solver", "newton_max_iter", default=8)),
         tol=float(cfg.get("solver", "tol", default=1e-8)),
@@ -1274,6 +1340,9 @@ def _finish(ctx, state, ev, outer, mix):
         s_pol=float(poloidal_area(geo.V, geo.R_geo_s)),
         n_gmres_tot=int(getattr(ctx, "n_gmres_tot", 0)),
         n_eval_tot=int(getattr(ctx, "n_eval_tot", 0)),
+        n_mask=int(np.sum(ev["pre"]["mask"])),
+        lim_idx=int(ctx.lim_pin[1]) if getattr(ctx, "lim_pin", None) else int(getattr(state, "lim_idx", -1)),
+        diverted=bool(np.asarray(ev["pre"]["diverted"])),
     )
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
                    "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),

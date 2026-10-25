@@ -195,8 +195,10 @@ def flux_surfaces_warm(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, r_prev):
         def one(pN, r_guess):
             lo = jnp.clip(r_guess - delta, 0.0, r_e0)
             hi = jnp.clip(r_guess + delta, 0.0, r_e0)
+            # Bicubic ψ_N(0) sits above the first surfaces. Those are collapsed, as on the cold march.
+            collapsed = pN <= psi_at(ct, st, jnp.float64(0.0))
             bracket = (psi_at(ct, st, lo) < pN) & (psi_at(ct, st, hi) >= pN) & (hi > lo)
-            return bracket | (pN < 1.0e-6)
+            return bracket | collapsed | (pN < 1.0e-6)
 
         inner_ok = vmap(one)(psiN, radii).at[-1].set(edge_ok)
         return jnp.all(inner_ok), delta, r_box
@@ -218,6 +220,7 @@ def flux_surfaces_warm(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted, r_prev):
                 r = _bisect(
                     psi, R, Z, R_A, Z_A, ct, st, hi, pN, psi_A, psi_B, r_lo=lo, r0=r_guess)
                 r = jnp.where(pN < 1.0e-6, r_b * jnp.sqrt(jnp.maximum(pN, 0.0)), r)
+                r = jnp.where(pN <= psi_at(ct, st, jnp.float64(0.0)), jnp.float64(0.0), r)
                 return R_A + r * ct, Z_A + r * st
 
             return vmap(one_s)(psiN, radii)

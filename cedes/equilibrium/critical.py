@@ -112,8 +112,10 @@ def find_critical(psi, R, Z, inside_limiter, sign_ip, n_x_max: int = 4,
     x_pts = jnp.zeros((n_x_max, 3))
     valid = jnp.zeros((n_x_max,), dtype=bool)
 
+    x_ij = jnp.zeros((n_x_max, 2), dtype=jnp.int32)
+
     def take_one(k, carry):
-        work, x_pts, valid = carry
+        work, x_pts, valid, x_ij = carry
         ix = jnp.argmax(work)
         ok = work[ix] > -1e29
         ii = ix // nZ_i
@@ -123,7 +125,18 @@ def find_critical(psi, R, Z, inside_limiter, sign_ip, n_x_max: int = 4,
             Z[1:-1][jj] + d_z.ravel()[ix],
             psi_s.ravel()[ix],
         ])
-        return work.at[ix].set(-1e30), x_pts.at[k].set(pt), valid.at[k].set(ok)
+        return (
+            work.at[ix].set(-1e30), x_pts.at[k].set(pt), valid.at[k].set(ok),
+            x_ij.at[k].set(jnp.array([ii + 1, jj + 1], dtype=x_ij.dtype)),
+        )
 
-    _, x_pts, valid = lax.fori_loop(0, n_x_max, take_one, (work, x_pts, valid))
-    return has_axis, R_A, Z_A, psi_A, x_pts, valid
+    _, x_pts, valid, x_ij = lax.fori_loop(0, n_x_max, take_one, (work, x_pts, valid, x_ij))
+    return has_axis, R_A, Z_A, psi_A, x_pts, valid, x_ij
+
+
+def find_critical_nodes(psi, R, Z, inside_limiter, sign_ip, n_x_max: int = 4,
+                        x_search_region=None):
+    """``find_critical`` plus the full-grid node ``(i, j)`` of each X-point."""
+    return find_critical(
+        psi, R, Z, inside_limiter, sign_ip, n_x_max=n_x_max, x_search_region=x_search_region,
+    )

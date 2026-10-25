@@ -735,6 +735,7 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
                 print(f"step failed at {state.t_ms:.2f} ms: {exc}", flush=True)
             break
         walls.append(time.perf_counter() - tic)
+        r.t_step_ms = walls[-1] * 1.0e3
         if save_dir is not None:
             for t_s in save_at:
                 if t_prev < float(t_s) <= state.t_ms + 1e-9:
@@ -858,16 +859,25 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
     traces = [(float(r.t_ms), getattr(r, "outer_trace", None)) for r in out["stepper"].rows]
     traces = [(t, tr) for t, tr in traces if tr is not None]
     if traces:
-        lines = ["t_ms,k,res,d_ip,d_ax,n_mask"]
+        extra = "res_psi" in traces[0][1]
+        lines = ["t_ms,k,res,d_ip,d_ax,n_mask" + (
+            ",res_psi,res_cur,res_ff,n_flip,lim_idx,strict" if extra else "")]
         for t_ms, tr in traces:
             res = np.asarray(tr["res"])
             for k in range(res.size):
                 if not np.isfinite(res[k]):
                     continue
-                lines.append(
+                row = (
                     f"{t_ms:.6g},{k},{res[k]:.6e},{float(tr['d_ip'][k]):.6e},"
                     f"{float(tr['d_ax'][k]):.6e},{int(tr['n_mask'][k])}"
                 )
+                if extra:
+                    row += (
+                        f",{float(tr['res_psi'][k]):.6e},{float(tr['res_cur'][k]):.6e},"
+                        f"{float(tr['res_ff'][k]):.6e},{int(tr['n_flip'][k])},"
+                        f"{int(tr['lim_idx'][k])},{int(tr['strict'][k])}"
+                    )
+                lines.append(row)
         (od / "outer_trace.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     import pandas as pd
     pb = out["ctx"].get("phase_b")
