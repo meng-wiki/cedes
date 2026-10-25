@@ -12,7 +12,7 @@ from cedes.constants import TWOPI
 from cedes.cde.solver import (
     dirichlet_u, edge_flux, ffprime_nodes, half_fluxes, linear_response_jit,
 )
-from cedes.equilibrium.boundary import lcfs_and_mask, limiter_rays
+from cedes.equilibrium.boundary import lcfs_and_mask, limiter_rays, refine_visible
 from cedes.equilibrium.critical import find_critical
 from cedes.equilibrium.geometry import geometry_from_equilibrium
 from cedes.equilibrium.globals import beta_poloidal, internal_inductance, shape_of_lcfs
@@ -656,8 +656,87 @@ def remap_on_contact(state, trial_geo, r: float):
     return u_new, ff_new
 
 
-def _contact_pin(state, tables):
-    """Limiter set for this step. A new contact is kept only if it clears the old one."""
+def visibility_spec(cfg, t_ms: float):
+    """Finer limiter-ray recheck. Missing block, or a step before ``from_ms``, returns None.
+
+    None keeps ``_contact_pin`` on the 16-point path. The block is read from the
+    step config, which still carries a top-level ``equilibrium`` mapping.
+    """
+    block = cfg.get("equilibrium", "limiter_visibility", default=None)
+    if block in (None, False) or (isinstance(block, str) and str(block).lower() in ("off", "none", "false")):
+        return None
+    if not isinstance(block, dict):
+        raise ValueError("equilibrium.limiter_visibility must be a mapping")
+    if float(t_ms) + 1e-9 < float(block.get("from_ms", 0.0)):
+        return None
+    return {
+        "top_k": int(block.get("top_k", 16)),
+        "n_fine": int(block.get("n_fine", 256)),
+        "rounds": int(block.get("rounds", 4)),
+    }
+
+
+def _refine_contact(psi, tables, sign_ip, chosen, refine):
+    """256-point recheck of the limiter set this step will actually use.
+
+    ``keep_previous_contact`` can freeze a set the fresh 16-point ray would
+    already reject. The recheck runs on that chosen set. A sample that fails
+    the fine ray is dropped; if every sample fails, the original set is kept.
+    The contact index changes only when it was one of the dropped samples.
+    """
+    mask, idx = chosen
+    mask = np.asarray(mask, dtype=bool).copy()
+    samples = np.asarray(tables.limiter_samples)
+    loc0 = jax.device_get(_locate_pinned_jit(
+        jnp.asarray(psi), tables, float(sign_ip), jnp.asarray(mask)))
+    empty = {
+        "t_ms": float("nan"), "n_rejected": 0,
+        "R": float("nan"), "Z": float("nan"), "dpsi_B": 0.0,
+    }
+    if not bool(loc0[0]):
+        return (mask, int(idx)), empty
+    R_A, Z_A, psi_A, psi_B0 = (float(loc0[1]), float(loc0[2]), float(loc0[3]), float(loc0[4]))
+    cleaned = np.asarray(jax.device_get(refine_visible(
+        jnp.asarray(mask), jnp.asarray(psi), tables.R, tables.Z, jnp.asarray(samples),
+        R_A, Z_A, psi_A, float(sign_ip),
+        int(refine["top_k"]), int(refine["n_fine"]), int(refine["rounds"]),
+    )), dtype=bool)
+    if not np.any(cleaned):
+        cleaned = mask
+    if 0 <= int(idx) < cleaned.size and bool(cleaned[int(idx)]):
+        new_idx = int(idx)
+    else:
+        flux = np.asarray(_sample_psi_jit(
+            jnp.asarray(psi), tables.R, tables.Z, samples[:, 0], samples[:, 1]))
+        scored = np.where(cleaned, float(sign_ip) * flux, -1.0e30)
+        new_idx = int(np.argmax(scored))
+    loc1 = jax.device_get(_locate_pinned_jit(
+        jnp.asarray(psi), tables, float(sign_ip), jnp.asarray(cleaned)))
+    psi_B1 = float(loc1[4]) if bool(loc1[0]) else psi_B0
+    rejected = mask & ~cleaned
+    n_rej = int(np.count_nonzero(rejected))
+    if n_rej:
+        flux = np.asarray(_sample_psi_jit(
+            jnp.asarray(psi), tables.R, tables.Z, samples[:, 0], samples[:, 1]))
+        scored = np.where(rejected, float(sign_ip) * flux, -1.0e30)
+        k = int(np.argmax(scored))
+        r_rej, z_rej = float(samples[k, 0]), float(samples[k, 1])
+    else:
+        r_rej = z_rej = float("nan")
+    row = {
+        "t_ms": float("nan"), "n_rejected": n_rej,
+        "R": r_rej, "Z": z_rej, "dpsi_B": float(psi_B0 - psi_B1),
+    }
+    return (cleaned, new_idx), row
+
+
+def _contact_pin(state, tables, refine=None, vis_out=None):
+    """Limiter set for this step. A new contact is kept only if it clears the old one.
+
+    ``refine is None`` (no ``limiter_visibility`` block, or before ``from_ms``)
+    returns the same set as the 16-point path. A mapping runs the 256-point
+    recheck on the set chosen above, including one held over from a contact remap.
+    """
     ie = np.asarray(state.I_e)
     if ie.size < 14 or getattr(tables, "limiter_samples", None) is None:
         return None
@@ -688,8 +767,13 @@ def _contact_pin(state, tables):
     if np.isfinite(until) and float(state.t_ms) < until - 1e-9 and prev >= 0 and prev_ok is not None:
         g = limiter_gap(psi, tables, float(_Z_A), float(psi_A), float(psi_B), float(state.sign_ip))
         if not (g < float(getattr(state, "contact_hold_gap", -0.02))):
-            return np.asarray(prev_ok, dtype=bool), int(prev)
-    return chosen
+            chosen = (np.asarray(prev_ok, dtype=bool), int(prev))
+    if refine is None:
+        return chosen
+    refined, row = _refine_contact(psi, tables, float(state.sign_ip), chosen, refine)
+    if vis_out is not None:
+        vis_out.append(row)
+    return refined
 
 
 def _committed_mask(state, tables, lim_pin):
@@ -945,7 +1029,12 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     rho_ch_prev = _rho_channels_prev(state, tables, channels) if knobs.get("ts_chord") is not None else None
     check_cont = bool(cfg.get("solver", "continuity_check", default=False))
     freeze_mask = bool(cfg.get("solver", "freeze_mask", default=False))
-    lim_pin = _contact_pin(state, tables)
+    vis = visibility_spec(cfg, t_next)
+    vis_out = []
+    lim_pin = _contact_pin(state, tables) if vis is None else _contact_pin(state, tables, vis, vis_out)
+    vis_row = vis_out[0] if vis_out else None
+    if vis_row is not None:
+        vis_row["t_ms"] = float(t_next)
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
         t_kin=t_kin, t_cq=t_cq, post_cq=post_cq,
@@ -974,6 +1063,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         gap_b=gap["gap_b"], gap_e=gap["gap_e"], gap_in=gap["gap_in"],
         gap_frozen=gap["gap_frozen"], gap_bias=gap["gap_bias"], gap_hist=gap["gap_hist"],
         gap_row=gap["gap_row"],
+        vis_row=vis_row,
     )
 
 
@@ -1647,6 +1737,8 @@ def _finish(ctx, state, ev, outer, mix):
     rec.diverted = bool(out.diverted)
     if getattr(ctx, "gap_row", None) is not None:
         rec.gap_row = ctx.gap_row
+    if getattr(ctx, "vis_row", None) is not None:
+        rec.vis_row = ctx.vis_row
     info = getattr(ctx, "remap_info", None)
     if info is not None:
         rec.remap_r = float(info["r"])
