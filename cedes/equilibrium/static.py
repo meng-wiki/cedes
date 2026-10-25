@@ -46,13 +46,26 @@ class EqResult:
     v_vs: float | None = None
 
 
+def _solver_resident(sol: PoissonSolver) -> PoissonSolver:
+    """Keep the DST factors on the default device so a GPU step does not re-upload them."""
+    if jax.default_backend() == "cpu":
+        return sol
+    def put(a):
+        return jax.device_put(jnp.asarray(a))
+    return PoissonSolver(
+        Q=put(sol.Q), Tinv=put(sol.Tinv), alpha=put(sol.alpha), beta=put(sol.beta),
+        R_in=put(sol.R_in), c=float(sol.c), dR=float(sol.dR), dZ=float(sol.dZ),
+        nR=int(sol.nR), nZ=int(sol.nZ),
+    )
+
+
 def solver_for(tables) -> PoissonSolver:
     R = np.asarray(tables.R)
     Z = np.asarray(tables.Z)
-    key = (int(R.size), int(Z.size), float(R[0]), float(R[-1]), float(Z[0]), float(Z[-1]))
+    key = (jax.default_backend(), int(R.size), int(Z.size), float(R[0]), float(R[-1]), float(Z[0]), float(Z[-1]))
     sol = _SOLVERS.get(key)
     if sol is None:
-        sol = PoissonSolver.build(R, Z)
+        sol = _solver_resident(PoissonSolver.build(R, Z))
         _SOLVERS[key] = sol
     return sol
 
