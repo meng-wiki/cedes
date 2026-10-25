@@ -42,7 +42,7 @@ class Config:
     @classmethod
     def load(cls, path: str | Path, sets: list[str] | None = None) -> "Config":
         path = Path(path)
-        raw = yaml.safe_load(path.read_text())
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         for item in sets or []:
             key, _, val = item.partition("=")
             apply_set(raw, key.strip(), val.strip())

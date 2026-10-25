@@ -119,6 +119,9 @@ class StepRecord:
     ip_target: float = float("nan")
     # Z_A was a boundary value and v_vs is the voltage the circuit needed.
     vs_hold: bool = False
+    # Every Newton of this step, including trials the outer iteration rejected.
+    n_gmres_tot: int = 0
+    n_eval_tot: int = 0
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -270,6 +273,14 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     """
     if run_mode(cfg) == "predictive":
         experiment = without_ip(experiment)
+    engine = str(cfg.get("solver", "engine", default="host")).strip().lower()
+    if engine not in ("host", "jax"):
+        raise ValueError(f"solver.engine must be host or jax, got {engine!r}")
+    if engine == "jax" and str(cfg.get("solver", "outer", default="legacy")) == "anderson":
+        from cedes.coupling.jstep import advance_jax
+        return advance_jax(
+            state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extrapolate, voltages,
+        )
     ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages)
     mode = str(cfg.get("solver", "outer", default="legacy"))
     if mode == "legacy":
@@ -610,10 +621,20 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         I_known, V_e, turns, I_e.size, n_known, voltages)
     channels = ts_channels(cfg)
     # ρ of the chord is the equilibrium already committed in ``state``, not the one this step solves.
-    rho_ch_prev = _rho_channels_prev(state, tables, channels) if knobs.get("ts_chord") is not None else None
+    # A JAX step stores that result; the host engine never sets the cache, so this branch is idle there.
+    has_c = bool(getattr(state, "has_c", False))
+    if knobs.get("ts_chord") is not None and has_c:
+        rho_ch_prev = np.asarray(state.rho_ch_c, dtype=np.float64)
+    elif knobs.get("ts_chord") is not None:
+        rho_ch_prev = _rho_channels_prev(state, tables, channels)
+    else:
+        rho_ch_prev = None
     check_cont = bool(cfg.get("solver", "continuity_check", default=False))
     freeze_mask = bool(cfg.get("solver", "freeze_mask", default=False))
-    lim_pin = _contact_pin(state, tables)
+    if has_c:
+        lim_pin = (np.asarray(state.lim_ok_c, dtype=bool), int(state.lim_idx_c))
+    else:
+        lim_pin = _contact_pin(state, tables)
     return SimpleNamespace(
         tables=tables, solver=solver, cfg=cfg, dt_ms=float(dt_ms), sign=sign, t_next=t_next,
         t_kin=t_kin, t_cq=t_cq, post_cq=post_cq,
@@ -630,7 +651,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
-        ipbc=ipbc, n_lam_reject=0, n_geom_reject=0,
+        ipbc=ipbc, n_lam_reject=0, n_geom_reject=0, n_gmres_tot=0, n_eval_tot=0,
         w_ff=_window_ff_weight(cfg, state, t_next, _handover_weight(cfg, state, t_next)),
         z_ref=float(vs_cfg.get("z_ref_m", 0.0)),
         lim_pin=lim_pin,
@@ -638,7 +659,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         freeze_mask=freeze_mask,
         picard_only=bool(cfg.get("solver", "picard_only", default=False)),
         continuity=check_cont,
-        rout_prev=_rout_of_state(state, tables) if check_cont else float("nan"),
+        rout_prev=(float(state.rout_c) if has_c else _rout_of_state(state, tables)) if check_cont else float("nan"),
     )
 
 
@@ -803,6 +824,8 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         R_ref=float(R_A), solver=ctx.solver, vs=ctx.vs_newton,
         vs_hold=(ctx.vs_mode == "hold"),
     )
+    ctx.n_gmres_tot = int(getattr(ctx, "n_gmres_tot", 0)) + int(out.n_gmres)
+    ctx.n_eval_tot = int(getattr(ctx, "n_eval_tot", 0)) + int(getattr(out, "n_eval", 0))
     rms = _residual_rms(out)
     inexact = newton_iter is not None and out.has_axis and np.isfinite(out.Ip)
     # The separatrix is discontinuous, so the inexact Newton often stalls
@@ -1239,6 +1262,8 @@ def _finish(ctx, state, ev, outer, mix):
         post_cq=bool(getattr(ctx, "post_cq", False)),
         rho_mix=float(rho_mix if (saw_hit or ctx.saw["mode"] == "clamp") else 0.0), rho_q1=float(rho_q1), s1=float(s1),
         s_pol=float(poloidal_area(geo.V, geo.R_geo_s)),
+        n_gmres_tot=int(getattr(ctx, "n_gmres_tot", 0)),
+        n_eval_tot=int(getattr(ctx, "n_eval_tot", 0)),
     )
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
                    "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),
