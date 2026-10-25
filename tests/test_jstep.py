@@ -12,10 +12,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cedes.config import Config
+from cedes.config import Config, apply_set
 from cedes.coupling.state import State
 from cedes.coupling.step import StepError, advance
-from cedes.startup.replay import phase_config
+from cedes.startup.replay import phase_config, replay_advance
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -139,6 +139,81 @@ def test_one_step_matches_the_host(bundles, orth):
             assert not bad, f"{label} {orth} loose: {bad}"
             loose_names.append(label)
     assert len(loose_names) <= 1, f"{orth} outer-count mismatches: {loose_names}"
+
+
+def _apply_sets(scfg: Config, spec: str) -> Config:
+    raw = copy.deepcopy(scfg.raw)
+    for item in spec.split(","):
+        key, _, val = item.partition("=")
+        apply_set(raw, key.strip(), val.strip())
+    return Config(raw=raw, root=scfg.root)
+
+
+def _row5(host_s, host_r, other_s, other_r) -> list[str]:
+    """7.1 row 5: M1 tight against host tight. Returns the quantities past the gate."""
+    bad = []
+    ip = abs(host_r.Ip - other_r.Ip) / max(abs(host_r.Ip), 1.0)
+    if ip > 4e-4:
+        bad.append(f"Ip {ip:.3e}")
+    for name in ("R_A", "Z_A"):
+        d = abs(getattr(host_r, name) - getattr(other_r, name))
+        if d > 2e-4:
+            bad.append(f"{name} {d:.3e}")
+    if abs(host_r.lam - other_r.lam) > 2e-3:
+        bad.append(f"lam {abs(host_r.lam - other_r.lam):.3e}")
+    for name in ("R_in", "R_out"):
+        d = abs(getattr(host_r, name) - getattr(other_r, name))
+        if d > 1e-3:
+            bad.append(f"{name} {d:.3e}")
+    dff = _rel(host_s.ffprime, other_s.ffprime)
+    if dff > 3e-3:
+        bad.append(f"ff {dff:.3e}")
+    return bad
+
+
+def _replay(ctx, cfg, state):
+    st = copy.deepcopy(state)
+    try:
+        return replay_advance(
+            st, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+            cfg, ctx["R_phys"], 1.0, "none")
+    except StepError as exc:
+        pytest.fail(str(exc))
+
+
+@pytest.fixture(scope="module")
+def tight_600(bundles):
+    """Host tight, old-JAX tight and M1 tight, one step from state_600.65."""
+    cfg, ctx = bundles[14794]
+    state = State.load(_resolve(ROOT / "runs/r2_h14794/state_600"))
+    scfg = _phase(cfg, float(state.t_ms))
+    tight = "solver.tol=1e-10,solver.outer_tol=1e-5,solver.outer_max_iter=60"
+    host = _replay(ctx, _apply_sets(scfg, tight), state)
+    jax = _replay(ctx, _apply_sets(scfg, "solver.engine=jax," + tight), state)
+    m1 = _replay(ctx, _apply_sets(
+        scfg, "solver.engine=jax,solver.implicit_ff=on,solver.jax_gmres_restart=16," + tight), state)
+    return host, jax, m1
+
+
+@pytest.mark.slow
+def test_old_jax_tight_inside_host_tight_at_state_600(tight_600):
+    """Case-1 control: old JAX tight stays inside 7.1 row 5 at 600.65 ms."""
+    (h_s, h_r), (j_s, j_r), _m1 = tight_600
+    bad = _row5(h_s, h_r, j_s, j_r)
+    assert not bad, bad
+
+
+@pytest.mark.slow
+@pytest.mark.xfail(
+    strict=True,
+    reason="case 1 at state_600.65: M1 tight R_A is 3.33e-4 m from host tight, "
+           "past 2e-4 m. implicit_ff stays off and no M1 shot is run",
+)
+def test_m1_tight_matches_host_tight_at_state_600(tight_600):
+    """The state from A3 case 1. Expected to fail until the implicit-FF step matches."""
+    (h_s, h_r), _jax, (m_s, m_r) = tight_600
+    bad = _row5(h_s, h_r, m_s, m_r)
+    assert not bad, bad
 
 
 def test_resample_matches_its_numpy_pchip():

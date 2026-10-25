@@ -154,6 +154,34 @@ def _jit_coupled(
     return extras, nrm, n_it, ng, done, n_ev
 
 
+@partial(
+    jax.jit,
+    static_argnames=("max_iter", "restart", "nRi", "nZi", "n_U", "n_k", "n_e", "n_circ", "n_y", "vs_idx", "vs_hold"),
+)
+def _jit_coupled_frac(
+    tables, spec, solver, k, u, M_ee, M_ey,
+    I_e_prev, I_k_next, Iy_n, V_e, R_e,
+    psi_pl, lam, Iy_star, psi_s, dt, a0, a1, sign_ip, tol,
+    R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts, vs_turns, vs_p, lim_ok, cand,
+    max_iter, restart, nRi, nZi, n_U, n_k, n_e, n_circ, n_y, vs_idx, vs_hold,
+):
+    """Fractional-coverage residual. The hard ``_jit_coupled`` body is left untouched."""
+    eval_fn, pack, predict = make_coupled_eval(
+        tables, spec, solver, k, u, M_ee, M_ey,
+        I_e_prev, I_k_next, Iy_n, V_e, R_e,
+        psi_s, dt, a0, a1, sign_ip,
+        n_U, n_k, n_e, n_circ, n_y, nRi, nZi,
+        R_A, Z_A, psi_A, psi_B, mask, diverted, x_pts,
+        vs=None if vs_idx < 0 else (vs_idx, vs_turns, vs_p), lim_ok=lim_ok,
+        vs_hold=vs_hold, cand=cand, frac=True,
+    )
+    x0 = pack(psi_pl, lam, predict(Iy_star))
+    _x, _F, extras, nrm, n_it, ng, done, _rh, n_ev = newton_krylov(
+        eval_fn, x0, nRi * nZi, max_iter, tol, restart=restart,
+    )
+    return extras, nrm, n_it, ng, done, n_ev
+
+
 def solve_coupled(
     tables, spec: ProfileSpec, *,
     psi_pl, psi_pl_prev, lam, I_e, I_known_next, V_e, R_e,
@@ -194,7 +222,9 @@ def solve_coupled(
     I_k = np.asarray(I_known_next, dtype=np.float64).ravel()
     if I_k.size < k.size:
         I_k = np.pad(I_k, (0, k.size - I_k.size))
-    extras, nrm, n_it, ng, done, n_ev = _jit_coupled(
+    frac = bool(boundary.get("frac", False)) and boundary.get("cand") is not None
+    coupled = _jit_coupled_frac if frac else _jit_coupled
+    common = (
         tables, spec, solver,
         jnp.asarray(k), jnp.asarray(u),
         jnp.asarray(tables.M_ee), jnp.asarray(tables.M_ey),
@@ -209,11 +239,17 @@ def solve_coupled(
         1.0 if vs is None else float(vs[1]),
         jnp.zeros(0) if vs is None else jnp.asarray(vs[2]),
         None if boundary.get("lim_ok") is None else jnp.asarray(boundary["lim_ok"]),
+    )
+    tail = (
         int(max_iter), int(restart), nRi, nZi,
         int(u.size), int(k.size), int(I_e.size), int(n_circ), n_y,
         -1 if vs is None else int(vs[0]),
         bool(vs_hold and vs is not None),
     )
+    if frac:
+        extras, nrm, n_it, ng, done, n_ev = coupled(*common, jnp.asarray(boundary["cand"]), *tail)
+    else:
+        extras, nrm, n_it, ng, done, n_ev = coupled(*common, *tail)
     extras, nrm, n_it, ng, done, n_ev = jax.device_get((extras, nrm, n_it, ng, done, n_ev))
     out = _result_from(extras, nrm, n_it, done)
     out.n_gmres = int(ng)

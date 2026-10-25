@@ -206,7 +206,7 @@ def _micro(ctx, state) -> dict:
         psi_j, tables.R, tables.Z, tables.inside_limiter, float(state.sign_ip),
         x_search_region=tables.x_search_region,
     ))
-    has, r_a, z_a, psi_a, xpts, valid = crit()
+    has, r_a, z_a, psi_a, xpts, valid, _x_ij = crit()
     _ready((has, r_a, z_a, psi_a))
     lcfs = jax.jit(lambda: lcfs_and_mask(
         psi_j, tables.R, tables.Z, tables.inside_limiter, tables.limiter_samples,
