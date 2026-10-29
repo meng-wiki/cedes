@@ -122,6 +122,18 @@ class StepRecord:
     # Every Newton of this step, including trials the outer iteration rejected.
     n_gmres_tot: int = 0
     n_eval_tot: int = 0
+    ti0: float = float("nan")
+    te_avg: float = float("nan")
+    ti_avg: float = float("nan")
+    w_th: float = float("nan")
+    p_oh_int: float = float("nan")
+    p_ei: float = float("nan")
+    p_rad: float = float("nan")
+    p_edge: float = float("nan")
+    chi_e_mid: float = float("nan")
+    chi_i_mid: float = float("nan")
+    temp_res: float = float("nan")
+    tau_e_dyn_ms: float = float("nan")
 
 
 _sigma = jax.jit(sauter_sigma, static_argnames=("kind",))
@@ -544,12 +556,16 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     knobs = _knobs(cfg, t_kin)
     coeff = coeff_from_cfg(cfg)
     knobs["zeff"] = zeff_of(coeff)
+    from cedes.transport.temperature_config import temperature_settings
+    temp = temperature_settings(cfg, t_kin)
     predictive = run_mode(cfg) == "predictive"
+    closure_scalar = None
     spec = None if predictive else fit_spec(cfg, t_next)
     fit_st = None
     i_ni = 0.0
     if predictive:
         cl = load_closure(cfg.path(cfg.get("closure", "params", default="configs/closure_14795.yaml")))
+        closure_scalar = cl.scalar
         x = cl.predict(experiment, t_next, ts_pt)
         fit_st = FitState(x=x, e_f=float("nan"))
         knobs["sigma_scale"] = float(cfg.get("closure", "sigma_base", default=1.0))
@@ -581,7 +597,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     alpha_te = require_alpha(knobs["alpha_te"], "alpha_te")
     require_alpha(knobs["alpha_ne"], "alpha_ne")
     beta_te = require_beta(knobs["beta_te"], "beta_te")
-    ohmic = knobs["te_shape"] == "ohmic"
+    ohmic = knobs["te_shape"] == "ohmic" and temp["model"] != "evolve"
     f_start = state.te_shape
     if ohmic and f_start is None:
         f_start = _analytic_shape(alpha_te, beta_te)
@@ -634,6 +650,8 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         rho_ch_prev = _rho_channels_prev(state, tables, channels)
     else:
         rho_ch_prev = None
+    if temp["model"] == "evolve":
+        _check_temperature(cfg, knobs, ec_heat, spec, closure_scalar, state)
     check_cont = bool(cfg.get("solver", "continuity_check", default=False))
     freeze_mask = bool(cfg.get("solver", "freeze_mask", default=False))
     if has_c:
@@ -651,6 +669,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
         knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
+        temp=temp, temp_evolve=(temp["model"] == "evolve"),
         ni_src=parse_sources(cfg.get("ni_source", default=None)),
         bootstrap=_bootstrap_cfg(cfg), bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
@@ -679,6 +698,219 @@ def _evaluate(ctx, state, psi_pl, I_e_iter, ff_s, ff_y, guess, extrapolate, newt
     if pre is None:
         pre = _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y)
     return _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter)
+
+
+def _flatten_temperature(kin, geo, rho_mix, temp) -> None:
+    """Kadomtsev crash: flatten nT at constant density, so the thermal energy is kept."""
+    ne = np.asarray(kin["ne"], dtype=np.float64)
+    te = flatten(ne * np.asarray(kin["Te"], dtype=np.float64), geo.V, geo.rho, rho_mix)
+    ti = flatten(ne * np.asarray(kin["Ti"], dtype=np.float64), geo.V, geo.rho, rho_mix)
+    te = te / np.maximum(ne, 1.0)
+    ti = ti / np.maximum(ne, 1.0)
+    te[-1] = float(temp["te_edge"])
+    ti[-1] = float(temp["ti_edge"])
+    kin["Te"], kin["Ti"] = te, ti
+    kin["te0"] = float(te[0])
+
+
+def _temperature_accounts(ctx, state, geo, kin, shape, ohm, dt_ms, ev):
+    """Thermal energy, the dynamic confinement time, and the fields committed on the state."""
+    from cedes.constants import E_CHARGE
+    from cedes.transport.chi_models import tau_scaling
+    from cedes.transport.energy import cell_volume, species
+    temp = ctx.temp
+    diag = ev["pre"].get("temp_diag") or {}
+    dV = np.asarray(cell_volume(geo.V_half), dtype=np.float64)
+    te = np.asarray(kin["Te"], dtype=np.float64)[:-1]
+    ti = np.asarray(kin["Ti"], dtype=np.float64)[:-1]
+    ne = np.asarray(kin["ne"], dtype=np.float64)[:-1]
+    _nh, _nb, n_i, _sz = species(float(ctx.knobs["zeff"]), float(ctx.knobs["z_imp"]))
+    w_th = 1.5 * E_CHARGE * float(np.sum((ne * te + n_i * ne * ti) * dV))
+    if state.te is not None and state.ne_c is not None and state.V_half_c is not None:
+        d_old = np.asarray(cell_volume(state.V_half_c), dtype=np.float64)
+        w_old = 1.5 * E_CHARGE * float(np.sum(
+            (np.asarray(state.ne_c)[:-1] * np.asarray(state.te)[:-1]
+             + n_i * np.asarray(state.ne_c)[:-1] * np.asarray(state.ti)[:-1]) * d_old
+        ))
+    else:
+        w_old = w_th
+    dt_s = float(dt_ms) * 1.0e-3
+    p_oh = float(diag.get("p_oh_full", ohm.p_ohm))
+    if not np.isfinite(p_oh):
+        p_oh = float(ohm.p_ohm)
+    dwdt = (w_th - w_old) / max(dt_s, 1.0e-12)
+    tau_e_ms = 1.0e3 * w_th / max(p_oh, 1.0)
+    tau_dyn = 1.0e3 * w_th / max(p_oh - dwdt, 1.0)
+    vol = float(np.sum(dV))
+    te_avg = float(np.sum(te * dV) / max(vol, 1.0e-30))
+    ti_avg = float(np.sum(ti * dV) / max(vol, 1.0e-30))
+    chi_amp = float(state.chi_amp) if np.isfinite(getattr(state, "chi_amp", np.nan)) else 1.0
+    if temp["chi_model"] == "scaled_shape" and not ctx.post_cq:
+        B = abs(float(np.asarray(geo.F)[geo.rho.size // 2]) / max(float(np.asarray(geo.R_geo_s)[geo.rho.size // 2]), 0.05))
+        R = float(np.asarray(geo.R_geo_s)[geo.rho.size // 2])
+        a = 0.5 * (float(geo.R_out) - float(geo.R_in))
+        nbar = float(np.sum(ne * dV) / max(vol, 1.0e-30))
+        tau = tau_scaling(
+            temp["scaling"], abs(float(np.asarray(geo.I_enc)[-1])),
+            B, R, a, float(shape["kappa"]), nbar, max(p_oh - dwdt, 1.0),
+            A=float(temp["A_main"]), H=1.0,
+        )
+        ratio = w_th / max(float(temp["H"]) * tau * max(p_oh - dwdt, 1.0), 1.0)
+        chi_amp *= float(np.clip(ratio ** float(temp["gamma"]), 0.8, 1.25))
+    state_fields = dict(
+        te=np.asarray(kin["Te"], dtype=np.float64),
+        ti=np.asarray(kin["Ti"], dtype=np.float64),
+        ne_c=np.asarray(kin["ne"], dtype=np.float64),
+        V_half_c=np.asarray(geo.V_half, dtype=np.float64),
+        chi_amp=float(chi_amp),
+        t_temp_on_ms=float(state.t_temp_on_ms) if np.isfinite(getattr(state, "t_temp_on_ms", np.nan)) else float(ctx.t_next),
+        temp_init=str(getattr(state, "temp_init", "") or ""),
+    )
+    rec_fields = dict(
+        ti0=float(np.asarray(kin["Ti"])[0]),
+        te_avg=te_avg, ti_avg=ti_avg, w_th=float(w_th),
+        p_oh_int=float(diag.get("p_oh", np.nan)),
+        p_ei=float(diag.get("p_ei", np.nan)),
+        p_rad=float(diag.get("p_rad", np.nan)),
+        p_edge=float(diag.get("p_edge", np.nan)),
+        chi_e_mid=float(diag.get("chi_e_mid", np.nan)),
+        chi_i_mid=float(diag.get("chi_i_mid", np.nan)),
+        temp_res=float(diag.get("temp_res", np.nan)),
+        tau_e_dyn_ms=float(tau_dyn),
+    )
+    profile = {
+        "Ti": np.asarray(kin["Ti"], dtype=np.float64),
+        "chi_e": np.asarray(diag.get("chi_e", np.zeros(geo.rho.size - 1)), dtype=np.float64),
+        "chi_i": np.asarray(diag.get("chi_i", np.zeros(geo.rho.size - 1)), dtype=np.float64),
+        "q_oh": np.asarray(diag.get("q_oh", np.zeros(geo.rho.size - 1)), dtype=np.float64),
+    }
+    return float(w_th), float(tau_e_ms), state_fields, rec_fields, profile
+
+
+def _check_temperature(cfg, knobs, ec_heat, spec, closure_scalar, state) -> None:
+    """``evolve`` predicts temperature. These inputs would put Thomson Te back in."""
+    if ec_heat["enabled"]:
+        raise ValueError(
+            "ec_heating.enabled cannot be combined with transport.temperature.model evolve; "
+            "auxiliary heating is 0"
+        )
+    if spec is not None and spec.scalar == "chi_shape":
+        raise ValueError("ip_fit.scalar chi_shape cannot be combined with transport.temperature.model evolve")
+    if closure_scalar == "chi_shape":
+        raise ValueError("closure scalar chi_shape cannot be combined with transport.temperature.model evolve")
+    if knobs["te0_override"] == knobs["te0_override"]:
+        raise ValueError("te0_override cannot be set when transport.temperature.model is evolve")
+    if str(cfg.get("solver", "engine", default="host")).lower() == "jax":
+        raise ValueError("solver.engine jax does not run transport.temperature.model evolve in this round")
+    missing = [name for name in ("te", "ti", "ne_c", "V_half_c") if getattr(state, name, None) is None]
+    if missing:
+        raise StepError(
+            "temperature model evolve needs "
+            + ", ".join(missing)
+            + " on the state; the steady initialisation did not run"
+        )
+
+
+def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask, lim_ok,
+                        sign, ff_s, ff_y, rho_ts, inside, s_ch, rho_ch, kin_knobs):
+    """Energy equation in place of the prescribed Te. Density still comes from ``kinetic_at``."""
+    from cedes.transport.energy import floor_density, run_energy
+    from cedes.transport.ohmic_shape import OhmicShape, enclosed_ohmic_power
+    from cedes.transport.prescribed import kinetic_evolved
+    dt_ms, knobs = ctx.dt_ms, ctx.knobs
+    temp = ctx.temp
+    kin_in = ctx.kin_state
+    # The existing density path. Its Te is discarded; te_target below is taken from the Thomson sample.
+    kin_ne = kinetic_at(
+        geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
+        kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
+    )
+    ne = np.asarray(floor_density(kin_ne["ne"], geo.V, float(temp["ne_floor_frac"])))
+    kin_old = dict(kin_ne)
+    kin_old["Te"] = np.asarray(state.te, dtype=np.float64)
+    kin_old["Ti"] = np.asarray(state.ti, dtype=np.float64)
+    kin_old["ne"] = ne
+    sigma_old = _sigma_of(kin_old, geo, knobs, ctx.coeff, ctx.cfg)
+    fit_enc = fit_src = None
+    if ctx.i_ni != 0.0:
+        enc_shape = None
+        if ctx.spec is not None and getattr(ctx.spec, "profile", "") == "current":
+            q = np.asarray(half_fluxes(geo.K_half, np.asarray(state.u, dtype=np.float64), geo.h))
+            enc_shape = np.concatenate([[0.0], 0.5 * (q[1:] + q[:-1]), [q[-1]]])
+            enc_shape = enc_shape * (1.0 if float(q[-1]) >= 0.0 else -1.0)
+        fit_enc, fit_src = fitted_ni(
+            ctx.spec, geo.rho, geo.F, geo.V, geo.R_geo_s, ctx.i_ni, sigma=sigma_old, enc_shape=enc_shape,
+        )
+    ni_enc = None if fit_enc is None else np.asarray(fit_enc, dtype=np.float64)
+    for c in ctx.ni_src:
+        e = ni_enclosed(geo.rho, c["I_A"], c["kind"], c["rho0"], c["width"])
+        ni_enc = e if ni_enc is None else ni_enc + e
+    I_bs = None
+    if ctx.bootstrap is not None:
+        I_bs = _bootstrap_enclosed(ctx, geo, kin_old)
+        ni_enc = I_bs if ni_enc is None else ni_enc + I_bs
+    I_ind = np.abs(np.asarray(geo.I_enc, dtype=np.float64))
+    if ni_enc is not None:
+        I_ind = I_ind - np.asarray(ni_enc, dtype=np.float64)
+    dt_s = float(dt_ms) * 1.0e-3
+    beta = ((float(geo.Phi_b) - float(state.Phi_b)) / max(dt_s, 1.0e-6)) / (2.0 * max(float(state.Phi_b), 1.0e-12))
+    if ctx.post_cq:
+        Te = np.asarray(state.te, dtype=np.float64)
+        Ti = np.asarray(state.ti, dtype=np.float64)
+        sigma = sigma_old
+        z = np.zeros(geo.rho.size - 1)
+        diag = {
+            "p_oh": np.nan, "p_oh_full": np.nan, "p_ei": np.nan, "p_rad": np.nan, "p_edge": np.nan,
+            "temp_res": 0.0, "chi_e": z, "chi_i": z, "q_oh": z, "chi_e_mid": np.nan, "chi_i_mid": np.nan,
+        }
+    else:
+        settings = dict(temp)
+        settings["chi_c"] = float(knobs["chi_c"])
+        settings["chi_amp"] = float(state.chi_amp) if np.isfinite(getattr(state, "chi_amp", np.nan)) else 1.0
+        settings["rho_mix"] = float(ctx.rho_mix)
+        settings["ti_ratio"] = float(knobs["ti_over_te"])
+        settings["saw_mult"] = float(temp["saw_mult"]) if ctx.saw["mode"] != "off" else 1.0
+        Te, Ti, sigma, diag = run_energy(
+            geo.rho, geo.V, geo.V_half, geo.q, geo.G, geo.F, geo.inv_r2, geo.R_geo_s, geo.eps,
+            float(geo.Phi_b), 0.5 * (float(geo.R_out) - float(geo.R_in)), I_ind,
+            ne, np.asarray(state.te), np.asarray(state.ti), np.asarray(state.ne_c), np.asarray(state.V_half_c),
+            dt_s, beta, float(temp["te_edge"]), float(temp["ti_edge"]),
+            float(knobs["zeff"]), float(knobs["z_imp"]), ctx.coeff, float(knobs["sigma_scale"]), settings,
+            resistivity_kind=str(ctx.cfg.get("cde", "resistivity", default="sauter")),
+        )
+    kin = kinetic_evolved(
+        geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, sign, kin_in,
+        (state.s_ck, state.pprime_ck), rho_ts, Te, Ti, ne,
+    )
+    C = 2.0 * np.asarray(sigma) * geo.rho * geo.Phi_b / np.maximum(geo.F ** 2, 1e-8)
+    u_old = np.asarray(state.u, dtype=np.float64)
+    s_src = np.zeros_like(u_old) if fit_src is None else np.asarray(fit_src, dtype=np.float64)
+    for c in ctx.ni_src:
+        s_src = s_src + ni_source(geo.rho, geo.F, c["I_A"], c["kind"], c["rho0"], c["width"])
+    if I_bs is not None:
+        s_src = s_src + np.asarray(control_volume_source(geo.rho, I_bs, geo.F))
+    a0, a1, w0, w1, mass, a_conv = linear_response_jit(
+        jnp.asarray(C), jnp.asarray(geo.K_half), float(geo.F[-1]),
+        jnp.asarray(geo.rho), jnp.asarray(u_old), float(dt_s),
+        float(beta), jnp.asarray(s_src),
+    )
+    a0, a1, w0, w1, mass, a_conv = map(np.asarray, (a0, a1, w0, w1, mass, a_conv))
+    ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
+    prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
+    p_enc = enclosed_ohmic_power(geo.V, I_ind, np.asarray(sigma), geo.inv_r2)
+    ohm = OhmicShape(
+        theta=np.zeros_like(geo.rho), dtheta=np.zeros_like(geo.rho),
+        p_enc=p_enc, p_ohm=float(p_enc[-1]), g=np.ones_like(geo.rho),
+    )
+    return dict(
+        R_A=float(R_A), Z_A=float(Z_A), psi_A=float(psi_A), psi_B=float(psi_B),
+        mask=np.asarray(mask), diverted=np.asarray(diverted), lim_ok=np.asarray(lim_ok),
+        geo=geo, kin=kin, ohm=ohm,
+        a0=float(a0), a1=float(a1), w0=w0, w1=w1, mass=mass, a_conv=a_conv,
+        u_old=u_old, s_src=s_src, prof=prof, i_bs=0.0 if I_bs is None else float(I_bs[-1]),
+        s_ch=s_ch, rho_ch=None if rho_ch is None else np.asarray(rho_ch, dtype=np.float64),
+        temp_diag=diag,
+    )
 
 
 def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
@@ -715,6 +947,11 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     # Frozen for every pass of this step. The surfaces being iterated do not move the knots.
     rho_ch = getattr(ctx, "rho_ch_prev", None)
     kin_knobs = knobs if rho_ch is None or knobs.get("ts_chord") is None else {**knobs, "rho_ch": rho_ch}
+    if getattr(ctx, "temp_evolve", False):
+        return _frozen_temperature(
+            ctx, state, geo, float(R_A), float(Z_A), float(psi_A), float(psi_B),
+            diverted, mask, lim_ok, sign, ff_s, ff_y, rho_ts, inside, s_ch, rho_ch, kin_knobs,
+        )
     kin_in = ctx.kin_state
     kin = kinetic_at(
         geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
@@ -1174,6 +1411,8 @@ def _finish(ctx, state, ev, outer, mix):
                 te_shape_c = te_shape_c / te_shape_c[0]
             base = _analytic_ne(knobs) if ne_shape_c is None else ne_shape_c
             ne_shape_c = flatten(base, geo.V, geo.rho, rmix)
+            if getattr(ctx, "temp_evolve", False):
+                _flatten_temperature(kin, geo, rho_mix, ctx.temp)
     ff_new = ev["ff_new"] if not saw_hit else _ff_blend(ctx, state, geo, _ffprime_from(
         u_new, geo, ev["mass"], ev["a_conv"], ev["s_src"], u_old, kin["pprime"], dt_ms))
     shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
@@ -1186,6 +1425,13 @@ def _finish(ctx, state, ev, outer, mix):
     tau_e_ms = 1.0e3 * w_th / max(ohm.p_ohm + ctx.p_ec_w, 1.0)
     chi0 = chi_amplitude(ohm.theta, geo.rho, float(kin["rho_ts"]), float(kin["Te_ts"]), knobs["te_edge"])
     te_peak = peaking(geo.rho, geo.V, kin["Te"])
+    temp_extra: dict = {}
+    temp_rec: dict = {}
+    temp_profile: dict = {}
+    if getattr(ctx, "temp_evolve", False):
+        w_th, tau_e_ms, temp_extra, temp_rec, temp_profile = _temperature_accounts(
+            ctx, state, geo, kin, shape, ohm, dt_ms, ev,
+        )
     bp = beta_poloidal(p_avg, geo.L, out.Ip)
     bp2_int = geo.Bp2_vol * max(geo.volume, 0.0)
     li1, li2, li3 = internal_inductance(geo.Bp2_vol, bp2_int, geo.L, out.Ip, out.R_A, shape["R_geo"])
@@ -1230,6 +1476,7 @@ def _finish(ctx, state, ev, outer, mix):
         t_handover_ms=float(getattr(state, "t_handover_ms", float("nan"))),
         ip_tgt=(ctx.ipbc["tgt"][0] if ctx.ipbc is not None and ctx.ipbc.get("tgt") else float("nan")),
         ip_tgt_dot=(ctx.ipbc["tgt"][1] if ctx.ipbc is not None and ctx.ipbc.get("tgt") else float("nan")),
+        **temp_extra,
     )
     delta_prev = float(getattr(state, "ip_bc_delta", 0.0))
     v_miss = TWOPI * (float(new.ip_bc_delta) - delta_prev) / dt_s
@@ -1270,12 +1517,15 @@ def _finish(ctx, state, ev, outer, mix):
         n_gmres_tot=int(getattr(ctx, "n_gmres_tot", 0)),
         n_eval_tot=int(getattr(ctx, "n_eval_tot", 0)),
     )
+    for _key, _val in temp_rec.items():
+        setattr(rec, _key, _val)
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
                    "S": float(rec.s_pol) * area_fraction(geo.V, geo.R_geo_s),
                    "I_enc": np.asarray(geo.I_enc, dtype=np.float64),
                    "s": np.asarray(geo.s, dtype=np.float64),
                    "Te": np.asarray(kin["Te"], dtype=np.float64),
-                   "ne": np.asarray(kin["ne"], dtype=np.float64)}
+                   "ne": np.asarray(kin["ne"], dtype=np.float64),
+                   **temp_profile}
     s_ch = ev["pre"].get("s_ch")
     if s_ch is not None:
         rec.profile["s_ch"] = s_ch
@@ -1544,11 +1794,21 @@ def _bootstrap_enclosed(ctx, geo, kin) -> np.ndarray:
     knobs = ctx.knobs
     z, zeff = float(knobs["z_imp"]), float(knobs["zeff"])
     n_main = (z - zeff) / (z - 1.0)
-    factor = pressure_factor(knobs["ti_over_te"], zeff, z)
+    if getattr(ctx, "temp_evolve", False) and "Ti" in kin:
+        te = np.maximum(np.asarray(kin["Te"], dtype=np.float64), 1.0)
+        ratio = np.asarray(kin["Ti"], dtype=np.float64) / te
+        n_z = (zeff - 1.0) / (z * (z - 1.0))
+        factor = 1.0 + ratio * (n_main + n_z)
+        ratio_arg = jnp.asarray(ratio)
+        factor_arg = jnp.asarray(factor)
+    else:
+        factor = pressure_factor(knobs["ti_over_te"], zeff, z)
+        ratio_arg = float(knobs["ti_over_te"])
+        factor_arg = factor
     jb = bootstrap_jb_jit(
         jnp.asarray(geo.rho), jnp.asarray(geo.q), float(geo.Phi_b), jnp.asarray(geo.F),
         jnp.asarray(geo.R_geo_s), jnp.asarray(geo.eps), jnp.asarray(geo.ft),
-        jnp.asarray(kin["ne"]), jnp.asarray(kin["Te"]), float(knobs["ti_over_te"]), zeff, n_main, factor,
+        jnp.asarray(kin["ne"]), jnp.asarray(kin["Te"]), ratio_arg, zeff, n_main, factor_arg,
         model=ctx.bootstrap,
     )
     I = enclosed_current(jnp.asarray(geo.rho), jnp.asarray(geo.V), jb, jnp.asarray(geo.F),

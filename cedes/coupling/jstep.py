@@ -1123,6 +1123,9 @@ def advance_jax(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extra
 
     if run_mode(cfg) == "predictive":
         raise ValueError("jax engine does not run predictive mode in this round")
+    from cedes.transport.temperature_config import temperature_settings
+    if temperature_settings(cfg, float(state.t_ms))["model"] == "evolve":
+        raise ValueError("jax engine does not run transport.temperature.model evolve in this round")
     ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages)
     if ctx.ohmic:
         raise ValueError("jax engine does not re-anchor ohmic Te in this round")
