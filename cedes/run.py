@@ -158,6 +158,8 @@ def build_initial_state(cfg: Config, t_end_override: float | None = None):
         psi_A=float(eq.psi_A), psi_B=float(eq.psi_B),         sign_ip=sign, F_edge=float(F_edge), ip=float(eq.Ip),
         yaml_text=json.dumps(cfg.raw), table_hash=_hash_tables(tables),
     )
+    from cedes.transport.evolve_init import maybe_init_temperature
+    state = maybe_init_temperature(state, cfg, ts, tables_j, geo=geo, psi=np.asarray(eq.psi))
     bundle = {
         "cfg": cfg, "tables": tables_j, "solver": solver, "exp": exp, "ts": ts,
         "R_phys": np.asarray(tables.R_e), "machine": machine, "eq": eq, "ck": ck,
@@ -187,6 +189,10 @@ def resume_bundle(cfg: Config, path: Path, t_end_override: float | None = None):
     )
     exp = _mode_view(cfg, exp)
     ts = load_ts(cfg.path(cfg.get("transport", "ts", "csv")), cfg.shot)
+    from cedes.transport.temperature_config import temperature_settings
+    if temperature_settings(cfg, float(state.t_ms))["model"] == "evolve" and state.te is None:
+        from cedes.transport.evolve_init import maybe_init_temperature
+        state = maybe_init_temperature(state, cfg, ts, tables_j)
     return state, {
         "cfg": cfg, "tables": tables_j, "solver": solver_for(tables_j),
         "exp": exp, "ts": ts, "R_phys": np.asarray(tables.R_e),

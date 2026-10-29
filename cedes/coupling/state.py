@@ -74,6 +74,14 @@ class State:
     # Handover tracking filter of the Ip target [A] and its rate [A/ms]. NaN when off or settled.
     ip_tgt: float = float("nan")
     ip_tgt_dot: float = float("nan")
+    # Evolved temperature. Absent on prescribed runs and on checkpoints written before it.
+    te: np.ndarray | None = None
+    ti: np.ndarray | None = None
+    ne_c: np.ndarray | None = None
+    V_half_c: np.ndarray | None = None
+    chi_amp: float = float("nan")
+    t_temp_on_ms: float = float("nan")
+    temp_init: str = ""
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -104,6 +112,13 @@ class State:
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
             **({} if self.ne_shape is None else {"ne_shape": self.ne_shape}),
             **({} if self.lim_ok is None else {"lim_ok": np.asarray(self.lim_ok)}),
+            **({} if self.te is None else {"te": np.asarray(self.te)}),
+            **({} if self.ti is None else {"ti": np.asarray(self.ti)}),
+            **({} if self.ne_c is None else {"ne_c": np.asarray(self.ne_c)}),
+            **({} if self.V_half_c is None else {"V_half_c": np.asarray(self.V_half_c)}),
+            **({} if not np.isfinite(self.chi_amp) else {"chi_amp": self.chi_amp}),
+            **({} if not np.isfinite(self.t_temp_on_ms) else {"t_temp_on_ms": self.t_temp_on_ms}),
+            **({} if not self.temp_init else {"temp_init": np.array(self.temp_init)}),
         )
         return path
 
@@ -143,4 +158,11 @@ class State:
             t_handover_ms=float(z["t_handover_ms"]) if "t_handover_ms" in z.files else float("nan"),
             ip_tgt=float(z["ip_tgt"]) if "ip_tgt" in z.files else float("nan"),
             ip_tgt_dot=float(z["ip_tgt_dot"]) if "ip_tgt_dot" in z.files else float("nan"),
+            te=np.asarray(z["te"]) if "te" in z.files else None,
+            ti=np.asarray(z["ti"]) if "ti" in z.files else None,
+            ne_c=np.asarray(z["ne_c"]) if "ne_c" in z.files else None,
+            V_half_c=np.asarray(z["V_half_c"]) if "V_half_c" in z.files else None,
+            chi_amp=float(z["chi_amp"]) if "chi_amp" in z.files else float("nan"),
+            t_temp_on_ms=float(z["t_temp_on_ms"]) if "t_temp_on_ms" in z.files else float("nan"),
+            temp_init=str(z["temp_init"]) if "temp_init" in z.files else "",
         )

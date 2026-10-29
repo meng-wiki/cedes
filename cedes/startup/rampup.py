@@ -138,6 +138,10 @@ def handover(ctx: dict, cfg: Config, pr: sw.Probe):
     I_cond = pb.I_e[i] if getattr(res.eq, "I_e", None) is None else np.asarray(res.eq.I_e)
     state, geo = state_from_equilibrium(scfg, ctx["tj"], res.eq, res.spec, I_cond, float(pb.t_ms[i]),
                                         F_edge, pt["Te_eV"], pt["ne"], _hash_tables(ctx["tables"]))
+    from cedes.transport.evolve_init import maybe_init_temperature
+    state = maybe_init_temperature(
+        state, scfg, ctx["ts"], ctx["tj"], geo=geo, psi=np.asarray(res.eq.psi), zerod=ctx.get("zerod"),
+    )
     Iy = np.asarray(res.eq.Iy)
     RR = np.asarray(ctx["tables"].RR)[1:-1, 1:-1].ravel()
     ZZ = np.asarray(ctx["tables"].ZZ)[1:-1, 1:-1].ravel()
@@ -913,7 +917,8 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         np.savez(od / "profiles.npz", t_ms=np.array([p[0] for p in pr]), i_ni=np.array([p[1] for p in pr]),
                  rho=np.stack([p[2]["rho"] for p in pr]), S=np.stack([p[2]["S"] for p in pr]),
                  I_enc=np.stack([p[2]["I_enc"] for p in pr]),
-                 **{k: np.stack([p[2][k] for p in pr]) for k in ("s", "Te", "ne", "s_ch", "rho_ch")
+                 **{k: np.stack([p[2][k] for p in pr]) for k in
+                    ("s", "Te", "ne", "s_ch", "rho_ch", "Ti", "chi_e", "chi_i", "q_oh")
                     if all(k in p[2] for p in pr)})
     out["state"].save(od / f"checkpoint_{int(round(out['state'].t_ms))}ms")
 
@@ -939,6 +944,10 @@ def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | N
     ph = ManualPhases.from_cfg(cfg)
     ru = cfg.get("rampup", default={}) or {}
     scfg = step_config(cfg)
+    from cedes.transport.temperature_config import temperature_settings
+    if temperature_settings(scfg, float(state.t_ms))["model"] == "evolve":
+        from cedes.transport.evolve_init import maybe_init_temperature
+        state = maybe_init_temperature(state, scfg, ctx["ts"], ctx["tj"])
     dt_cfg = ru.get("dt", {}) or {}
     dt_max = float(dt_cfg.get("max_ms", 1.0))
     dt_min = float(dt_cfg.get("min_ms", 0.25))

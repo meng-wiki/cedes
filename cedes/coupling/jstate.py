@@ -176,6 +176,13 @@ def apply_jstate(template: State, js: JState) -> State:
         ff_ck=None if not bool(js.ff_ck_ok) else np.asarray(js.ff_ck),
         t_handover_ms=f(js.t_handover_ms),
         ip_tgt=f(js.ip_tgt), ip_tgt_dot=f(js.ip_tgt_dot),
+        te=None if getattr(template, "te", None) is None else np.asarray(template.te),
+        ti=None if getattr(template, "ti", None) is None else np.asarray(template.ti),
+        ne_c=None if getattr(template, "ne_c", None) is None else np.asarray(template.ne_c),
+        V_half_c=None if getattr(template, "V_half_c", None) is None else np.asarray(template.V_half_c),
+        chi_amp=float(getattr(template, "chi_amp", float("nan"))),
+        t_temp_on_ms=float(getattr(template, "t_temp_on_ms", float("nan"))),
+        temp_init=str(getattr(template, "temp_init", "") or ""),
     )
     st.has_c = bool(np.asarray(js.has_c))
     if st.has_c:

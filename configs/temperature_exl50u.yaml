@@ -1,0 +1,18 @@
+# EXL-50U 电子/离子热导乘子。所有炮共用，放电配置里的 --set 不覆盖本文件。
+# c_b、c_gb、s_edge 只在 14793 上标定，标定后冻结。14794、14795 不再改。
+# alpha_b、alpha_gb 是 Erba 等 PPCF 39, 261 (1997) 的文献初值，不是拟合量。
+
+alpha_b: 8.0e-5
+alpha_gb: 3.5e-2
+c_b: 1.0
+c_gb: 1.0
+s_edge: 1
+scaled_shape:
+  scaling: iter89p
+  H: 1.0
+  gamma: 0.5
+  A_main: 1.008
+calibration:
+  shot: 14793
+  window_ms: [600, 1150]
+  commit: null
