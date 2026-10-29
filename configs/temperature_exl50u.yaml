@@ -18,4 +18,4 @@ calibration:
   # 再在最优点附近细化。scaled_shape 的 H 在同一窗口更差，没有采用。
   window_ms: [800, 1000]
   model: bgb
-  commit: null
+  commit: aab3852
