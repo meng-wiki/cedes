@@ -152,7 +152,8 @@ def _boundary(state, tables) -> dict:
         from cedes.equilibrium.globals import shape_of_lcfs
         from cedes.equilibrium.profiles import make_profile
         from cedes.equilibrium.residual import external_flux
-        psi_ext = np.asarray(external_flux(tables, jnp.asarray(state.I_e[:13]), jnp.asarray(state.I_e[13:])))
+        n_act = int(np.shape(tables.G_circ)[0])
+        psi_ext = np.asarray(external_flux(tables, jnp.asarray(state.I_e[:n_act]), jnp.asarray(state.I_e[n_act:])))
         psi = np.asarray(state.psi_pl) + psi_ext
         loc = _locate_jit(jnp.asarray(psi), tables, float(state.sign_ip))
         has, r_a, z_a, psi_a, psi_b, diverted = loc[:6]

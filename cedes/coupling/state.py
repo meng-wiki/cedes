@@ -82,6 +82,13 @@ class State:
     chi_amp: float = float("nan")
     t_temp_on_ms: float = float("nan")
     temp_init: str = ""
+    # ITER programmed density and the L/H flag. Absent on an EXL-50U run.
+    n_d: np.ndarray | None = None
+    n_t: np.ndarray | None = None
+    n_alpha: np.ndarray | None = None
+    h_mode: int = 0
+    t_lh_ms: float = float("nan")
+    iter_phase: str = ""
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -119,6 +126,12 @@ class State:
             **({} if not np.isfinite(self.chi_amp) else {"chi_amp": self.chi_amp}),
             **({} if not np.isfinite(self.t_temp_on_ms) else {"t_temp_on_ms": self.t_temp_on_ms}),
             **({} if not self.temp_init else {"temp_init": np.array(self.temp_init)}),
+            **({} if self.n_d is None else {"n_d": np.asarray(self.n_d)}),
+            **({} if self.n_t is None else {"n_t": np.asarray(self.n_t)}),
+            **({} if self.n_alpha is None else {"n_alpha": np.asarray(self.n_alpha)}),
+            **({} if not self.h_mode else {"h_mode": int(self.h_mode)}),
+            **({} if not np.isfinite(self.t_lh_ms) else {"t_lh_ms": self.t_lh_ms}),
+            **({} if not self.iter_phase else {"iter_phase": np.array(self.iter_phase)}),
         )
         return path
 
@@ -165,4 +178,10 @@ class State:
             chi_amp=float(z["chi_amp"]) if "chi_amp" in z.files else float("nan"),
             t_temp_on_ms=float(z["t_temp_on_ms"]) if "t_temp_on_ms" in z.files else float("nan"),
             temp_init=str(z["temp_init"]) if "temp_init" in z.files else "",
+            n_d=np.asarray(z["n_d"]) if "n_d" in z.files else None,
+            n_t=np.asarray(z["n_t"]) if "n_t" in z.files else None,
+            n_alpha=np.asarray(z["n_alpha"]) if "n_alpha" in z.files else None,
+            h_mode=int(z["h_mode"]) if "h_mode" in z.files else 0,
+            t_lh_ms=float(z["t_lh_ms"]) if "t_lh_ms" in z.files else float("nan"),
+            iter_phase=str(z["iter_phase"]) if "iter_phase" in z.files else "",
         )

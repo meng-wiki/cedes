@@ -184,8 +184,9 @@ def make_flux_evaluate(R_e, Iy_disk):
         passes = 0
         fixed = False
         for _k in range(40):
+            n_act = int(np.shape(tables.G_circ)[0])
             psi_ext = np.asarray(_external_flux_jit(
-                tables, jnp.asarray(I_loc[:13]), jnp.asarray(I_loc[13:])))
+                tables, jnp.asarray(I_loc[:n_act]), jnp.asarray(I_loc[n_act:])))
             loc = jax.device_get(_locate_jit(jnp.asarray(psi + psi_ext), tables, float(sign_ip)))
             has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
             passes += 1
@@ -196,7 +197,8 @@ def make_flux_evaluate(R_e, Iy_disk):
                 tables, spec, psi_pl=psi, psi_pl_prev=None, lam=lam_g,
                 I_e=disk_I, I_known_next=disk_I[known], V_e=np.zeros(n), R_e=np.asarray(R_e),
                 Iy=Iy, Iy_prev=None, idx_known=known, idx_unknown=unknown, dt=1.0e-6,
-                a0=abs(float(Ip)), a1=0.0, sign_ip=float(sign_ip), n_circ=13,
+                a0=abs(float(Ip)), a1=0.0, sign_ip=float(sign_ip),
+                n_circ=int(np.shape(tables.G_circ)[0]),
                 boundary={
                     "R_A": float(R_A), "Z_A": float(Z_A), "psi_A": float(psi_A), "psi_B": float(psi_B),
                     "mask": mask_f, "diverted": np.asarray(diverted), "lim_ok": np.asarray(lim_ok),
@@ -254,7 +256,8 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
     channels = ts_channels(scfg)
     if channels is None:
         raise ValueError("the disk start needs transport.ts.channels for the Thomson chord")
-    psi_ext = np.asarray(external_flux(tj, I_e[:13], I_e[13:]))
+    n_act = int(np.shape(tj.G_circ)[0])
+    psi_ext = np.asarray(external_flux(tj, I_e[:n_act], I_e[n_act:]))
     Iy_disk = seed_current(tj, par.seed(R_c, Z_c), Ip)
     psi_disk_pl = plasma_flux(tj, solver, Iy_disk)
     s_flat = ie.S_NODES
@@ -338,7 +341,7 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
             passes[-1].update({"p0_next_Pa": p0, "Te0_eV": float(kin["Te"][0]), "ne0": float(kin["ne"][0])})
         if linear:
             if res is not None and getattr(res.eq, "I_e", None) is not None:
-                pick = float(ctx["sensor"].pickup(np.asarray(res.eq.I_e)[13:]))
+                pick = float(ctx["sensor"].pickup(np.asarray(res.eq.I_e)[int(np.shape(ctx["tables"].G_circ)[0]):]))
                 I_T = float(pb.meta.get("I_target_A", Ip))
                 I_bar = float(pb.meta.get("I_bar_exp_A", float("nan")))
                 res.meta["pickup_A"] = pick
@@ -349,7 +352,7 @@ def c0_from_disk(ctx: dict, cfg: Config, scfg: Config, t_ms: float, c0: ie.C0Par
         if mode != "flux_conserving" or res is None or getattr(res.eq, "I_e", None) is None:
             break
         ip_exp = float(np.interp(t_ms, exp.t_ms, exp.Ip))
-        pick = float(ctx["sensor"].pickup(np.asarray(res.eq.I_e)[13:]))
+        pick = float(ctx["sensor"].pickup(np.asarray(res.eq.I_e)[int(np.shape(ctx["tables"].G_circ)[0]):]))
         Ip_new = ip_exp - pick
         res.meta["pickup_A"] = pick
         res.meta["Ip_target_A"] = float(Ip)

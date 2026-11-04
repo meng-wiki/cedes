@@ -59,9 +59,16 @@ def temperature_settings(cfg, t_ms: float) -> dict:
     if init not in ("steady", "zerod", "ts"):
         raise ValueError(f"transport.temperature.init must be steady, zerod or ts, got {init!r}")
     chi = block.get("chi") or {}
-    chi_model = str(chi.get("model", "bgb"))
-    if chi_model not in ("bgb", "scaled_shape"):
-        raise ValueError(f"transport.temperature.chi.model must be bgb or scaled_shape, got {chi_model!r}")
+    chi_raw = chi.get("model", "bgb")
+    chi_map = None
+    if isinstance(chi_raw, dict):
+        chi_model = "switch"
+        chi_map = {str(k): str(v) for k, v in chi_raw.items()}
+    else:
+        chi_model = str(chi_raw)
+    allowed_chi = ("bgb", "scaled_shape", "coppi_tang", "t11", "scaled_parabolic", "switch", "fixed")
+    if chi_model not in allowed_chi:
+        raise ValueError(f"transport.temperature.chi.model must be one of {allowed_chi}, got {chi_model!r}")
     neo = str(chi.get("neo_i", "chang_hinton"))
     if neo not in ("chang_hinton", "off"):
         raise ValueError(f"transport.temperature.chi.neo_i must be chang_hinton or off, got {neo!r}")
@@ -88,6 +95,7 @@ def temperature_settings(cfg, t_ms: float) -> dict:
         "floor_eV": float(block.get("floor_eV", 5.0)),
         "ne_floor_frac": float(block.get("ne_floor_frac", 0.1)),
         "chi_model": chi_model,
+        "chi_map": chi_map,
         "c_i": float(chi.get("c_i", 1.0)),
         "chi_min": float(chi.get("chi_min", 0.1)),
         "chi_max": float(chi.get("chi_max", 100.0)),

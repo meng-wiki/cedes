@@ -1,0 +1,12 @@
+# ITER Bohm/gyro-Bohm multipliers. The ion weights 2 and 0.5 are the DINA
+# combination and stay in chi_bgb; this file sets the electron coefficients.
+alpha_b: 2.0e-4
+alpha_gb: 5.0e-6
+c_b: 1.0
+c_gb: 1.0
+s_edge: 0
+scaled_shape:
+  scaling: iter89p
+  H: 1.0
+  gamma: 0.5
+  A_main: 2.5

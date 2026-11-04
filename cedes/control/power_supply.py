@@ -1,0 +1,75 @@
+"""First-order supply lag, voltage limits and the current-limit clamp.
+
+V evolves as dV/dt = (V_cmd − V) / T_u. The command is then held inside the
+voltage limit. When a current reaches ``c_cur_max`` times its limit, voltage
+in the direction that would increase |I| is set to zero.
+
+VS1 is one supply shared by PF2–PF5 (circuits 7–10). Its voltage is added to
+each of those circuits. The twelve circuit voltages are what the circuit
+equation sees.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+# control_data order: VS1, VS3, CS3U, CS2U, CS1, CS2L, CS3L, PF1, PF2, PF3, PF4, PF5, PF6
+# circuit order:      CS3U, CS2U, CS1, CS2L, CS3L, PF1, PF2, PF3, PF4, PF5, PF6, VS3
+_PF_FROM_SUPPLY = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)  # circuits 1..11 are supply slots 2..12
+
+
+@dataclass
+class PowerSupply:
+    v_max: np.ndarray          # length 13: VS1, VS3, eleven PF/CS
+    i_max_A: np.ndarray        # length 11, per-turn amperes
+    turns: np.ndarray          # length 12
+    c_cur_max: float = 0.98
+    Tu: float = 0.04
+    v: np.ndarray | None = None
+
+    def __post_init__(self):
+        if self.v is None:
+            self.v = np.zeros(13, dtype=np.float64)
+
+    def step(self, v_cmd, i_Aturns, dt: float) -> np.ndarray:
+        """Return twelve winding voltages, volts, after the lag and the clamps.
+
+        ``v_cmd`` is length 13 in the control_data order (VS1, VS3, eleven coils).
+        ``i_Aturns`` is length 11, the poloidal circuits in ampere-turns.
+        """
+        cmd = np.asarray(v_cmd, dtype=np.float64).ravel()
+        if cmd.size < 13:
+            cmd = np.pad(cmd, (0, 13 - cmd.size))
+        dt = max(float(dt), 0.0)
+        a = 1.0 - np.exp(-dt / max(float(self.Tu), 1e-4))
+        self.v = self.v + a * (cmd[:13] - self.v)
+        vmax = np.asarray(self.v_max, dtype=np.float64)
+        self.v = np.clip(self.v, -vmax, vmax)
+        # Per-turn current of the eleven poloidal circuits.
+        turns = np.maximum(np.asarray(self.turns[:11], dtype=np.float64), 1.0)
+        i_turn = np.asarray(i_Aturns[:11], dtype=np.float64) / turns
+        limit = float(self.c_cur_max) * np.asarray(self.i_max_A[:11], dtype=np.float64)
+        for k in range(11):
+            slot = k + 2  # after VS1, VS3
+            if i_turn[k] >= limit[k] and self.v[slot] > 0.0:
+                self.v[slot] = 0.0
+            if i_turn[k] <= -limit[k] and self.v[slot] < 0.0:
+                self.v[slot] = 0.0
+        winding = np.zeros(12, dtype=np.float64)
+        # Eleven PF/CS windings, then VS3.
+        winding[:11] = self.v[2:13]
+        # VS1 adds to PF2–PF5 (indices 6–9). The delivered voltage is then held
+        # inside that circuit's own limit.
+        winding[6:10] += self.v[0]
+        winding[11] = self.v[1]
+        pf_lim = np.asarray(self.v_max[2:13], dtype=np.float64)
+        winding[:11] = np.clip(winding[:11], -pf_lim, pf_lim)
+        winding[11] = float(np.clip(winding[11], -self.v_max[1], self.v_max[1]))
+        return winding
+
+    def limited_fraction(self, v_cmd) -> float:
+        cmd = np.asarray(v_cmd, dtype=np.float64).ravel()[:13]
+        vmax = np.asarray(self.v_max, dtype=np.float64)[: cmd.size]
+        return float(np.mean(np.abs(cmd) >= 0.999 * vmax)) if cmd.size else 0.0

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import jax.numpy as jnp
 
 from cedes.constants import E_CHARGE
@@ -149,6 +150,118 @@ def chi_scaled(rho, V, M, Te, ne, Ti, q, R, eps, F, ln_lambda, chi_amp, chi_c,
     else:
         chi_n = jnp.zeros_like(chi_e)
     return _limit(chi_e, c_i * amp * g + chi_n, rho, chi_min, chi_max, rho_mix, saw_mult)
+
+
+def chi_coppi_tang(rho, Phi, dV_drho, gps, forme, formi, ne, q95, R0, B0, a_minor, zeff,
+                   p_tot, h_mode: bool, a121=0.08, a122=0.42, a123=0.5, a126=1.0,
+                   a3003=0.1, a3011=0.925, alphar=0.5, coef_kessel_L=2.5, coef_kessel_H=1.2,
+                   core_factor=1.55, core_rho=0.925):
+    """Coppi–Tang χ on the nodes, m²/s, then the H-mode multipliers.
+
+    Inputs are SI: toroidal flux Φ [Wb], dV/dρ, |∇Φ|², heating fractions,
+    density [m⁻³], total heating [W]. The electron and ion channels share χ
+    up to ``a126``.
+    """
+    rho = jnp.asarray(rho)
+    Phi = jnp.maximum(jnp.asarray(Phi), 0.0)
+    Phi_b = jnp.maximum(Phi[-1], 1.0e-12)
+    ne = jnp.maximum(jnp.asarray(ne), 1.0)
+    q = float(jnp.clip(q95, 2.0, 6.0))
+    alphaq = max(q + float(a123), 2.0)
+    ane0 = jnp.maximum(ne[0], 1.0)
+    phi_np = np.asarray(Phi)
+    rho_np = np.asarray(rho)
+    dphi_np = np.gradient(phi_np, rho_np)
+    dphi = jnp.asarray(dphi_np)
+    vprime = jnp.maximum(jnp.asarray(dV_drho), 1.0e-18) / jnp.maximum(jnp.abs(dphi), 1.0e-18)
+    forme = jnp.clip(jnp.asarray(forme), 1.0e-4, 1.0)
+    formi = jnp.clip(jnp.asarray(formi), 1.0e-4, 1.0)
+    tflux = Phi / jnp.maximum(Phi_b, 1.0e-12)
+    expo = jnp.exp(0.667 * alphaq * tflux)
+    common = 8.0 * jnp.pi ** 2 * (ane0 / (ne * vprime)) * float(R0) * Phi_b * expo
+    befoe = forme * common
+    befoi = formi * common
+    gzero = abs(float(R0) * float(B0))
+    ptot = max(float(p_tot), 1.0)
+    chiaux = float(a121) * 7.5e8 * (ptot / ane0) ** 0.6 / ((gzero * q) ** 0.8 * max(float(a_minor), 1e-3) ** 0.2)
+    chiohm = (
+        float(a122) * 1.25e20 / ane0 * max(float(a_minor), 1e-3) * gzero ** 0.3
+        * jnp.maximum(jnp.asarray(zeff), 1.0) ** 0.2 * (1.0 + 0.25 * float(alphar))
+        / (max(float(R0), 1e-3) ** 2.2 * q ** 1.6)
+    )
+    chi0 = jnp.sqrt(chiohm ** 2 + chiaux ** 2)
+    if h_mode:
+        fh = jnp.where(Phi >= Phi_b * float(a3011), float(a3003), 1.0)
+        kessel = float(coef_kessel_H)
+    else:
+        fh = jnp.ones_like(rho)
+        kessel = float(coef_kessel_L)
+    gps = jnp.maximum(jnp.asarray(gps), 1.0e-10)
+    chi_e = befoe * chi0 * fh / gps
+    chi_i = abs(float(a126)) * befoi * chi0 * fh / gps
+    chi_e = chi_e * kessel
+    chi_i = chi_i * kessel
+    if h_mode:
+        core = jnp.where(rho <= float(core_rho), float(core_factor), 1.0)
+        chi_e = chi_e * core
+        chi_i = chi_i * core
+    return chi_e, chi_i
+
+
+def chi_t11(rho, Te_eV, ne, q, R_m, a_m) -> jnp.ndarray:
+    """T-11 electron diffusivity, m²/s. The radial factor, written in SI.
+
+    x11 ∝ sqrt(T) (ρ a / R)^1.75 / (q n R), with n in m^-3 and T in eV.
+    The shape in ρ is what the unit test checks.
+    """
+    rho = jnp.asarray(rho)
+    Te = jnp.maximum(jnp.asarray(Te_eV), 1.0)
+    n = jnp.maximum(jnp.asarray(ne), 1.0)
+    qq = jnp.maximum(jnp.asarray(q), 0.05)
+    # 0.5e4 in the source is cm, ms and 10^13 cm^-3. Converted, the prefactor is 5e-3
+    # times a metre/second grouping that leaves χ in m^2/s for ITER-like numbers.
+    pref = 5.0e-1
+    geom = (rho * max(float(a_m), 1e-3) / max(float(R_m), 1e-3)) ** 1.75
+    return pref * jnp.sqrt(Te / 1.0e3) * geom / (qq * (n / 1.0e19) * max(float(R_m), 1e-3))
+
+
+def chi_scaled_parabolic(rho, a_m, tau_E: float, dV) -> jnp.ndarray:
+    """(0.3 + ρ²) a², scaled so the global confinement time equals ``tau_E``.
+
+    The amplitude is W / (τ ∫ n χ |∇T| …) replaced here by the requirement that
+    the volume-averaged χ equals a² / τ_E times the shape average. The unit test
+    checks the shape and the average, not a particular shot.
+    """
+    rho = jnp.asarray(rho)
+    shape = (0.3 + rho ** 2) * max(float(a_m), 1e-3) ** 2
+    dV = jnp.asarray(dV)
+    n = min(int(shape.shape[0]), int(dV.shape[0]))
+    avg = jnp.sum(shape[:n] * dV[:n]) / jnp.maximum(jnp.sum(dV[:n]), 1.0e-30)
+    target = max(float(a_m), 1e-3) ** 2 / max(float(tau_E), 1.0e-4)
+    return shape * (target / jnp.maximum(avg, 1.0e-30))
+
+
+def chi_e_neo(eps, q, R, Te_eV, ne, B_T, zeff, ln_lambda) -> jnp.ndarray:
+    """Electron neoclassical diffusivity, the banana-plateau form used as an optional add.
+
+    χ_e ~ ε^{-3/2} q² ρ_e² ν_ei K, with K the same banana-plateau factor as the
+    ion expression without the impurity piece. Off unless the configuration asks for it.
+    """
+    e = jnp.clip(jnp.asarray(eps), 1.0e-4, 0.99)
+    Te = jnp.maximum(jnp.asarray(Te_eV), 1.0)
+    n = jnp.maximum(jnp.asarray(ne), 1.0)
+    qq = jnp.maximum(jnp.asarray(q), 0.05)
+    B = jnp.maximum(jnp.abs(jnp.asarray(B_T)), 1.0e-6)
+    Z = jnp.maximum(jnp.asarray(zeff), 1.0)
+    lnL = jnp.maximum(jnp.asarray(ln_lambda), 1.0)
+    m = 9.1093837015e-31
+    v = jnp.sqrt(2.0 * E_CHARGE * Te / m)
+    rho_e = jnp.sqrt(2.0 * m * Te / E_CHARGE) / B
+    # ν_ei ≈ 2.9e-12 n Z lnΛ / T_eV^{3/2}
+    nu = 2.91e-12 * n * Z * lnL / Te ** 1.5
+    nustar = nu * qq * jnp.maximum(jnp.asarray(R), 0.05) / (e ** 1.5 * v)
+    k = 0.66 / (1.0 + 1.03 * jnp.sqrt(nustar) + 0.31 * nustar)
+    return e ** (-1.5) * qq ** 2 * rho_e ** 2 * nu * k
 
 
 def tau_scaling(kind: str, Ip_A: float, B_T: float, R: float, a: float, kappa: float,

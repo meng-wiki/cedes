@@ -134,7 +134,8 @@ def evaluate(tables, solver, I_e, Ip: float, gamma: float, c_p: float, F_edge: f
              psi_pl, lam: float, par: C0Params, sign_ip: float = 1.0, R_ref: float = 0.7,
              p_shape=None) -> C0Result:
     spec = profile(Ip, gamma, c_p, F_edge, par.alpha, p_shape)
-    eq = solve_static(tables, spec, I_e[:13], I_e[13:], psi_pl, sign_ip=sign_ip, lam=lam,
+    n_act = int(np.asarray(tables.G_circ).shape[0])
+    eq = solve_static(tables, spec, I_e[:n_act], I_e[n_act:], psi_pl, sign_ip=sign_ip, lam=lam,
                       R_ref=R_ref, max_iter=int(par.max_newton), tol=par.tol, solver=solver)
     rms = _rms(eq, tables)
     area, r_in, r_out = _extent(tables, eq)

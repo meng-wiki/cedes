@@ -18,7 +18,7 @@ from jax import lax
 from cedes.cde.solver import thomas
 from cedes.constants import E_CHARGE, PI, TWOPI
 from cedes.transport.chi_models import chi_bgb, chi_scaled
-from cedes.transport.neoclassical import sauter_sigma
+from cedes.transport.neoclassical import sauter_sigma, sauter_sigma_profile
 
 A_H = 1.008
 A_B = 10.81
@@ -246,7 +246,8 @@ def _face_kappa(n_face, chi, M, h):
 
 def _solve_cells(K_e, K_i, K_pc_e, K_pc_i, dV_new, dV_old, n_e, n_i, n_e_old, n_i_old,
                  Te, Ti, Te_time, Ti_time, Te_edge, Ti_edge, dt, theta, time_weight, k_ei, q_rad, q_rad_p,
-                 p_oh, B_e, B_i, exchange_scale, ti_mode: str, ti_ratio, conv_rate, conv_factor):
+                 p_oh, B_e, B_i, exchange_scale, ti_mode: str, ti_ratio, conv_rate, conv_factor,
+                 src_e=None, src_i=None, with_sources: bool = False):
     """One linearised solve. ``Te`` is the coefficient state; ``Te_time`` is the start of the step."""
     n = K_e.shape[0]
     inv_dt = time_weight / jnp.maximum(dt, 1.0e-12)
@@ -280,6 +281,10 @@ def _solve_cells(K_e, K_i, K_pc_e, K_pc_i, dV_new, dV_old, n_e, n_i, n_e_old, n_
         - (1.0 - theta) * conduction_power(K_i, Ti_k)
         + conduction_power(K_pc_i, Ti_s)
     )
+    if with_sources:
+        # src_* is watts in each cell, the same unit as p_oh and B_e.
+        rhs_e = rhs_e + src_e
+        rhs_i = rhs_i + src_i
     # Move the known edge out of the last upper entry.
     rhs_e = rhs_e.at[-1].add(-(up_e[-1]) * Te_edge)
     rhs_i = rhs_i.at[-1].add(-(up_i[-1]) * Ti_edge)
@@ -345,6 +350,8 @@ def energy_step(
     *,
     n_inner: int, n_sub: int, ti_mode: str, rad_mode: str, chi_model: str,
     resistivity_kind: str, preset_q: bool, conv: bool, neo: bool, freeze_k: bool,
+    with_sources: bool = False, profile_species: bool = False,
+    q_e_src=None, q_i_src=None, n_i_node=None, sigma_node=None, zeff_node=None, ft_node=None,
 ):
     """Advance T one frozen geometry. Returns Te, Ti (with the edge), σ(Te), and diagnostics."""
     h = rho[1] - rho[0]
@@ -368,9 +375,15 @@ def energy_step(
             Te_s = Te_s.at[-1].set(Te_edge)
             Ti_s = Ti_s.at[-1].set(Ti_edge)
             lnL = coulomb_log(Te_s, ne_t, coeff)
-            sigma = sauter_sigma(
-                Te_s, ne_t, q, R_geo, jnp.maximum(eps, 1.0e-3), sigma_scale, coeff, kind=resistivity_kind,
-            )
+            if profile_species:
+                sigma = sauter_sigma_profile(
+                    Te_s, ne_t, q, R_geo, jnp.maximum(eps, 1.0e-3), sigma_scale, coeff,
+                    zeff_node, None if ft_node is None else ft_node,
+                )
+            else:
+                sigma = sauter_sigma(
+                    Te_s, ne_t, q, R_geo, jnp.maximum(eps, 1.0e-3), sigma_scale, coeff, kind=resistivity_kind,
+                )
             if preset_q:
                 q_oh = q_preset
                 dV_node = jnp.maximum(jnp.diff(V), 1.0e-18)
@@ -384,22 +397,35 @@ def energy_step(
                 chi_e_fixed, chi_i_fixed, chi_model, neo,
             )
             n_ef = 0.5 * (ne_t[:-1] + ne_t[1:])
-            n_if = n_i_frac * n_ef
+            if profile_species:
+                n_if = 0.5 * (n_i_node[:-1] + n_i_node[1:])
+            else:
+                n_if = n_i_frac * n_ef
             K_e = _face_kappa(n_ef, chi_e, M_face, h)
             K_i = _face_kappa(n_if, chi_i, M_face, h)
             K_pc_e = _face_kappa(n_ef, p["pereverzev"], M_face, h)
             K_pc_i = _face_kappa(n_if, p["pereverzev"], M_face, h)
+            sig_ex = sigma_node if profile_species else sigma_z
+            z_rad = zeff_node if profile_species else zeff
+            n_b_rad = n_i_node if profile_species else n_b_frac * ne_t
             if freeze_k:
                 ln_k = coulomb_log(Te_old, ne_t, coeff)
-                k_ei = exchange_coeff(Te_old, ne_t, sigma_z, ln_k)
+                k_ei = exchange_coeff(Te_old, ne_t, sig_ex, ln_k)
             else:
-                k_ei = exchange_coeff(Te_s, ne_t, sigma_z, lnL)
-            q_rad, q_rp = _radiation(Te_s, ne_t, n_b_frac * ne_t, zeff, lz_T, lz_L, rad_mode)
+                k_ei = exchange_coeff(Te_s, ne_t, sig_ex, lnL)
+            q_rad, q_rp = _radiation(Te_s, ne_t, n_b_rad if not profile_species else n_b_frac * ne_t,
+                                     z_rad, lz_T, lz_L, rad_mode)
             dV_new = cell_volume(Vh_t)
             dV_old = cell_volume(Vh_o)
             # Geometric factors use the frozen (new) volume; n and T are the substep's old state.
+            if profile_species:
+                n_i_o = n_i_node
+                n_i_t = n_i_node
+            else:
+                n_i_o = n_i_frac * ne_o
+                n_i_t = n_i_frac * ne_t
             B_e = compression_power(rho, V, ne_o, Te, beta) * p["beta_use"]
-            B_i = compression_power(rho, V, n_i_frac * ne_o, Ti, beta) * p["beta_use"]
+            B_i = compression_power(rho, V, n_i_o, Ti, beta) * p["beta_use"]
             rate_e = jnp.zeros_like(K_e)
             rate_i = rate_e
             if conv:
@@ -408,10 +434,13 @@ def energy_step(
                     dV_new, dV_old, ne_t, ne_o, rho, V, ne_o, dt_s, beta * p["beta_use"],
                 )
             te_i, ti_i = _solve_cells(
-                K_e, K_i, K_pc_e, K_pc_i, dV_new, dV_old, ne_t, n_i_frac * ne_t, ne_o, n_i_frac * ne_o,
+                K_e, K_i, K_pc_e, K_pc_i, dV_new, dV_old, ne_t, n_i_t, ne_o, n_i_o,
                 Te_s, Ti_s, Te, Ti, Te_edge, Ti_edge, dt_s, p["theta"], p["time_weight"], k_ei, q_rad, q_rp,
                 p_oh, B_e, B_i, p["exchange_scale"], ti_mode, p["ti_ratio"],
                 jnp.concatenate([rate_e, rate_i]), p["conv_factor"] if conv else 0.0,
+                src_e=None if not with_sources else q_e_src * dV_new,
+                src_i=None if not with_sources else q_i_src * dV_new,
+                with_sources=with_sources,
             )
             te_f = jnp.maximum(te_i, p["floor"])
             ti_f = jnp.maximum(ti_i, p["floor"])
@@ -479,7 +508,7 @@ _energy_step = jax.jit(
     energy_step,
     static_argnames=(
         "n_inner", "n_sub", "ti_mode", "rad_mode", "chi_model", "resistivity_kind",
-        "preset_q", "conv", "neo", "freeze_k",
+        "preset_q", "conv", "neo", "freeze_k", "with_sources", "profile_species",
     ),
 )
 
@@ -493,6 +522,7 @@ def run_energy(
     beta_on: bool = True, n_inner: int | None = None, n_sub: int | None = None,
     ti_mode: str | None = None, rad_mode: str | None = None, chi_model: str | None = None,
     conv: bool | None = None, resistivity_kind: str = "sauter",
+    q_e_src=None, q_i_src=None, n_i_node=None, sigma_node=None, zeff_node=None, ft_node=None,
 ):
     """Host wrapper. Arrays in, numpy arrays out."""
     import numpy as np
@@ -543,6 +573,14 @@ def run_energy(
         conv=bool(settings.get("conv", False) if conv is None else conv),
         neo=bool(settings.get("neo", True)),
         freeze_k=bool(freeze_k),
+        with_sources=q_e_src is not None,
+        profile_species=zeff_node is not None,
+        q_e_src=jnp.zeros(n) if q_e_src is None else jnp.asarray(q_e_src),
+        q_i_src=jnp.zeros(n) if q_i_src is None else jnp.asarray(q_i_src),
+        n_i_node=jnp.zeros(n + 1) if n_i_node is None else jnp.asarray(n_i_node),
+        sigma_node=jnp.zeros(n + 1) if sigma_node is None else jnp.asarray(sigma_node),
+        zeff_node=jnp.zeros(n + 1) if zeff_node is None else jnp.asarray(zeff_node),
+        ft_node=jnp.zeros(n + 1) if ft_node is None else jnp.asarray(ft_node),
     )
     out = {k: np.asarray(v) for k, v in info.items()}
     return np.asarray(Te), np.asarray(Ti), np.asarray(sigma), out

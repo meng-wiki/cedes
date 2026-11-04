@@ -66,7 +66,8 @@ def prepare(cfg: Config, t1_ms: float) -> dict:
     from cedes.startup.__main__ import vessel_r_scale
     r = vessel_r_scale(cfg.get("startup", default={}) or {}, ab["machine"].passives)
     if r is not None:
-        R_phys[13:] = R_phys[13:] * np.asarray(r)
+        n_act = int(ab["machine"].n_circ)
+        R_phys[n_act:] = R_phys[n_act:] * np.asarray(r)
     return {**ab, "tj": tj, "solver": solver_for(tj), "ts": ts, "R_phys": R_phys,
             "wall_ab_s": time.perf_counter() - tic}
 
@@ -490,7 +491,8 @@ def host_context(cfg: Config) -> dict:
     R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
     r = vessel_r_scale(st, machine.passives)
     if r is not None:
-        R_phys[13:] = R_phys[13:] * np.asarray(r)
+        n_act = int(machine.n_circ)
+        R_phys[n_act:] = R_phys[n_act:] * np.asarray(r)
     return {"tables": tables, "tj": tj, "solver": solver_for(tj), "experiment": exp, "ts": ts,
             "R_phys": R_phys, "sensor": sensor, "machine": machine, "wall_ab_s": 0.0}
 

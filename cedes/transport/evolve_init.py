@@ -55,7 +55,8 @@ def _geometry_of_state(state, tables):
     from cedes.equilibrium.geometry import geometry_from_equilibrium
     from cedes.equilibrium.profiles import make_profile
     ie = np.asarray(state.I_e)
-    psi = np.asarray(state.psi_pl) + np.asarray(_external_flux_jit(tables, ie[:13], ie[13:]))
+    n_act = int(np.shape(tables.G_circ)[0])
+    psi = np.asarray(state.psi_pl) + np.asarray(_external_flux_jit(tables, ie[:n_act], ie[n_act:]))
     loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, float(state.sign_ip)))
     has, R_A, Z_A, psi_A, psi_B, diverted, _mask, _psiN, _lim = loc
     if not bool(has):

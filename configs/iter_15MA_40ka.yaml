@@ -1,0 +1,118 @@
+# Mode A. Coil currents follow scr_data.dat. The plasma current, shape and
+# energy are predicted. New physics stays off in every EXL-50U file.
+shot: 15
+mode: predictive
+closure:
+  params: none
+  sigma_base: 1.0
+time:
+  t_start_ms: 0
+  t_end_ms: 120000
+  dt_ms: 8.0
+  snapshot_every_ms: 1000
+  schedule:
+    vacuum_ms: 2
+    zerod_ms: 2
+    ramp_ms: 8
+    flat_ms: 50
+solver:
+  engine: host
+  outer: anderson
+  newton_max_iter: 12
+  tol: 1.0e-6
+  outer_max_iter: 5
+  outer_accept: 0.08
+  lam_tol: 0.5
+  outer_newton_iter: 2
+  ip_range_kA: [50, 20000]
+machine:
+  nR: 65
+  nZ: 129
+  n_tf_turns: 1
+  tables_cache: runs/iter_tables
+equilibrium:
+  # Positive current: the free-boundary residual's p' and FF' are positive.
+  sign_ip: 1
+scenario:
+  root: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka
+  machine: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/tokamak_config.dat
+  impurity: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/imp
+  controllers: /home/nkuai/data/workarea/DINA-IMAS-iter/imas/co-simulation/Controllers
+  control: prescribed
+  t_vacuum_s: 1.1
+  t_2d_s: 3.5
+  tt_rampup_s: 75
+  coef_p_lh: 1.0
+  t_end_s: 120
+circuits:
+  known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  voltage_driven: [12]
+  vs: [12]
+  shorted: []
+vs_pid:
+  kp: 8000
+  ki: 20000
+  kd: 2000
+  vmax: 575
+  deadband_m: 0
+  deriv_tau_s: 0.002
+  slew_v_per_ms: 40
+  implicit: newton
+  sign: 1
+  z_ref_m: 0.0
+  gain_schedule: {ip_ref_A: 15000000, min: 0.05}
+cde:
+  n_nodes: 41
+  resistivity: sauter
+  coefficients: configs/resistivity_sauter.yaml
+  bootstrap: sauter
+  bootstrap_scale: 1.0
+sawtooth:
+  mode: kadomtsev
+  trigger: qmin
+  q_thr: 0.97
+  s_crit: 0.0
+  rho1_min: 0.02
+  min_period_ms: 10
+  energy_loss_frac: 0.01
+ip_fit: off
+transport:
+  profiles: point
+  te_shape: analytic
+  alpha_te: 2
+  beta_te: 1
+  alpha_ne: 2
+  beta_ne: 1
+  te_edge_eV: 25
+  ne_edge_frac: 0.2
+  ti_over_te: 1.0
+  blend_ms: 1
+  sigma_scale: 1
+  density:
+    model: programmed
+    edge_frac: 0.2
+    exponent: 1.0
+  temperature:
+    model: evolve
+    ti: evolve
+    init: zerod
+    floor_eV: 2
+    allow_auxiliary: true
+    line_density: dina
+    wall_refl: 0.0
+    edge:
+      te_eV: 25
+      ti_eV: 25
+    chi:
+      model: {L: bgb, H: coppi_tang}
+      params: configs/temperature_iter.yaml
+      c_i: 1
+      chi_min: 1.0e-5
+      chi_max: 100
+      neo_i: "off"
+    radiation: brems
+    numerics: {n_inner: 2, n_sub: 1, theta: 1}
+ec_heating:
+  enabled: false
+output:
+  dir: runs/iter_A1

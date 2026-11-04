@@ -76,7 +76,7 @@ def build_initial_state(cfg: Config, t_end_override: float | None = None):
     solver = solver_for(tables_j)
     t0 = time.perf_counter()
     eq = solve_static(
-        tables_j, spec, ck.I_circ[:13], ck.I_pass[:180], ck.psi_pl,
+        tables_j, spec, ck.I_circ[: machine.n_circ], ck.I_pass[: machine.n_pass], ck.psi_pl,
         sign_ip=float(np.sign(ck.Ip) or 1.0), R_ref=ck.R_mag,
         max_iter=30, tol=1e-10, solver=solver,
     )
@@ -142,8 +142,8 @@ def build_initial_state(cfg: Config, t_end_override: float | None = None):
     Te = _shape(geo.rho, te0, te_edge, alpha, beta)
     p_model0 = E_CHARGE * factor * ne[0] * Te[0]
     r0 = float(p_on_rho[0] / max(p_model0, 1.0))
-    I_e = np.concatenate([np.asarray(ck.I_circ[:13], dtype=np.float64),
-                          np.asarray(ck.I_pass[:180], dtype=np.float64)])
+    I_e = np.concatenate([np.asarray(ck.I_circ[: machine.n_circ], dtype=np.float64),
+                          np.asarray(ck.I_pass[: machine.n_pass], dtype=np.float64)])
     Iy = np.asarray(eq.Iy, dtype=np.float64)
     state = State(
         t_ms=float(ck.t_ms), psi_pl=np.asarray(eq.psi_pl), psi_pl_prev=np.asarray(eq.psi_pl),
