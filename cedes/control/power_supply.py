@@ -4,9 +4,9 @@ V evolves as dV/dt = (V_cmd − V) / T_u. The command is then held inside the
 voltage limit. When a current reaches ``c_cur_max`` times its limit, voltage
 in the direction that would increase |I| is set to zero.
 
-VS1 is one supply shared by PF2–PF5 (circuits 7–10). Its voltage is added to
-each of those circuits. The twelve circuit voltages are what the circuit
-equation sees.
+VS1 is one supply shared by PF2–PF5 (circuits 7–10, indices 6–9). Its voltage
+is added with signs − − + +, the ``wz1`` row in ``t15_2.c``. The twelve circuit
+voltages are what the circuit equation sees.
 """
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ import numpy as np
 
 # control_data order: VS1, VS3, CS3U, CS2U, CS1, CS2L, CS3L, PF1, PF2, PF3, PF4, PF5, PF6
 # circuit order:      CS3U, CS2U, CS1, CS2L, CS3L, PF1, PF2, PF3, PF4, PF5, PF6, VS3
-_PF_FROM_SUPPLY = (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)  # circuits 1..11 are supply slots 2..12
+# t15_2.c '<S2>/wz1' is [0 0 0 0 0 0 -1 -1 1 1 0] on the eleven poloidal circuits.
+# PF2–PF5 are circuit indices 6–9.
+_VS1_SIGN = np.array([-1.0, -1.0, 1.0, 1.0])
 
 
 @dataclass
@@ -58,15 +60,13 @@ class PowerSupply:
             if i_turn[k] <= -limit[k] and self.v[slot] < 0.0:
                 self.v[slot] = 0.0
         winding = np.zeros(12, dtype=np.float64)
-        # Eleven PF/CS windings, then VS3.
+        # Eleven PF/CS windings, then VS3. Each supply is already inside its limit.
+        # VS1 is a separate supply: its signed voltage is added afterwards and is
+        # not clipped back onto the PF converter limit (t15_2 saturates the two
+        # supplies, then adds them).
         winding[:11] = self.v[2:13]
-        # VS1 adds to PF2–PF5 (indices 6–9). The delivered voltage is then held
-        # inside that circuit's own limit.
-        winding[6:10] += self.v[0]
+        winding[6:10] += _VS1_SIGN * float(self.v[0])
         winding[11] = self.v[1]
-        pf_lim = np.asarray(self.v_max[2:13], dtype=np.float64)
-        winding[:11] = np.clip(winding[:11], -pf_lim, pf_lim)
-        winding[11] = float(np.clip(winding[11], -self.v_max[1], self.v_max[1]))
         return winding
 
     def limited_fraction(self, v_cmd) -> float:

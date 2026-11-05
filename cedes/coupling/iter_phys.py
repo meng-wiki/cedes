@@ -131,6 +131,7 @@ def commit(state, ctx, geo, kin, p_oh: float, w_th: float, w_old: float, dt_s: f
         "p_hl": phl * 1.0e6, "r_lh": ratio, "zeff": float(np.mean(comp.zeff)),
         "n_d": volume_average(snap["n_d"], np.asarray(geo.V)),
         "n_t": volume_average(snap["n_t"], np.asarray(geo.V)),
+        "ne": volume_average(np.asarray(comp.ne), np.asarray(geo.V)),
         "te_edge": float(snap["edge"]), "p_aux": float(snap["p_aux"]),
         "diverted": bool(diverted),
     }

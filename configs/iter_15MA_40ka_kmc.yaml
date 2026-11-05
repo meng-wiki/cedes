@@ -83,7 +83,10 @@ transport:
   alpha_ne: 2
   beta_ne: 1
   te_edge_eV: 25
-  blend_ms: 1
+  # The handover p' is the equilibrium profile. An 8 ms step with blend_ms
+  # of 1 replaces it in one step and Ip falls. Keep the equilibrium p' and
+  # hand it to the kinetic pressure over 2 s. lam_tol stays 0.5.
+  blend_ms: 2000
   sigma_scale: 1
   density:
     model: programmed

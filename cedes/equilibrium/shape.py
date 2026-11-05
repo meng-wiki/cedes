@@ -106,6 +106,54 @@ def _seg_intersect(a, b, c, d):
     return None
 
 
+def _bilinear_psi(psi, R, Z, rq, zq):
+    """NumPy bilinear ψ. Queries outside the grid are NaN. ``psi`` is (nR, nZ)."""
+    psi = np.asarray(psi, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    inside = (rq > R[0]) & (rq < R[-1]) & (zq > Z[0]) & (zq < Z[-1])
+    fr = np.clip((np.asarray(rq) - R[0]) / dR, 0.0, R.size - 1.0000001)
+    fz = np.clip((np.asarray(zq) - Z[0]) / dZ, 0.0, Z.size - 1.0000001)
+    i = fr.astype(np.int32)
+    j = fz.astype(np.int32)
+    tr = fr - i
+    tz = fz - j
+    v = (
+        psi[i, j] * (1.0 - tr) * (1.0 - tz)
+        + psi[i + 1, j] * tr * (1.0 - tz)
+        + psi[i, j + 1] * (1.0 - tr) * tz
+        + psi[i + 1, j + 1] * tr * tz
+    )
+    return np.where(inside, v, np.nan)
+
+
+def lcfs_numpy(psi, R, Z, R_A, Z_A, psi_B, n_angle: int = 120, n_ray: int = 160):
+    """Closed ψ = ψ_B curve by one vectorised ray march. For diagnostics, not the Newton."""
+    ang = np.linspace(0.0, 2.0 * np.pi, int(n_angle), endpoint=False)
+    cr = np.cos(ang)
+    sr = np.sin(ang)
+    s = np.linspace(0.02, 4.0, int(n_ray))
+    rq = float(R_A) + s[:, None] * cr[None, :]
+    zq = float(Z_A) + s[:, None] * sr[None, :]
+    val = _bilinear_psi(psi, R, Z, rq, zq)
+    d = val - float(psi_B)
+    cross = (d[:-1] * d[1:] <= 0.0) & np.isfinite(d[:-1]) & np.isfinite(d[1:])
+    idx = np.argmax(cross, axis=0)
+    found = cross[idx, np.arange(cross.shape[1])]
+    if not np.any(found):
+        return np.zeros((0, 2))
+    cols = np.arange(cross.shape[1])
+    v0 = d[idx, cols]
+    v1 = d[idx + 1, cols]
+    w = np.where(np.abs(v1 - v0) > 1e-14, (0.0 - v0) / (v1 - v0), 0.0)
+    w = np.clip(w, 0.0, 1.0)
+    ss = s[idx] + w * (s[idx + 1] - s[idx])
+    pts = np.column_stack([float(R_A) + ss * cr, float(Z_A) + ss * sr])
+    return pts[found]
+
+
 def lcfs_polyline(psi, R, Z, R_A, Z_A, psi_B, n_angle: int = 360):
     """Closed ψ = ψ_B curve by shooting rays from the axis."""
     angles = np.linspace(0.0, 2.0 * np.pi, n_angle, endpoint=False)
@@ -188,6 +236,27 @@ def _point_segment_distance(pts, x1, y1, x2, y2):
         return np.hypot(pts[:, 0] - x1, pts[:, 1] - y1)
     t = np.clip(((pts[:, 0] - x1) * vx + (pts[:, 1] - y1) * vy) / L2, 0.0, 1.0)
     return np.hypot(pts[:, 0] - (x1 + t * vx), pts[:, 1] - (y1 + t * vy))
+
+
+def polygon_centroid(points) -> tuple[float, float]:
+    """Area centroid of a closed polygon. Vertices are taken in the given order.
+
+    A vanishing area (a repeated point, or a line) falls back to the vertex mean.
+    """
+    p = np.asarray(points, dtype=np.float64)
+    if p.ndim != 2 or p.shape[0] < 3 or p.shape[1] < 2:
+        raise ValueError("a polygon centroid needs at least three (R, Z) vertices")
+    x = p[:, 0]
+    y = p[:, 1]
+    x2 = np.concatenate([x, x[:1]])
+    y2 = np.concatenate([y, y[:1]])
+    cross = x2[:-1] * y2[1:] - x2[1:] * y2[:-1]
+    area = 0.5 * float(np.sum(cross))
+    if abs(area) < 1e-12:
+        return float(np.mean(x)), float(np.mean(y))
+    cx = float(np.sum((x2[:-1] + x2[1:]) * cross) / (6.0 * area))
+    cy = float(np.sum((y2[:-1] + y2[1:]) * cross) / (6.0 * area))
+    return cx, cy
 
 
 def current_centre(R, Z, j_phi, mask) -> tuple[float, float]:

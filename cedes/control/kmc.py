@@ -136,6 +136,115 @@ class GapPI:
         return self.kp * v
 
 
+def load_shaped(path: Path, n_state: int, n_in: int, n_out: int) -> StateSpace | None:
+    """A headerless ``(n_state + n_out) × (n_state + n_in)`` matrix, row-major.
+
+    ``contr_lim_vs3_10ms.flat`` and ``contr_div_vs3_10ms*.flat`` are stored this
+    way: the whole file is the matrix, and the state count is the one in the
+    file name (50), not a leading integer. The vertical files keep the leading
+    count and still go through :func:`load_flat`.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return None
+    nums = []
+    for line in path.read_text().splitlines():
+        for tok in line.split():
+            try:
+                nums.append(float(tok))
+            except ValueError:
+                return None
+    n_state, n_in, n_out = int(n_state), int(n_in), int(n_out)
+    rows, cols = n_state + n_out, n_state + n_in
+    body = np.asarray(nums, dtype=np.float64)
+    if n_state < 1 or body.size != rows * cols:
+        return None
+    mat = body.reshape(rows, cols)
+    n = n_state
+    return StateSpace(
+        A=mat[:n, :n], B=mat[:n, n:], C=mat[n:, :n], D=mat[n:, n:],
+        x=np.zeros(n), source=str(path),
+    )
+
+
+@dataclass
+class SampleHold:
+    """Step a discrete block on its own period and hold the output in between.
+
+    The 10 ms shape matrices must not be advanced on every 8 ms plasma step.
+    The first call emits one update; later calls advance once per elapsed period.
+    """
+
+    block: StateSpace
+    period_s: float = 0.01
+    acc: float = 0.0
+    y: np.ndarray | None = None
+    n_updates: int = 0
+
+    def reset(self) -> None:
+        self.block.reset()
+        self.acc = 0.0
+        self.y = None
+        self.n_updates = 0
+
+    def step(self, u, dt_s: float) -> np.ndarray:
+        dt_s = max(float(dt_s), 0.0)
+        if self.y is None:
+            self.y = np.asarray(self.block.step(u), dtype=np.float64).copy()
+            self.n_updates = 1
+            self.acc = 0.0
+        self.acc += dt_s
+        while self.acc >= self.period_s - 1e-12:
+            self.acc -= self.period_s
+            self.y = np.asarray(self.block.step(u), dtype=np.float64).copy()
+            self.n_updates += 1
+        return self.y
+
+
+def substep(block: StateSpace, u, dt_s: float, period_s: float) -> np.ndarray:
+    """Advance ``block`` in slices of ``period_s`` across one plasma step.
+
+    The vertical discrete model in ``t15_2`` runs at the 2 ms sample time.
+    The same measurement is held across the slices.
+    """
+    period = max(float(period_s), 1e-4)
+    n = max(1, int(round(max(float(dt_s), 0.0) / period)))
+    y = np.zeros(block.D.shape[0])
+    for _ in range(n):
+        y = np.asarray(block.step(u), dtype=np.float64)
+    return y
+
+
+def shape_input(diverted: bool, kappa_err: float, gap_err_m, k_g4: float,
+                ip_err_MA: float, coil_err_MA) -> np.ndarray:
+    """The 20-vector assembled in ``t15_2`` ``<S17>/1``.
+
+    Errors are measured minus reference, as in the generated sums. On the
+    limiter the elongation error, g3, g4 and g5 are used and g6 is forced to
+    zero (``Constant2 = 0``). On the divertor the six gap errors occupy the
+    first six entries. Entry 7 is the plasma-current error in MA. Entries
+    8–18 are the eleven coil-current errors. Entries 1, 6 and 19 stay zero.
+    """
+    g = np.asarray(gap_err_m, dtype=np.float64).ravel()
+    coils = np.asarray(coil_err_MA, dtype=np.float64).ravel()
+    u = np.zeros(20, dtype=np.float64)
+    if diverted:
+        n = min(6, g.size)
+        u[:n] = g[:n]
+    else:
+        u[0] = float(kappa_err)
+        if g.size > 2:
+            u[2] = g[2]
+        if g.size > 3:
+            u[3] = g[3] * float(k_g4)
+        if g.size > 4:
+            u[4] = g[4]
+    u[7] = float(ip_err_MA)
+    n_c = min(11, coils.size)
+    u[8:8 + n_c] = coils[:n_c]
+    return u
+
+
 def open_controller(directory: Path, filename: str, n_in: int, n_out: int, stem: str | None = None):
     """Prefer the named flat file, then an ABCD stem, else None."""
     directory = Path(directory)

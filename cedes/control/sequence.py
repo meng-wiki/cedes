@@ -24,6 +24,36 @@ class Sequence:
     t_term_s: float | None = None
     dt_term_h: float = 0.0
     note: str = "dt_term.dat is not in 15MA_40ka; dt_term_h = 0"
+    # t15_2 latches the divertor controller with a memory-OR on |Ip| >= Ip_div.
+    # The separatrix flag is not allowed to switch the controller back.
+    divertor_latched: bool = False
+    t_div_s: float | None = None
+    ref_ramp_s: float = 3.0
+    equilibrium_diverted: bool = False
+
+    def observe_ip(self, t_s: float, ip_A: float) -> None:
+        """Latch divertor control the first time |Ip| reaches ``ip_div_A``."""
+        if self.divertor_latched:
+            return
+        if abs(float(ip_A)) >= abs(self.ip_div_A):
+            self.divertor_latched = True
+            self.t_div_s = float(t_s)
+
+    def limiter_weight(self, t_s: float) -> float:
+        """1 before the latch, then a linear fade to 0 over ``ref_ramp_s``.
+
+        This is the ``Saturation1`` blend in ``t15_2``: the limiter voltage is
+        frozen at the switching instant and the divertor voltage fades in.
+        """
+        if not self.divertor_latched or self.t_div_s is None:
+            return 1.0
+        span = max(float(self.ref_ramp_s), 1e-6)
+        w = 1.0 - (float(t_s) - float(self.t_div_s)) / span
+        if w < 0.0:
+            return 0.0
+        if w > 1.0:
+            return 1.0
+        return float(w)
 
     def update(self, t_s: float, ip_A: float, diverted: bool, h_mode: bool, i_cs1_per_turn: float) -> str:
         if self.phase == "terminated":
@@ -46,10 +76,12 @@ class Sequence:
                 self.phase = "termination"
             elif h_mode:
                 self.phase = "H"
-            elif diverted or abs(float(ip_A)) >= abs(self.ip_div_A):
-                self.phase = "diverted" if diverted else "limiter"
             else:
-                self.phase = "limiter"
+                # Latch on plasma current. A separatrix that appears and
+                # disappears does not move the controller back to the limiter.
+                self.equilibrium_diverted = bool(diverted)
+                self.observe_ip(t_s, ip_A)
+                self.phase = "diverted" if self.divertor_latched else "limiter"
         return self.phase
 
     @property

@@ -234,7 +234,24 @@ def test_power_supply_clamp_and_missing_controller(tmp_path):
                      turns=np.ones(12), c_cur_max=0.98, Tu=0.04)
     cmd = np.full(13, 1.0e6)
     w = ps.step(cmd, np.zeros(11), 10.0)
-    assert np.all(np.abs(w) <= 100.0 + 1e-8)
+    # Each supply is clipped to 100 V. VS1 then adds − − + + onto PF2–PF5,
+    # so those four windings are not clipped back onto the PF limit.
+    assert w[0] == pytest.approx(100.0)
+    assert w[5] == pytest.approx(100.0)
+    assert w[6] == pytest.approx(0.0)
+    assert w[7] == pytest.approx(0.0)
+    assert w[8] == pytest.approx(200.0)
+    assert w[9] == pytest.approx(200.0)
+    assert w[10] == pytest.approx(100.0)
+    assert w[11] == pytest.approx(100.0)
+    signed = PowerSupply(v_max=np.full(13, 1.0e3), i_max_A=np.full(11, 1.0e3),
+                         turns=np.ones(12), c_cur_max=0.98, Tu=0.04)
+    only = np.zeros(13)
+    only[0] = 100.0
+    ws = signed.step(only, np.zeros(11), 10.0)
+    assert ws[6:10] == pytest.approx([-100.0, -100.0, 100.0, 100.0])
+    assert ws[0] == pytest.approx(0.0)
+    assert ws[11] == pytest.approx(0.0)
     # Current at the limit kills the voltage that would increase it.
     ps.v[:] = 50.0
     i = np.zeros(11)
@@ -327,3 +344,72 @@ def test_sawtooth_qmin_and_energy_loss():
     # Flattening conserves energy and the factor then removes 1%. The edge node
     # is outside the sum, so the ratio is the factor.
     assert abs((w0 - w1) / w0 - 0.01) < 1e-6 or w1 <= w0
+
+
+def test_shape_matrix_is_50_by_20_and_vertical_is_two_by_two():
+    from cedes.control.kmc import load_flat, load_shaped
+    root = DINA / "imas/co-simulation/Controllers"
+    lim = load_shaped(root / "contr_lim_vs3_10ms.flat", 50, 20, 11)
+    div = load_shaped(root / "contr_div_vs3_10ms_2.flat", 50, 20, 11)
+    cur = load_shaped(root / "contr_cur_term.flat", 40, 20, 11)
+    vert = load_flat(root / "contr_vert_vs3_3.flat", 2, 2)
+    assert lim is not None and lim.A.shape == (50, 50) and lim.D.shape == (11, 20)
+    assert div is not None and div.D.shape == (11, 20)
+    assert cur is not None and cur.A.shape == (40, 40) and cur.D.shape == (11, 20)
+    assert vert is not None and vert.n_state == 9 and vert.D.shape == (2, 2)
+
+
+def test_shape_input_matches_t15_limiter_and_divertor():
+    from cedes.control.kmc import shape_input
+    gaps = np.arange(6, dtype=float)
+    coils = np.arange(11, dtype=float) + 10.0
+    lim = shape_input(False, 0.2, gaps, 1.0, -0.05, coils)
+    assert lim.shape == (20,)
+    assert lim[0] == pytest.approx(0.2)
+    assert lim[1] == 0.0 and lim[5] == 0.0 and lim[6] == 0.0 and lim[19] == 0.0
+    assert lim[2:5] == pytest.approx([2.0, 3.0, 4.0])
+    assert lim[7] == pytest.approx(-0.05)
+    assert lim[8:19] == pytest.approx(coils)
+    div = shape_input(True, 9.0, gaps, 1.0, 0.1, coils)
+    assert div[:6] == pytest.approx(gaps)
+    assert div[7] == pytest.approx(0.1)
+
+
+def test_sample_hold_advances_on_the_matrix_period():
+    from cedes.control.kmc import SampleHold, StateSpace
+    block = StateSpace(
+        A=np.zeros((1, 1)), B=np.ones((1, 1)), C=np.ones((1, 1)), D=np.zeros((1, 1)),
+        x=np.zeros(1), source="test",
+    )
+    held = SampleHold(block, 0.01)
+    # 8 ms plasma steps. The first call updates once; the next one crosses 10 ms.
+    y0 = held.step([1.0], 0.008)
+    assert held.n_updates == 1
+    y1 = held.step([1.0], 0.008)
+    assert held.n_updates == 2
+    assert y0.shape == (1,) and y1.shape == (1,)
+
+
+def test_divertor_latch_does_not_return_to_the_limiter():
+    from cedes.control.sequence import Sequence
+    seq = Sequence(ip_div_A=3.3e6, ref_ramp_s=3.0, phase="limiter")
+    assert seq.update(4.0, 2.0e6, False, False, 1.0e3) == "limiter"
+    assert seq.limiter_weight(4.0) == 1.0
+    assert seq.update(5.0, 3.4e6, False, False, 1.0e3) == "diverted"
+    # The equilibrium falls back to a limiter, and Ip dips, but the latch holds.
+    assert seq.update(5.1, 3.0e6, False, False, 1.0e3) == "diverted"
+    assert seq.t_div_s == pytest.approx(5.0)
+    assert seq.limiter_weight(5.0) == pytest.approx(1.0)
+    assert seq.limiter_weight(6.5) == pytest.approx(0.5)
+    assert seq.limiter_weight(9.0) == pytest.approx(0.0)
+
+
+def test_gap_polygon_centroid_of_a_square_and_the_iter_points():
+    from cedes.equilibrium.shape import polygon_centroid
+    from cedes.io.adapters.dina_scenario import load_scenario
+    c = polygon_centroid([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]])
+    assert c == pytest.approx((1.0, 1.0))
+    sc = load_scenario(SCEN)
+    r, z = polygon_centroid(sc.gap_points_m)
+    assert 4.0 < r < 8.0
+    assert abs(z) < 1.0
