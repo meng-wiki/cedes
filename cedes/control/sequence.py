@@ -14,6 +14,8 @@ from dataclasses import dataclass
 class Sequence:
     t_vacuum_s: float = 1.1
     t_2d_s: float = 3.5
+    # First free-boundary time. Before this the phase stays zero-dimensional.
+    t_eq_s: float = 1.2
     ip_div_A: float = 3.3e6
     t_rampup_s: float = 75.0
     ics1_eob_A: float = 44.0e3
@@ -66,10 +68,14 @@ class Sequence:
             return self.phase
         if float(t_s) < self.t_vacuum_s:
             self.phase = "vacuum"
-        elif float(t_s) < self.t_2d_s:
+        elif float(t_s) < self.t_eq_s:
             self.phase = "zerod"
         else:
-            if abs(float(i_cs1_per_turn)) >= abs(self.ics1_eob_A) and self.t_term_s is None:
+            # CS1 is still being precharged between the breakdown and t_2d.
+            # That current is allowed to pass ics1_eob without ending the shot.
+            if (float(t_s) >= self.t_2d_s
+                    and abs(float(i_cs1_per_turn)) >= abs(self.ics1_eob_A)
+                    and self.t_term_s is None):
                 self.t_term_s = float(t_s)
                 self.phase = "termination"
             elif self.t_term_s is not None:

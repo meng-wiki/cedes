@@ -404,6 +404,143 @@ def test_divertor_latch_does_not_return_to_the_limiter():
     assert seq.limiter_weight(9.0) == pytest.approx(0.0)
 
 
+def test_breakdown_known_ip_is_linear_and_matches_the_passive_circuit():
+    from cedes.iter_discharge import _breakdown_known_ip
+    from cedes.startup.vacuum import integrate
+    rng = np.random.default_rng(7)
+    n = 6
+    A = rng.normal(size=(n, n))
+    M = A @ A.T + np.eye(n)
+    R = np.linspace(1.0e-4, 2.0e-3, n)
+    known = np.arange(3)
+    unknown = np.arange(3, n)
+    I0 = np.zeros(n)
+    I0[known] = np.array([1.0e3, -2.0e3, 4.0e3])
+    I1_known = I0[known] + np.array([50.0, -20.0, 10.0])
+    dIk = I1_known - I0[known]
+    dt = 2.0e-3
+    Mp = np.zeros(n)
+    Iu = _breakdown_known_ip(M, R, unknown, known, Mp, I0, 0.0, 0.0, dIk, dt)
+    series = np.vstack([I0[known], I1_known])
+    got = integrate(M, R, series, dt, known=tuple(known))
+    assert np.allclose(Iu, got[1, unknown], rtol=1e-8, atol=1e-6)
+    # Linear Ip, 1.1 s → 1.2 s, ends at 100 kA.
+    ip_eq = 1.0e5
+    t_vac, t_eq = 1.1, 1.2
+    n_z = int(round((t_eq - t_vac) / dt))
+    t = t_vac
+    Ip = 0.0
+    for _ in range(n_z):
+        t_next = t + dt
+        Ip = ip_eq * (t_next - t_vac) / (t_eq - t_vac)
+        t = t_next
+    assert t == pytest.approx(1.2)
+    assert Ip == pytest.approx(1.0e5)
+    assert abs(Ip - 1.0e5) / 1.0e5 <= 0.001
+
+
+def test_zerod_profiles_match_the_volume_averages():
+    from cedes.coupling.iter_phys import zerod_profiles
+    from cedes.transport.density import volume_average
+    rho = np.linspace(0.0, 1.0, 41)
+    geo = type("G", (), {"rho": rho, "V": rho ** 2 * 12.0})()
+    Te, Ti, ne = zerod_profiles(geo, 80.0, 40.0, 2.0e19, 2.0, 1.0, 25.0, 0.2)
+    assert volume_average(Te, geo.V) == pytest.approx(80.0, rel=1e-9)
+    assert volume_average(Ti, geo.V) == pytest.approx(40.0, rel=1e-9)
+    assert volume_average(ne, geo.V) == pytest.approx(2.0e19, rel=1e-9)
+    # zd_te = 30 < 2 * 25, so the edge is half the average.
+    Te_low, _, _ = zerod_profiles(geo, 30.0, 30.0, 1.0e18, 2.0, 1.0, 25.0, 0.2)
+    assert Te_low[-1] == pytest.approx(15.0)
+    Te_hot, _, _ = zerod_profiles(geo, 200.0, 200.0, 1.0e18, 2.0, 1.0, 25.0, 0.2)
+    assert Te_hot[-1] == pytest.approx(25.0)
+
+
+def test_step_zerod_without_ohmic_override_is_unchanged():
+    from cedes.startup.zerod_dina import ZerodState, step_zerod
+    s = ZerodState(1.1, 1.0e17, 2.0, 2.0, 1.0e17, 1.0e17, 1.0e4, 6.2, 1.2, 0.05)
+    a = step_zerod(s, 2.0e-3, 1.0e6, None, np.zeros(1), None, gain_puff=50.0)
+    b = step_zerod(s, 2.0e-3, 1.0e6, None, np.zeros(1), None, gain_puff=50.0, p_oh_W=None)
+    assert a.t_s == b.t_s == pytest.approx(1.102)
+    assert a.ne == b.ne == pytest.approx(2.7068397210644822e17)
+    assert a.Te == b.Te == pytest.approx(159.02680717543106)
+    assert a.Ti == b.Ti == pytest.approx(3.3426760298415408)
+    assert a.n_d == b.n_d == pytest.approx(2.7068397210644822e17)
+    assert a.n0 == b.n0 == pytest.approx(26700693819119.113)
+    assert a.Ip == b.Ip == pytest.approx(10000.0)
+    hot = step_zerod(s, 2.0e-3, 1.0e6, None, np.zeros(1), None, gain_puff=50.0, p_oh_W=5.0e7)
+    assert hot.Te != a.Te
+
+
+def test_sequence_limiter_starts_at_equilibrium_and_cs1_waits_for_t2d():
+    from cedes.control.sequence import Sequence
+    seq = Sequence(t_vacuum_s=1.1, t_eq_s=1.2, t_2d_s=3.5, ics1_eob_A=44.0e3)
+    assert seq.update(1.15, 0.0, False, False, 0.0) == "zerod"
+    assert seq.update(1.2, 1.0e5, False, False, 1.0e8) == "limiter"
+    assert seq.update(3.0, 5.0e5, False, False, 1.0e8) == "limiter"
+    assert seq.phase != "termination"
+    assert seq.update(3.5, 1.6e6, False, False, 1.0e8) == "termination"
+
+
+def test_mode_b_gates_hold_the_limiter_and_open_vs_with_zero_velocity():
+    from cedes.control.kmc import SampleHold, StateSpace
+    from cedes.iter_discharge import _limiter_input, _shape_feedback, _vs_release
+    block = StateSpace(
+        A=np.eye(2), B=np.ones((2, 3)), C=np.ones((1, 2)), D=np.zeros((1, 3)),
+        x=np.zeros(2), source="gate",
+    )
+    held = SampleHold(block, 0.01)
+    u = np.array([1.0, -2.0, 0.5])
+    t = 0.0
+    while t <= 2.0:
+        held.step(_limiter_input(t, 2.0, u), 0.008)
+        t += 0.008
+    assert np.all(held.block.x == 0.0)
+    held.step(_limiter_input(2.008, 2.0, u), 0.02)
+    assert np.any(held.block.x != 0.0)
+    opened, dzdt, z_next = _vs_release(3.5, 3.5, 0.02, None, 0.008)
+    assert opened is False and dzdt == 0.0 and z_next is None
+    opened, dzdt, z_next = _vs_release(3.508, 3.5, 0.03, None, 0.008)
+    assert opened is True and dzdt == 0.0 and z_next == pytest.approx(0.03)
+    opened, dzdt, _ = _vs_release(3.516, 3.5, 0.05, z_next, 0.008)
+    assert opened is True and dzdt == pytest.approx((0.05 - 0.03) / 0.008)
+    y = np.array([1.0, -2.0, 3.0])
+    n = np.array([10.0, 20.0, 5.0])
+    clip, _ = _shape_feedback(y, n, "clip500", None, 0.04, 0.008, None)
+    assert np.allclose(clip, np.clip(y * n, -500.0, 500.0))
+    v_up = np.array([4200.0, 2100.0, 3150.0])
+    limited, mem = _shape_feedback(y, n, "dina", v_up, 0.04, 0.008, None)
+    assert np.all(np.abs(limited) <= v_up + 1e-9)
+    per = limited / n
+    assert np.allclose(per * n, limited)
+
+
+def test_dt_ms_has_four_edges_on_the_dina_ramp_and_legacy_is_the_default():
+    from cedes.iter_discharge import _dt_ms
+    from cedes.coupling.step import _vs_mode
+    dina = Config(raw={
+        "scenario": {"ramp_model": "dina", "t_eq_s": 1.2, "t_2d_s": 3.5, "tt_rampup_s": 75.0},
+        "time": {"schedule": {"zerod_ms": 2.0, "phase_c_ms": 2.0, "ramp_ms": 8.0, "flat_ms": 50.0}},
+        "solver": {"outer": "anderson"},
+    }, root=".")
+    assert _dt_ms(1.199, dina) == 2.0
+    assert _dt_ms(1.2, dina) == 2.0
+    assert _dt_ms(3.499, dina) == 2.0
+    assert _dt_ms(3.5, dina) == 8.0
+    assert _dt_ms(75.0, dina) == 50.0
+    legacy = Config(raw={
+        "scenario": {"t_2d_s": 3.5, "tt_rampup_s": 75.0},
+        "time": {"schedule": {"zerod_ms": 2.0, "ramp_ms": 8.0, "flat_ms": 50.0}},
+        "solver": {"outer": "anderson"},
+    }, root=".")
+    assert _dt_ms(2.0, legacy) == 2.0
+    assert _dt_ms(3.5, legacy) == 8.0
+    assert str(legacy.get("scenario", "ramp_model", default="legacy")) == "legacy"
+    vs = {"implicit": "newton", "start_ms": 3500}
+    assert _vs_mode(vs, legacy, 2000.0) == "newton"
+    assert _vs_mode(vs, dina, 3500.0) == "off"
+    assert _vs_mode(vs, dina, 3508.0) == "newton"
+
+
 def test_gap_polygon_centroid_of_a_square_and_the_iter_points():
     from cedes.equilibrium.shape import polygon_centroid
     from cedes.io.adapters.dina_scenario import load_scenario

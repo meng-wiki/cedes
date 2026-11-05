@@ -32,7 +32,7 @@ from cedes.io.adapters.dina_scenario import load_scenario
 from cedes.io.adapters.tokamak_config import load_machine
 from cedes.io.scenario import scenario_drive
 from cedes.machine.tables import build_tables
-from cedes.startup.initial_eq import C0Params, evaluate, profile
+from cedes.startup.initial_eq import C0Params, continuation, evaluate, profile
 from cedes.startup.seed_current import SeedShape, plasma_flux, seed_current, shafranov_bv
 from cedes.startup.vacuum import integrate, poloidal_field, vacuum_psi
 from cedes.startup.zerod_dina import (
@@ -72,7 +72,7 @@ def _balance_radius(tables, I, Ip: float) -> tuple[float, float, float, float]:
 
 def _handover(tables_j, solver, I, zd, F_edge: float, sign: float,
               R0: float | None = None, Z0: float = 0.0, a0: float | None = None,
-              gamma: float = 1.0):
+              gamma: float = 1.0, alpha: float = 2.0, label: str = ""):
     """Static equilibrium at the zero-dimensional current.
 
     The seed is the reference boundary when ``R0`` and ``a0`` are given
@@ -89,11 +89,11 @@ def _handover(tables_j, solver, I, zd, F_edge: float, sign: float,
         Z0 = 0.0
         print(f"handover seed R={R0:.3f} a={a0:.3f} Bz={got:+.4f} Shafranov={need:+.4f}")
     else:
-        print(f"handover seed R={R0:.3f} a={a0:.3f} Z={Z0:.3f} gamma={gamma:.2f} "
-              f"from g3/g6 and the gap polygon")
+        where = label or "g3/g6 and the gap polygon"
+        print(f"handover seed R={R0:.3f} a={a0:.3f} Z={Z0:.3f} gamma={gamma:.2f} from {where}")
     p_axis = 1.602176634e-19 * max(float(zd.ne), 1.0e17) * max(float(zd.Te) + float(zd.Ti), 2.0)
     c_p = p_axis / max(flux_scale(Ip, R0), 0.2)
-    gamma, alpha = float(gamma), 2.0
+    gamma, alpha = float(gamma), float(alpha)
     spec = profile(Ip, gamma, c_p, F_edge, alpha)
     n_act = int(np.asarray(tables_j.G_circ).shape[0])
     psi_ext = external_flux(tables_j, jnp.asarray(I[:n_act]), jnp.asarray(I[n_act:]))
@@ -122,11 +122,34 @@ def _handover(tables_j, solver, I, zd, F_edge: float, sign: float,
 
 def _dt_ms(t_s: float, cfg) -> float:
     sched = cfg.get("time", "schedule", default={}) or {}
-    if t_s < float(cfg.get("scenario", "t_2d_s", default=3.5)):
+    t_2d = float(cfg.get("scenario", "t_2d_s", default=3.5))
+    ramp = str(cfg.get("scenario", "ramp_model", default="legacy"))
+    if ramp == "dina":
+        t_eq = float(cfg.get("scenario", "t_eq_s", default=1.2))
+        if t_s < t_eq:
+            return float(sched.get("zerod_ms", 2.0))
+        if t_s < t_2d:
+            return float(sched.get("phase_c_ms", sched.get("zerod_ms", 2.0)))
+    elif t_s < t_2d:
         return float(sched.get("zerod_ms", 2.0))
     if t_s < float(cfg.get("scenario", "tt_rampup_s", default=75.0)):
         return float(sched.get("ramp_ms", 8.0))
     return float(sched.get("flat_ms", 50.0))
+
+
+def _breakdown_known_ip(M, R, u, k, Mp, I, Ip, Ip_next, dIk, dt):
+    """Implicit Euler for the passive conductors at a prescribed plasma current.
+
+    The plasma row of ``_breakdown_system`` is removed. ``Ip_next - Ip`` still
+    drives the unknowns through the mutual row.
+    """
+    Muu = M[np.ix_(u, u)]
+    Muk = M[np.ix_(u, k)]
+    Mp_u = np.asarray(Mp, dtype=np.float64)[u]
+    A = Muu + float(dt) * np.diag(np.asarray(R, dtype=np.float64)[u])
+    dIp = float(Ip_next) - float(Ip)
+    rhs = Muu @ np.asarray(I, dtype=np.float64)[u] - Muk @ np.asarray(dIk, dtype=np.float64) - Mp_u * dIp
+    return np.linalg.solve(A, rhs)
 
 
 def _breakdown_system(M, R, u, k, Mp, Lp, Rp, I, Ip, dIk, dt):
@@ -145,6 +168,146 @@ def _breakdown_system(M, R, u, k, Mp, Lp, Rp, I, Ip, dIk, dt):
     rhs[n] = Lp * Ip + Mp_u @ I[u] - Mp[k] @ dIk
     sol = np.linalg.solve(A, rhs)
     return sol[:n], float(sol[n])
+
+
+def _limiter_input(t_s: float, tcont2: float, u):
+    """Zero the limiter measurement until ``tcont2``. The block state then stays at rest."""
+    u = np.asarray(u, dtype=np.float64)
+    if float(t_s) <= float(tcont2):
+        return np.zeros_like(u)
+    return u
+
+
+def _vs_release(t_s: float, t_2d: float, z_err: float, z_prev, dt_s: float):
+    """Vertical gate. Closed at and before ``t_2d``: commands stay 0 and ``z_prev`` stays unset.
+
+    The first open step reports ``dzdt = 0`` so a stored offset is not a velocity.
+    Returns ``(open, dzdt, z_prev_next)``.
+    """
+    if float(t_s) <= float(t_2d):
+        return False, 0.0, None
+    if z_prev is None:
+        dzdt = 0.0
+    else:
+        dzdt = (float(z_err) - float(z_prev)) / max(float(dt_s), 1.0e-4)
+    return True, float(dzdt), float(z_err)
+
+
+def _shape_feedback(y_turn, n_turn, mode: str, v_up, tu: float, dt_s: float, prev):
+    """Winding-volt shape feedback, and the memory used by the DINA rate limit.
+
+    ``clip500`` is the previous ±500 V winding clip. ``dina`` multiplies the
+    per-turn command by the turns, rate-limits at ``2 Vcspf_up / Tu``, clips to
+    ``Vcspf_up``, and divides back to a per-turn value. The returned array is
+    that per-turn value times the turns again, so it adds to the winding feedforward.
+    """
+    n_turn = np.asarray(n_turn, dtype=np.float64)
+    winding = np.asarray(y_turn, dtype=np.float64) * n_turn
+    if str(mode) != "dina":
+        return np.clip(winding, -500.0, 500.0), prev
+    v_up = np.asarray(v_up, dtype=np.float64)
+    prev_v = np.zeros_like(winding) if prev is None else np.asarray(prev, dtype=np.float64)
+    rate = 2.0 * v_up / max(float(tu), 1.0e-6)
+    step = np.clip(winding - prev_v, -rate * float(dt_s), rate * float(dt_s))
+    limited = np.clip(prev_v + step, -v_up, v_up)
+    per_turn = limited / np.maximum(n_turn, 1.0)
+    back = per_turn * n_turn
+    return back, back
+
+
+def _contact_side(tables, lcfs_R, lcfs_Z, R_A: float) -> str:
+    """``inner`` or ``outer`` from the boundary point nearest the limiter."""
+    R = np.asarray(lcfs_R, dtype=np.float64).ravel()
+    Z = np.asarray(lcfs_Z, dtype=np.float64).ravel()
+    wall_R = np.asarray(tables.limiter_R, dtype=np.float64).ravel()
+    wall_Z = np.asarray(tables.limiter_Z, dtype=np.float64).ravel()
+    if R.size == 0 or wall_R.size == 0:
+        return "unknown"
+    step = max(R.size // 80, 1)
+    best = None
+    for r, z in zip(R[::step], Z[::step]):
+        d = np.hypot(wall_R - r, wall_Z - z)
+        j = int(np.argmin(d))
+        if best is None or d[j] < best[0]:
+            best = (float(d[j]), float(r))
+    return "inner" if best[1] <= float(R_A) else "outer"
+
+
+def _pressure_cp(zd, R0: float, Ip: float) -> float:
+    p_axis = 1.602176634e-19 * max(float(zd.ne), 1.0e17) * max(float(zd.Te) + float(zd.Ti), 2.0)
+    return p_axis / max(flux_scale(abs(float(Ip)), float(R0)), 0.2)
+
+
+def _solve_bc_trans(tables_j, solver, I, zd, F_edge, sign, sc, t_eq: float):
+    """One static equilibrium at 1.2 s. Fallbacks are counted; a clean path solves once."""
+    n_static = 0
+    c0 = _handover(
+        tables_j, solver, I, zd, F_edge, sign,
+        R0=float(zd.R), Z0=float(zd.Z), a0=float(zd.a), gamma=1.0, alpha=2.0, label="bc-trans",
+    )
+    n_static += 1
+    how = "disk"
+    if not c0.ok:
+        radius = min(max(float(zd.a) * 0.80, 0.50), 2.2)
+        par = C0Params(
+            shape="disk", disk_radius=radius, sigma=0.4,
+            Ip_start=40.0e3, ratio=1.12, alpha=2.0, gamma=1.0,
+            max_newton=10, accept_rms=3.0e-2, lam_bounds=(1.0e-3, 50.0),
+        )
+        c_p = _pressure_cp(zd, zd.R, zd.Ip)
+        print("bc-trans disk did not converge; climbing Ip from 40 kA on the same disk")
+        c0, seen = continuation(
+            tables_j, solver, I, abs(float(zd.Ip)), 1.0, c_p, F_edge, par,
+            R0=float(zd.R), Z0=float(zd.Z), sign_ip=float(sign),
+        )
+        n_static += len(seen)
+        how = "ip-ladder"
+    if not c0.ok:
+        z_ref, r_seed, a_seed = _reference_seed(sc, t_eq)
+        print("bc-trans Ip ladder did not converge; retrying the 1.2 s reference boundary")
+        c0 = _handover(
+            tables_j, solver, I, zd, F_edge, sign,
+            R0=r_seed, Z0=z_ref, a0=a_seed, gamma=1.0, alpha=2.0, label="bc-trans-reference",
+        )
+        n_static += 1
+        how = "reference"
+    return c0, n_static, how
+
+
+def _build_state(eq, c0, I, zd, Te, Ti, ne, t_ms, t0_ms, t_handover_ms, t_temp_on_ms,
+                 F_edge, sign, tables_j):
+    """Coupled state from a static equilibrium. Profiles are already on ``geo.rho``."""
+    prof = make_profile(
+        c0.spec.s_nodes, c0.spec.pprime * eq.lam, c0.spec.ffprime * eq.lam, eq.Ip, F_edge,
+    )
+    geo = geometry_from_equilibrium(
+        jnp.asarray(eq.psi), tables_j.R, tables_j.Z, eq.R_A, eq.Z_A, eq.psi_A, eq.psi_B,
+        bool(eq.diverted), prof, 1.0,
+    )
+    F_half = 0.5 * (geo.F[:-1] + geo.F[1:])
+    u = np.asarray(init_from_current_jit(
+        -sign * eq.psi_B, jnp.asarray(geo.I_half), jnp.asarray(F_half),
+        jnp.asarray(geo.K_half), geo.h,
+    ))
+    state = State(
+        t_ms=float(t_ms), psi_pl=np.asarray(eq.psi_pl), psi_pl_prev=np.asarray(eq.psi_pl),
+        I_e=np.asarray(I, dtype=np.float64), Iy=np.asarray(eq.Iy), Iy_prev=np.asarray(eq.Iy),
+        lam=1.0, u=u, Phi_b=float(geo.Phi_b),
+        s_ff=np.asarray(geo.s), ffprime=np.asarray(geo.s * 0),
+        s_ck=np.asarray(c0.spec.s_nodes), pprime_ck=np.asarray(c0.spec.pprime) * float(eq.lam),
+        pid=PidState(), alpha_te=2.0, beta_te=1.0, te0=float(Te[0]), ne0=float(ne[0]),
+        r0=1.0, t0_ms=float(t0_ms), R_A=float(eq.R_A), Z_A=float(eq.Z_A),
+        psi_A=float(eq.psi_A), psi_B=float(eq.psi_B), sign_ip=sign, F_edge=F_edge,
+        ip=float(eq.Ip), te=np.asarray(Te), ti=np.asarray(Ti), ne_c=np.asarray(ne),
+        V_half_c=np.asarray(geo.V_half),
+        chi_amp=1.0, t_temp_on_ms=float(t_temp_on_ms), temp_init="zerod",
+        zd_te=float(zd.Te), zd_ti=float(zd.Ti), zd_ne=float(zd.ne),
+    )
+    state.ffprime = np.interp(
+        np.asarray(geo.s), np.asarray(c0.spec.s_nodes), np.asarray(c0.spec.ffprime) * float(eq.lam),
+    )
+    state.t_handover_ms = float(t_handover_ms)
+    return state, geo
 
 
 def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> dict:
@@ -173,6 +336,11 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     F_edge = abs(float(drive.F))
     t_vac = float(cfg.get("scenario", "t_vacuum_s", default=1.1))
     t_2d = float(cfg.get("scenario", "t_2d_s", default=3.5))
+    ramp_model = str(cfg.get("scenario", "ramp_model", default="legacy"))
+    if ramp_model not in ("legacy", "dina"):
+        raise SystemExit(f"scenario.ramp_model must be legacy or dina, got {ramp_model!r}")
+    dina = ramp_model == "dina"
+    t_eq = float(cfg.get("scenario", "t_eq_s", default=1.2))
     dt_vac = float((cfg.get("time", "schedule", default={}) or {}).get("vacuum_ms", 2.0)) * 1e-3
 
     # --- vacuum -------------------------------------------------------------
@@ -196,12 +364,18 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     # init.dat stores p, Te, Ti in DINA units (keV for temperature).
     Te0 = float(init_vals[1]) * 1.0e3 if len(init_vals) > 1 else 2.0
     n0 = 1.0e17
-    zd = ZerodState(t_vac, n0 * 1e-3, max(Te0, 1.0), max(Te0, 1.0), n0 * 1e-3, n0, 1.0, R0, a0, Z0)
+    zd = ZerodState(
+        t_vac, n0 * 1e-3, max(Te0, 1.0), max(Te0, 1.0), n0 * 1e-3, n0,
+        0.0 if dina else 1.0, R0, a0, Z0,
+    )
     I = I_all[-1].copy()
     u_idx = np.arange(11, I.size)
     k_idx = np.arange(11)
     dt_z = dt_vac
-    n_z = int(round((t_2d - t_vac) / dt_z))
+    t_end_zd = t_eq if dina else t_2d
+    n_z = int(round((t_end_zd - t_vac) / dt_z))
+    ip_cfg = cfg.get("scenario", "ip_eq_A", default=None)
+    ip_eq = float(sc.ip_A(t_eq) if ip_cfg is None else ip_cfg)
     pec = 0.0
     for _ in range(n_z):
         t_next = zd.t_s + dt_z
@@ -209,82 +383,147 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
         dIk = I_k_next - I[k_idx]
         R_phys[:12] = np.asarray(tables.R_e[:12]) + sc.pfres_ohm(t_next)
         R_e = reduced_resistance(R_phys, turns)
-        Lp = plasma_inductance(zd.R, zd.a)
-        Rp = plasma_resistance(zd.R, zd.a, zd.Te)
-        Iu, Ip = _breakdown_system(tables.M_ee, R_e, u_idx, k_idx, Mp, Lp, Rp, I, zd.Ip, dIk, dt_z)
-        I[k_idx] = I_k_next
-        I[u_idx] = Iu
-        if sc is not None and "ech" in sc.waveforms:
-            pec = float(sc.waveforms["ech"].at(t_next)) * 1.0e6
-        zd = step_zerod(zd, dt_z, pec, None, np.zeros(1), None, gain_puff=50.0)
+        if dina:
+            frac = (t_next - t_vac) / max(t_eq - t_vac, 1.0e-9)
+            Ip_next = float(ip_eq) * float(frac)
+            Iu = _breakdown_known_ip(
+                tables.M_ee, R_e, u_idx, k_idx, Mp, I, zd.Ip, Ip_next, dIk, dt_z,
+            )
+            Ip = Ip_next
+            I[k_idx] = I_k_next
+            I[u_idx] = Iu
+            if sc is not None and "ech" in sc.waveforms:
+                pec = float(sc.waveforms["ech"].at(t_next)) * 1.0e6
+            zd = step_zerod(
+                zd, dt_z, pec, None, np.zeros(1), None, gain_puff=50.0, ip_override=Ip_next,
+            )
+        else:
+            Lp = plasma_inductance(zd.R, zd.a)
+            Rp = plasma_resistance(zd.R, zd.a, zd.Te)
+            Iu, Ip = _breakdown_system(tables.M_ee, R_e, u_idx, k_idx, Mp, Lp, Rp, I, zd.Ip, dIk, dt_z)
+            I[k_idx] = I_k_next
+            I[u_idx] = Iu
+            if sc is not None and "ech" in sc.waveforms:
+                pec = float(sc.waveforms["ech"].at(t_next)) * 1.0e6
+            zd = step_zerod(zd, dt_z, pec, None, np.zeros(1), None, gain_puff=50.0)
         zd = ZerodState(t_next, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, Ip, zd.R, zd.a, zd.Z)
-    print(f"zerod {t_2d:.2f}s  Ip={zd.Ip/1e6:.3f} MA  Te={zd.Te:.1f} eV  ne={zd.ne:.3e}  "
+    print(f"zerod {t_end_zd:.2f}s  Ip={zd.Ip/1e6:.3f} MA  Te={zd.Te:.1f} eV  ne={zd.ne:.3e}  "
           f"R={zd.R:.3f} a={zd.a:.3f} Z={zd.Z:.3f}")
     (out_dir / "zerod.json").write_text(json.dumps({
-        "t_s": t_2d, "Ip_A": zd.Ip, "Te_eV": zd.Te, "Ti_eV": zd.Ti,
+        "t_s": t_end_zd, "Ip_A": zd.Ip, "Te_eV": zd.Te, "Ti_eV": zd.Ti,
         "ne": zd.ne, "R": zd.R, "a": zd.a, "Z": zd.Z,
         "passive_max_A": i_pass_max, "sign_ip": sign, "F_edge": F_edge,
     }, indent=2))
     np.savez(out_dir / "zerod_conductors.npz", I=I, R0=zd.R, Z0=zd.Z, a=zd.a, Ip=zd.Ip)
 
-    # --- handover -----------------------------------------------------------
+    # --- handover or the single 1.2 s equilibrium ---------------------------
     solver = solver_for(tables_j)
-    z_ref, r_seed, a_seed = _reference_seed(sc, t_2d)
-    # The controlled discharge is compared with scr_data from the first 2D
-    # sample. Start the equilibrium on that current. The zero-dimensional
-    # value is kept in the summary; the p' blend stops it collapsing on the
-    # first step.
-    ip_scen = float(sc.ip_A(t_2d))
-    zd_eq = ZerodState(
-        zd.t_s, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, ip_scen, zd.R, zd.a, zd.Z,
-    )
-    # gamma = 3 puts the 1.60 MA equilibrium within about 1 cm of the gap-polygon
-    # centre. gamma = 1 at the same current sits 17 cm low.
-    c0 = _handover(tables_j, solver, I, zd_eq, F_edge, sign, r_seed, z_ref, a_seed, gamma=3.0)
-    if not c0.ok:
-        print("reference seed did not converge; retrying the Shafranov radius")
-        c0 = _handover(tables_j, solver, I, zd, F_edge, sign)
-    if not c0.ok:
+    n_static_solves = 1
+    bc_meta = None
+    if dina:
+        from cedes.coupling.iter_phys import zerod_profiles
+        z_ref = _reference_seed(sc, t_eq)[0]
+        c0, n_static_solves, how = _solve_bc_trans(tables_j, solver, I, zd, F_edge, sign, sc, t_eq)
+        if not c0.ok:
+            eq = c0.eq
+            raise SystemExit(
+                f"bc-trans equilibrium failed ({how}), rms={c0.rms:.3e} Ip={eq.Ip:.3e} "
+                f"lam={eq.lam:.3f} R={eq.R_A:.3f} Z={eq.Z_A:.3f} conv={eq.converged}"
+            )
         eq = c0.eq
-        raise SystemExit(
-            f"handover equilibrium failed, rms={c0.rms:.3e} Ip={eq.Ip:.3e} "
-            f"lam={eq.lam:.3f} R={eq.R_A:.3f} Z={eq.Z_A:.3f} conv={eq.converged}"
+        prof = make_profile(
+            c0.spec.s_nodes, c0.spec.pprime * eq.lam, c0.spec.ffprime * eq.lam, eq.Ip, F_edge,
         )
-    eq = c0.eq
-    prof = make_profile(c0.spec.s_nodes, c0.spec.pprime * eq.lam, c0.spec.ffprime * eq.lam, eq.Ip, F_edge)
-    geo = geometry_from_equilibrium(
-        jnp.asarray(eq.psi), tables_j.R, tables_j.Z, eq.R_A, eq.Z_A, eq.psi_A, eq.psi_B,
-        bool(eq.diverted), prof, 1.0,
-    )
-    F_half = 0.5 * (geo.F[:-1] + geo.F[1:])
-    u = np.asarray(init_from_current_jit(
-        -sign * eq.psi_B, jnp.asarray(geo.I_half), jnp.asarray(F_half),
-        jnp.asarray(geo.K_half), geo.h,
-    ))
-    rho = np.asarray(geo.rho)
-    Te = np.maximum(zd.Te * (1.0 - 0.8 * rho ** 2) + 25.0, 2.0)
-    Ti = np.maximum(zd.Ti * (1.0 - 0.8 * rho ** 2) + 25.0, 2.0)
-    Te[-1] = 25.0
-    Ti[-1] = 25.0
-    ne = np.maximum(zd.ne * (1.0 - 0.5 * rho ** 2), 1.0e17)
-    state = State(
-        t_ms=t_2d * 1e3, psi_pl=np.asarray(eq.psi_pl), psi_pl_prev=np.asarray(eq.psi_pl),
-        I_e=np.asarray(I, dtype=np.float64), Iy=np.asarray(eq.Iy), Iy_prev=np.asarray(eq.Iy),
-        lam=1.0, u=u, Phi_b=float(geo.Phi_b),
-        s_ff=np.asarray(geo.s), ffprime=np.asarray(prof.ffprime_on(geo.s) if hasattr(prof, "ffprime_on") else geo.s * 0),
-        s_ck=np.asarray(c0.spec.s_nodes), pprime_ck=np.asarray(c0.spec.pprime) * float(eq.lam),
-        pid=PidState(), alpha_te=2.0, beta_te=1.0, te0=float(Te[0]), ne0=float(ne[0]),
-        r0=1.0, t0_ms=t_2d * 1e3, R_A=float(eq.R_A), Z_A=float(eq.Z_A),
-        psi_A=float(eq.psi_A), psi_B=float(eq.psi_B), sign_ip=sign, F_edge=F_edge,
-        ip=float(eq.Ip), te=Te, ti=Ti, ne_c=ne, V_half_c=np.asarray(geo.V_half),
-        chi_amp=1.0, t_temp_on_ms=t_2d * 1e3, temp_init="zerod",
-    )
-    # ffprime on the geometry nodes: the profile object stores ffprime on s_nodes.
-    state.ffprime = np.interp(np.asarray(geo.s), np.asarray(c0.spec.s_nodes), np.asarray(c0.spec.ffprime) * float(eq.lam))
-    ip_jump = abs(float(eq.Ip) - abs(zd.Ip)) / max(abs(zd.Ip), 1.0)
-    state.t_handover_ms = t_2d * 1e3
-    state.save(out_dir / "handover")
-    print(f"handover Ip={eq.Ip/1e6:.3f} MA  jump={ip_jump:.3e}  R={eq.R_A:.3f} Z={eq.Z_A:.3f}")
+        geo0 = geometry_from_equilibrium(
+            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, eq.R_A, eq.Z_A, eq.psi_A, eq.psi_B,
+            bool(eq.diverted), prof, 1.0,
+        )
+        alpha = float(cfg.get("transport", "alpha_te", default=2.0))
+        beta = float(cfg.get("transport", "beta_te", default=1.0))
+        te_edge = float(cfg.get("transport", "te_edge_eV", default=25.0))
+        edge_frac = cfg.get("transport", "ne_edge_frac", default=None)
+        if edge_frac is None:
+            edge_frac = cfg.get("transport", "density", "edge_frac", default=0.2)
+        Te, Ti, ne = zerod_profiles(geo0, zd.Te, zd.Ti, zd.ne, alpha, beta, te_edge, float(edge_frac))
+        state, geo = _build_state(
+            eq, c0, I, zd, Te, Ti, ne, t_eq * 1e3, t_eq * 1e3, t_eq * 1e3, t_2d * 1e3,
+            F_edge, sign, tables_j,
+        )
+        shape0 = shape_of_lcfs(np.asarray(geo.lcfs_R), np.asarray(geo.lcfs_Z), float(eq.R_A), float(eq.Z_A))
+        bc_meta = {
+            "R_A": float(eq.R_A), "Z_A": float(eq.Z_A),
+            "R_in": float(shape0["R_in"]), "R_out": float(shape0["R_out"]),
+            "kappa": float(shape0["kappa"]) if np.isfinite(shape0["kappa"]) else float("nan"),
+            "contact": _contact_side(tables, geo.lcfs_R, geo.lcfs_Z, float(eq.R_A)),
+            "how": how, "n_static_solves": int(n_static_solves),
+        }
+        ip_jump = None
+        state.save(out_dir / "bc_trans")
+        print(f"bc-trans Ip={eq.Ip/1e6:.3f} MA  R={eq.R_A:.3f} Z={eq.Z_A:.3f} "
+              f"Rin={bc_meta['R_in']:.3f} Rout={bc_meta['R_out']:.3f} "
+              f"κ={bc_meta['kappa']:.2f} contact={bc_meta['contact']} solves={n_static_solves}")
+    else:
+        z_ref, r_seed, a_seed = _reference_seed(sc, t_2d)
+        # The controlled discharge is compared with scr_data from the first 2D
+        # sample. Start the equilibrium on that current. The zero-dimensional
+        # value is kept in the summary; the p' blend stops it collapsing on the
+        # first step.
+        ip_scen = float(sc.ip_A(t_2d))
+        zd_eq = ZerodState(
+            zd.t_s, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, ip_scen, zd.R, zd.a, zd.Z,
+        )
+        # gamma = 3 puts the 1.60 MA equilibrium within about 1 cm of the gap-polygon
+        # centre. gamma = 1 at the same current sits 17 cm low.
+        gamma_h = float(cfg.get("scenario", "handover_gamma", default=3.0))
+        c0 = _handover(tables_j, solver, I, zd_eq, F_edge, sign, r_seed, z_ref, a_seed, gamma=gamma_h)
+        if not c0.ok:
+            print("reference seed did not converge; retrying the Shafranov radius")
+            c0 = _handover(tables_j, solver, I, zd, F_edge, sign)
+            n_static_solves += 1
+        if not c0.ok:
+            eq = c0.eq
+            raise SystemExit(
+                f"handover equilibrium failed, rms={c0.rms:.3e} Ip={eq.Ip:.3e} "
+                f"lam={eq.lam:.3f} R={eq.R_A:.3f} Z={eq.Z_A:.3f} conv={eq.converged}"
+            )
+        eq = c0.eq
+        prof = make_profile(c0.spec.s_nodes, c0.spec.pprime * eq.lam, c0.spec.ffprime * eq.lam, eq.Ip, F_edge)
+        geo = geometry_from_equilibrium(
+            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, eq.R_A, eq.Z_A, eq.psi_A, eq.psi_B,
+            bool(eq.diverted), prof, 1.0,
+        )
+        F_half = 0.5 * (geo.F[:-1] + geo.F[1:])
+        u = np.asarray(init_from_current_jit(
+            -sign * eq.psi_B, jnp.asarray(geo.I_half), jnp.asarray(F_half),
+            jnp.asarray(geo.K_half), geo.h,
+        ))
+        rho = np.asarray(geo.rho)
+        Te = np.maximum(zd.Te * (1.0 - 0.8 * rho ** 2) + 25.0, 2.0)
+        Ti = np.maximum(zd.Ti * (1.0 - 0.8 * rho ** 2) + 25.0, 2.0)
+        Te[-1] = 25.0
+        Ti[-1] = 25.0
+        ne = np.maximum(zd.ne * (1.0 - 0.5 * rho ** 2), 1.0e17)
+        state = State(
+            t_ms=t_2d * 1e3, psi_pl=np.asarray(eq.psi_pl), psi_pl_prev=np.asarray(eq.psi_pl),
+            I_e=np.asarray(I, dtype=np.float64), Iy=np.asarray(eq.Iy), Iy_prev=np.asarray(eq.Iy),
+            lam=1.0, u=u, Phi_b=float(geo.Phi_b),
+            s_ff=np.asarray(geo.s), ffprime=np.asarray(prof.ffprime_on(geo.s) if hasattr(prof, "ffprime_on") else geo.s * 0),
+            s_ck=np.asarray(c0.spec.s_nodes), pprime_ck=np.asarray(c0.spec.pprime) * float(eq.lam),
+            pid=PidState(), alpha_te=2.0, beta_te=1.0, te0=float(Te[0]), ne0=float(ne[0]),
+            r0=1.0, t0_ms=t_2d * 1e3, R_A=float(eq.R_A), Z_A=float(eq.Z_A),
+            psi_A=float(eq.psi_A), psi_B=float(eq.psi_B), sign_ip=sign, F_edge=F_edge,
+            ip=float(eq.Ip), te=Te, ti=Ti, ne_c=ne, V_half_c=np.asarray(geo.V_half),
+            chi_amp=1.0, t_temp_on_ms=t_2d * 1e3, temp_init="zerod",
+        )
+        # ffprime on the geometry nodes: the profile object stores ffprime on s_nodes.
+        state.ffprime = np.interp(np.asarray(geo.s), np.asarray(c0.spec.s_nodes), np.asarray(c0.spec.ffprime) * float(eq.lam))
+        ip_jump = abs(float(eq.Ip) - abs(zd.Ip)) / max(abs(zd.Ip), 1.0)
+        state.t_handover_ms = t_2d * 1e3
+        state.save(out_dir / "handover")
+        print(f"handover Ip={eq.Ip/1e6:.3f} MA  jump={ip_jump:.3e}  R={eq.R_A:.3f} Z={eq.Z_A:.3f}")
+
+    # Phase C overwrites zd.Ip with the free-boundary current. Keep the breakdown value.
+    ip_breakdown_A = float(zd.Ip)
 
     # --- two-dimensional evolution ------------------------------------------
     ts = TSSeries(t_ms=np.array([0.0, 1.0e9]), Te_eV=np.array([100.0, 100.0]), ne=np.array([1e19, 1e19]))
@@ -301,6 +540,7 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
         dt_end_s=float(sc.codeparam.get("dt_end_sim", 50.0)),
         phase="limiter",
         ref_ramp_s=float(cd2["ref_ramp"]),
+        t_eq_s=(t_eq if dina else t_2d),
     )
     if mode_b:
         ctrl_dir = Path(cfg.get("scenario", "controllers"))
@@ -331,6 +571,18 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
             "z_prev": None,
             "cd2": cd2,
             "z_ref": z_ref,
+            "ramp_model": ramp_model,
+            "shape_limit": str(cfg.get("control", "shape_limit", default="clip500")),
+            "t_2d": t_2d,
+            "v_up": np.asarray(sc.v_max[2:13], dtype=np.float64),
+            "tu": float(sc.tu_s),
+            "v_shape": None,
+            "sat_count": np.zeros(11),
+            "sat_steps": 0,
+            "u_shape": 0.0,
+            "u_coil": 0.0,
+            "u_all": 0.0,
+            "n_u": 0,
         }
         (out_dir / "controllers.json").write_text(json.dumps({
             "lim": {"how": "flat-50-20-11", "file": lim.source, "period_s": 0.01},
@@ -346,11 +598,21 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     rows = []
     n_fail = 0
     n_half = 0
+    n_fail_phase_c = 0
+    n_half_phase_c = 0
     n_steps = 0
+    vertical_stop = False
+    t2d_info = None
+    continuity = None
+    last_phase_c = None
+    saved_t2d = False
     t_wall0 = time.perf_counter()
     while state.t_ms < t_end_s * 1e3 - 1e-6:
         t_s = state.t_ms * 1e-3
         dt = min(_dt_ms(t_s, cfg), t_end_s * 1e3 - state.t_ms)
+        phase_c_step = dina and t_s < t_2d - 1.0e-9
+        t_before = state.t_ms
+        ne_used = float(getattr(state, "zd_ne", float("nan")))
         voltages = None
         if mode_b:
             voltages = _mode_b_voltages(
@@ -370,6 +632,8 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
                 )
             except StepError:
                 n_half += 1
+                if phase_c_step:
+                    n_half_phase_c += 1
                 try:
                     state, rec = advance(
                         state, tables_j, solver, drive, ts, cfg, np.asarray(tables.R_e), dt / 2,
@@ -381,16 +645,61 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
                     )
                 except StepError as exc2:
                     n_fail += 1
+                    if phase_c_step:
+                        n_fail_phase_c += 1
                     print(f"failed at {state.t_ms:.1f} ms: {exc2}", flush=True)
                     break
         if trace is not None:
             state.ctrl_trace = trace
+        if dina and phase_c_step:
+            dt_phys = max((state.t_ms - t_before) * 1.0e-3, 0.0)
+            pec_now = 0.0
+            if "ech" in sc.waveforms:
+                pec_now = float(sc.waveforms["ech"].at(state.t_ms * 1.0e-3)) * 1.0e6
+            kappa_zd = float(rec.kappa) if np.isfinite(rec.kappa) and rec.kappa > 0.2 else 1.0
+            zd = ZerodState(
+                t_before * 1.0e-3, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, float(state.ip),
+                0.5 * (float(rec.R_in) + float(rec.R_out)),
+                0.5 * abs(float(rec.R_out) - float(rec.R_in)), float(rec.Z_A),
+            )
+            zd = step_zerod(
+                zd, dt_phys, pec_now, None, np.zeros(1), None, gain_puff=50.0,
+                kappa=kappa_zd, ip_override=float(state.ip), p_oh_W=float(rec.p_ohm),
+            )
+            state.zd_te, state.zd_ti, state.zd_ne = float(zd.Te), float(zd.Ti), float(zd.ne)
         n_steps += 1
         phase = sequence.update(
             state.t_ms * 1e-3, state.ip, bool(getattr(state, "iter_diag", {}).get("diverted", False)),
             bool(state.h_mode), float(state.I_e[2]) / max(float(turns[2]), 1.0),
         )
         state.iter_phase = phase
+        state.phase_c_flag = int(dina and rec.t_ms <= t_2d * 1e3 + 1.0e-6)
+        state.vs_open_flag = 0 if (dina and rec.t_ms <= t_2d * 1e3 + 1.0e-6) else 1
+        state.lim_gain_flag = float((trace or {}).get("lim_gain", float("nan")))
+        if phase_c_step:
+            last_phase_c = rec
+            if (not saved_t2d) and state.t_ms >= t_2d * 1e3 - 1.0e-3:
+                saved_t2d = True
+                state.save(out_dir / "t2d")
+                t2d_info = {
+                    "Ip": float(rec.Ip), "R_in": float(rec.R_in), "R_out": float(rec.R_out),
+                    "kappa": float(rec.kappa), "Z_A": float(rec.Z_A),
+                    "li3": float(rec.li3), "beta_p": float(rec.beta_p),
+                    "ne_0d": ne_used, "ne_prog": None,
+                    "zd_te": float(state.zd_te), "zd_ne": float(state.zd_ne),
+                }
+        elif last_phase_c is not None and continuity is None:
+            continuity = {
+                "dIp": abs(float(rec.Ip) - float(last_phase_c.Ip)) / max(abs(float(last_phase_c.Ip)), 1.0),
+                "dZ_m": abs(float(rec.Z_A) - float(last_phase_c.Z_A)),
+                "dRin_m": abs(float(rec.R_in) - float(last_phase_c.R_in)),
+                "dRout_m": abs(float(rec.R_out) - float(last_phase_c.R_out)),
+                "dli3": abs(float(rec.li3) - float(last_phase_c.li3)),
+                "t_before_s": float(last_phase_c.t_ms) * 1e-3,
+                "t_after_s": float(rec.t_ms) * 1e-3,
+            }
+            if t2d_info is not None:
+                t2d_info["ne_prog"] = float(getattr(state, "iter_diag", {}).get("ne", float("nan")))
         if n_steps % history_every == 0:
             rows.append(_row(state, rec, sc))
             if n_steps % 10 == 0:
@@ -399,7 +708,13 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
             z_err = float(rec.Z_A) - float(z_ref)
             print(f"t={state.t_ms/1e3:.2f}s Ip={rec.Ip/1e6:.3f} MA "
                   f"Rin={rec.R_in:.3f} Rout={rec.R_out:.3f} Z={rec.Z_A:.3f} "
-                  f"Z-Zref={z_err:+.3f} κ={rec.kappa:.2f} phase={phase}", flush=True)
+                  f"Z-Zref={z_err:+.3f} κ={rec.kappa:.2f} Te={rec.te0:.0f} "
+                  f"li3={rec.li3:.3f} phase={phase}", flush=True)
+        if dina and phase_c_step and abs(float(rec.Z_A) - float(z_ref)) > 0.30:
+            vertical_stop = True
+            print(f"vertical drift at {state.t_ms/1e3:.3f}s: Z_A={rec.Z_A:.3f} "
+                  f"reference={z_ref:.3f}", flush=True)
+            break
         if phase == "stop":
             break
     hist = out_dir / "history.csv"
@@ -407,10 +722,28 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     summary = {
         "n_steps": n_steps, "n_half": n_half, "n_fail": n_fail,
         "t_end_s": state.t_ms / 1e3, "wall_s": time.perf_counter() - t_wall0,
-        "ip_handover_A": float(eq.Ip), "ip_zerod_A": float(zd.Ip), "ip_jump": ip_jump,
+        "ip_handover_A": float(eq.Ip), "ip_zerod_A": float(ip_breakdown_A),
         "passive_max_A": i_pass_max, "mode_b": mode_b, "z_ref_m": z_ref,
         "handover_R": float(eq.R_A), "handover_Z": float(eq.Z_A),
+        "ramp_model": ramp_model, "n_static_solves": int(n_static_solves),
+        "lam_tol": float(cfg.get("solver", "lam_tol", default=0.5)),
     }
+    if dina:
+        summary["bc_trans"] = bc_meta
+        summary["n_fail_phase_c"] = n_fail_phase_c
+        summary["n_half_phase_c"] = n_half_phase_c
+        summary["t2d"] = t2d_info
+        summary["continuity_3p5"] = continuity
+        summary["vertical_stop"] = vertical_stop
+    else:
+        summary["ip_jump"] = ip_jump
+    if mode_b and controllers.get("sat_steps"):
+        n_sat = max(int(controllers["sat_steps"]), 1)
+        u_all = float(controllers["u_all"])
+        summary["shape_sat_fraction"] = [float(x) for x in np.asarray(controllers["sat_count"]) / n_sat]
+        summary["u_shape_fraction"] = float(controllers["u_shape"]) / u_all if u_all else None
+        summary["u_coil_fraction"] = float(controllers["u_coil"]) / u_all if u_all else None
+        summary["shape_limit"] = controllers.get("shape_limit", "clip500")
     (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 
@@ -537,7 +870,15 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     u = shape_input(
         latched, meas["kappa"] - k_ref, meas["gap_err_m"], float(cd2["k_g4"]), ip_err, coil_err,
     )
-    y_lim = np.asarray(controllers["lim"].step(u, dt_s), dtype=np.float64)
+    dina_gate = controllers.get("ramp_model") == "dina"
+    if dina_gate and not controllers.get("supply_init"):
+        # Start the supply lag on volt.dat so the 40 ms time constant does not
+        # pull the coil voltage up from zero on the first free-boundary step.
+        supply.v = np.zeros(13, dtype=np.float64)
+        supply.v[2:13] = np.asarray(drive.feedforward_volts(state.t_ms), dtype=np.float64)[:11]
+        controllers["supply_init"] = True
+    u_lim = _limiter_input(t_s, cd2["tcont2"], u) if dina_gate else u
+    y_lim = np.asarray(controllers["lim"].step(u_lim, dt_s), dtype=np.float64)
     if latched and controllers["y_lim_frozen"] is None:
         controllers["y_lim_frozen"] = y_lim.copy()
     if latched:
@@ -558,26 +899,53 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     # reverses the feedforward, which lifts Ip by about 10% in half a second.
     # Keep the sign of the matrix and limit each winding's feedback to ±500 V,
     # so the supply stays near volt.dat while Rmin still moves onto g6.
+    fb, controllers["v_shape"] = _shape_feedback(
+        y_shape[:11], n_turn, str(controllers.get("shape_limit", "clip500")),
+        controllers.get("v_up"), float(controllers.get("tu", 0.04)), dt_s, controllers.get("v_shape"),
+    )
+    if "sat_count" in controllers:
+        desired = np.asarray(y_shape[:11], dtype=np.float64) * n_turn
+        controllers["sat_count"] = np.asarray(controllers["sat_count"], dtype=np.float64) + (
+            np.abs(desired - fb) > 1.0e-3
+        )
+        controllers["sat_steps"] = int(controllers.get("sat_steps", 0)) + 1
+        controllers["u_shape"] = float(controllers.get("u_shape", 0.0)) + float(np.linalg.norm(u[:7]))
+        controllers["u_coil"] = float(controllers.get("u_coil", 0.0)) + float(np.linalg.norm(u[8:19]))
+        controllers["u_all"] = float(controllers.get("u_all", 0.0)) + float(np.linalg.norm(u))
     cmd = np.zeros(13)
-    cmd[2:13] = v_ff[:11] + np.clip(y_shape[:11] * n_turn, -500.0, 500.0)
+    cmd[2:13] = v_ff[:11] + fb
     z_err = float(state.Z_A) - z_ref
-    z_prev = controllers["z_prev"]
-    dzdt = 0.0 if z_prev is None else (z_err - float(z_prev)) / max(dt_s, 1e-4)
-    controllers["z_prev"] = z_err
+    if dina_gate:
+        opened, dzdt, z_next = _vs_release(
+            t_s, float(controllers.get("t_2d", 3.5)), z_err, controllers["z_prev"], dt_s,
+        )
+    else:
+        opened = True
+        z_prev = controllers["z_prev"]
+        dzdt = 0.0 if z_prev is None else (z_err - float(z_prev)) / max(dt_s, 1e-4)
+        z_next = z_err
+    controllers["z_prev"] = z_next
     # The flat vertical model is driven by vertical velocity. A constant offset
     # from the gap-polygon centre would otherwise not be restored. Fold the
     # position error in as an equivalent velocity, and clip it so a large miss
     # does not look like an unbounded speed.
-    u_vert = float(np.clip(dzdt + z_err / 0.012, -2.0, 2.0))
-    i_vs_MA = float(state.I_e[11]) / 1.0e6 if state.I_e.size > 11 else 0.0
-    vert = controllers["vert_hl"] if sequence.phase == "termination" and controllers["vert_hl"] is not None else controllers["vert"]
-    y_vs = substep(vert, np.array([u_vert, i_vs_MA]), dt_s, 0.002)
-    gain = _vs_gain(state.ip, latched, cd2["c_a_tpl1"], cd2["max_vs_lim"])
-    # control_sim_v9.m reorders the two output rows, CD([2, 1]). File row 0
-    # carries the vertical-velocity response and drives VS3. File row 1 is the
-    # VS-current loop and drives the VS1 supply.
-    cmd[0] = gain * (float(y_vs[1]) if y_vs.size > 1 else 0.0)
-    cmd[1] = gain * float(y_vs[0])
+    if opened:
+        u_vert = float(np.clip(dzdt + z_err / 0.012, -2.0, 2.0))
+        i_vs_MA = float(state.I_e[11]) / 1.0e6 if state.I_e.size > 11 else 0.0
+        vert = controllers["vert_hl"] if sequence.phase == "termination" and controllers["vert_hl"] is not None else controllers["vert"]
+        y_vs = substep(vert, np.array([u_vert, i_vs_MA]), dt_s, 0.002)
+        gain = _vs_gain(state.ip, latched, cd2["c_a_tpl1"], cd2["max_vs_lim"])
+        # control_sim_v9.m reorders the two output rows, CD([2, 1]). File row 0
+        # carries the vertical-velocity response and drives VS3. File row 1 is the
+        # VS-current loop and drives the VS1 supply.
+        cmd[0] = gain * (float(y_vs[1]) if y_vs.size > 1 else 0.0)
+        cmd[1] = gain * float(y_vs[0])
+    else:
+        u_vert = 0.0
+        y_vs = np.zeros(2)
+        gain = 0.0
+        cmd[0] = 0.0
+        cmd[1] = 0.0
     winding = supply.step(cmd, i_now, dt_s)
     state.ctrl_trace = {
         "v": winding.copy(), "v_cmd": cmd.copy(), "gap_err_m": meas["gap_err_m"].copy(),
@@ -585,6 +953,7 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         "kappa_m": meas["kappa"], "z_ref": z_ref, "z_err": z_err, "dzdt": dzdt,
         "u_vert": u_vert,
         "vs_gain": gain, "w_lim": w_lim, "ip_ref": ip_ref,
+        "lim_gain": _gain_cont2(t_s, cd2["tcont2"], cd2["dtcont2"]),
         "y_shape": y_shape.copy(), "y_vs": np.asarray(y_vs, dtype=np.float64).copy(),
     }
     out = {i: float(winding[i]) for i in range(11)}
@@ -598,6 +967,13 @@ def _row(state, rec, sc):
     row = {
         "t_s": rec.t_ms / 1e3, "Ip": rec.Ip, "R_in": rec.R_in, "R_out": rec.R_out,
         "kappa": rec.kappa, "Z_A": rec.Z_A,
+        "li3": rec.li3, "beta_p": rec.beta_p, "i_ves": rec.i_ves,
+        "lam": rec.lam, "n_newton": rec.n_newton,
+        "zd_te": float(getattr(state, "zd_te", float("nan"))),
+        "zd_ne": float(getattr(state, "zd_ne", float("nan"))),
+        "phase_c": int(getattr(state, "phase_c_flag", 0)),
+        "vs_open": int(getattr(state, "vs_open_flag", 0)),
+        "lim_gain": float(getattr(state, "lim_gain_flag", float("nan"))),
         "Z_ref": tr.get("z_ref", float("nan")), "z_err": tr.get("z_err", float("nan")),
         "q0": rec.q0, "q95": rec.q95,
         "Te0": rec.te0, "Ti0": rec.ti0, "ne": diag.get("ne", float("nan")),
@@ -641,8 +1017,9 @@ def main(argv=None):
     p.add_argument("config")
     p.add_argument("--t-end-s", type=float, default=None)
     p.add_argument("--out", default=None)
+    p.add_argument("--set", action="append", default=None, help="dotted override, parsed as YAML")
     args = p.parse_args(argv)
-    cfg = Config.load(args.config)
+    cfg = Config.load(args.config, sets=args.set)
     t_end = float(args.t_end_s if args.t_end_s is not None else cfg.get("scenario", "t_end_s", default=120.0))
     out = Path(args.out or cfg.get("output", "dir", default="runs/iter_A1"))
     if not out.is_absolute():

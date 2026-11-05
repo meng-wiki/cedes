@@ -561,6 +561,11 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     if rescue_hold == "zref":
         vs_cfg = {**vs_cfg, "z_ref_m": float(state.Z_A)}
     v_phys, pid = vs_voltage(state.pid, state.Z_A, t_next, dt_ms, vs_cfg)
+    if _dina_vs_closed(vs_cfg, cfg, t_next):
+        # Phase C has passive conductors only. A nonzero command at the exact
+        # start instant would otherwise enter the circuit.
+        v_phys = 0.0
+        pid = type(state.pid)()
     turns = experiment.turns
     from cedes.machine.circuits import layout_of
     lay = layout_of(cfg, turns, tables)
@@ -632,6 +637,10 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
     saw = _sawtooth_cfg(cfg)
     vs_mode = _vs_mode(vs_cfg, cfg, t_next)
     vs_newton = None
+    if _dina_vs_closed(vs_cfg, cfg, t_next):
+        v_phys = 0.0
+        V_e[i_vs] = 0.0
+        vs_mode = "off"
     if vs_mode in ("newton", "hold"):
         vs_newton = (i_vs, max(float(turns[i_vs]), 1.0), law(state.pid, t_next, dt_ms, vs_cfg))
     ec_heat = _ec_heating_cfg(cfg)
@@ -703,6 +712,11 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         layout=lay, n_active=int(lay.n_active), i_vs=i_vs, i_free=int(lay.i_free),
         i_short=int(lay.i_short),
         iter_on=str(cfg.get("transport", "density", "model", default="ts")) == "programmed",
+        phase_c=(
+            str(cfg.get("transport", "density", "model", default="ts")) == "programmed"
+            and str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina"
+            and float(t_next) <= 1.0e3 * float(cfg.get("scenario", "t_2d_s", default=3.5)) + 1.0e-6
+        ),
         known=known, unknown=unknown,
         ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
         knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
@@ -866,22 +880,39 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
     dt_ms, knobs = ctx.dt_ms, ctx.knobs
     temp = ctx.temp
     kin_in = ctx.kin_state
-    # The existing density path. Its Te is discarded; te_target below is taken from the Thomson sample.
-    kin_ne = kinetic_at(
-        geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
-        kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
-    )
-    ne = np.asarray(floor_density(kin_ne["ne"], geo.V, float(temp["ne_floor_frac"])))
+    phase_c = bool(getattr(ctx, "phase_c", False))
     energy_kw = {}
-    if getattr(ctx, "iter_on", False):
-        from cedes.coupling.iter_phys import prepare as _iter_prepare
-        packed = _iter_prepare(ctx, state, geo, bool(np.asarray(diverted).item() if np.ndim(diverted) == 0 else diverted))
-        ne = packed["ne"]
-        energy_kw = packed["energy"]
-    kin_old = dict(kin_ne)
-    kin_old["Te"] = np.asarray(state.te, dtype=np.float64)
-    kin_old["Ti"] = np.asarray(state.ti, dtype=np.float64)
-    kin_old["ne"] = ne
+    # The existing density path. Its Te is discarded; te_target below is taken from the Thomson sample.
+    # Phase C keeps the zero-dimensional averages and does not call the programmed-density builder.
+    if phase_c:
+        from cedes.coupling.iter_phys import zerod_profiles
+        ctx.iter_snapshot = None
+        edge_frac = ctx.cfg.get("transport", "ne_edge_frac", default=None)
+        if edge_frac is None:
+            edge_frac = ctx.cfg.get("transport", "density", "edge_frac", default=0.2)
+        te_c, ti_c, ne = zerod_profiles(
+            geo, float(getattr(state, "zd_te", np.nan)), float(getattr(state, "zd_ti", np.nan)),
+            float(getattr(state, "zd_ne", np.nan)),
+            float(knobs["alpha_te"]), float(knobs["beta_te"]),
+            float(temp["te_edge"]), float(edge_frac),
+        )
+        ne = np.asarray(ne, dtype=np.float64)
+        kin_old = {"Te": np.asarray(te_c, dtype=np.float64), "Ti": np.asarray(ti_c, dtype=np.float64), "ne": ne}
+    else:
+        kin_ne = kinetic_at(
+            geo.rho, geo.s, ctx.t_kin, ctx.ts_pt, kin_knobs, geo, float(psi_A), float(psi_B), sign,
+            kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
+        )
+        ne = np.asarray(floor_density(kin_ne["ne"], geo.V, float(temp["ne_floor_frac"])))
+        if getattr(ctx, "iter_on", False):
+            from cedes.coupling.iter_phys import prepare as _iter_prepare
+            packed = _iter_prepare(ctx, state, geo, bool(np.asarray(diverted).item() if np.ndim(diverted) == 0 else diverted))
+            ne = packed["ne"]
+            energy_kw = packed["energy"]
+        kin_old = dict(kin_ne)
+        kin_old["Te"] = np.asarray(state.te, dtype=np.float64)
+        kin_old["Ti"] = np.asarray(state.ti, dtype=np.float64)
+        kin_old["ne"] = ne
     sigma_old = _sigma_of(kin_old, geo, knobs, ctx.coeff, ctx.cfg)
     fit_enc = fit_src = None
     if ctx.i_ni != 0.0:
@@ -906,7 +937,16 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
         I_ind = I_ind - np.asarray(ni_enc, dtype=np.float64)
     dt_s = float(dt_ms) * 1.0e-3
     beta = ((float(geo.Phi_b) - float(state.Phi_b)) / max(dt_s, 1.0e-6)) / (2.0 * max(float(state.Phi_b), 1.0e-12))
-    if ctx.post_cq:
+    if phase_c:
+        Te = np.asarray(kin_old["Te"], dtype=np.float64)
+        Ti = np.asarray(kin_old["Ti"], dtype=np.float64)
+        sigma = _sigma_of({"Te": Te, "ne": ne}, geo, knobs, ctx.coeff, ctx.cfg)
+        z = np.zeros(geo.rho.size - 1)
+        diag = {
+            "p_oh": np.nan, "p_oh_full": np.nan, "p_ei": np.nan, "p_rad": np.nan, "p_edge": np.nan,
+            "temp_res": 0.0, "chi_e": z, "chi_i": z, "q_oh": z, "chi_e_mid": np.nan, "chi_i_mid": np.nan,
+        }
+    elif ctx.post_cq:
         Te = np.asarray(state.te, dtype=np.float64)
         Ti = np.asarray(state.ti, dtype=np.float64)
         sigma = sigma_old
@@ -964,6 +1004,9 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
     ff_gs = _on_geo(np.asarray(ff_s), np.asarray(ff_y), geo.s)
     prof = make_profile(geo.s, kin["pprime"], ff_gs, _ip_scale(state), state.F_edge)
     p_enc = enclosed_ohmic_power(geo.V, I_ind, np.asarray(sigma), geo.inv_r2)
+    if phase_c:
+        diag["p_oh"] = float(p_enc[-1])
+        diag["p_oh_full"] = float(p_enc[-1])
     ohm = OhmicShape(
         theta=np.zeros_like(geo.rho), dtheta=np.zeros_like(geo.rho),
         p_enc=p_enc, p_ohm=float(p_enc[-1]), g=np.ones_like(geo.rho),
@@ -1560,6 +1603,9 @@ def _finish(ctx, state, ev, outer, mix):
         t_lh_ms=float(getattr(state, "t_lh_ms", float("nan"))),
         iter_phase=str(getattr(state, "iter_phase", "")),
     )
+    new.zd_te = float(getattr(state, "zd_te", float("nan")))
+    new.zd_ti = float(getattr(state, "zd_ti", float("nan")))
+    new.zd_ne = float(getattr(state, "zd_ne", float("nan")))
     if getattr(ctx, "iter_on", False):
         from cedes.coupling.iter_phys import commit as _iter_commit
         _iter_commit(new, ctx, geo, kin, float(p_ohm), float(w_th), float(w_th), dt_s,
@@ -1850,16 +1896,33 @@ def _vs_mode(vs_cfg, cfg, t_ms=None) -> str:
     """
     mode = vs_cfg.get("implicit", False)
     if str(cfg.get("solver", "outer", default="legacy")) != "anderson" or mode in (False, None, "false"):
-        return "off"
-    if mode in (True, "true", "outer"):
-        return "outer"
-    if mode == "hold":
+        result = "off"
+    elif mode in (True, "true", "outer"):
+        result = "outer"
+    elif mode == "hold":
         lo, hi = (float(x) for x in vs_cfg.get("hold_ms", [-np.inf, np.inf]))
         t = float(t_ms) if t_ms is not None else 0.5 * (lo + hi)
-        return "hold" if lo <= t <= hi else "newton"
-    if mode == "newton":
-        return "newton"
-    raise ValueError(f"vs_pid.implicit must be false, true (outer), newton or hold, got {mode!r}")
+        result = "hold" if lo <= t <= hi else "newton"
+    elif mode == "newton":
+        result = "newton"
+    else:
+        raise ValueError(f"vs_pid.implicit must be false, true (outer), newton or hold, got {mode!r}")
+    if result != "off" and _dina_vs_closed(vs_cfg, cfg, t_ms):
+        return "off"
+    return result
+
+
+def _dina_vs_closed(vs_cfg, cfg, t_ms) -> bool:
+    """ITER dina ramp: VS stays off through ``start_ms`` (the 3.5 s transport switch).
+
+    EXL-50U does not set ``scenario.ramp_model``, so this never fires there.
+    ``t_ms`` equal to ``start_ms`` is still closed; the next step opens it.
+    """
+    if str(cfg.get("scenario", "ramp_model", default="legacy")) != "dina":
+        return False
+    if t_ms is None or not isinstance(vs_cfg, dict) or "start_ms" not in vs_cfg:
+        return False
+    return float(t_ms) <= float(vs_cfg["start_ms"])
 
 
 def vs_measured(vs_cfg, t_ms: float) -> bool:

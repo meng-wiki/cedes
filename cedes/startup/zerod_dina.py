@@ -74,7 +74,7 @@ def minor_radius(R0, Z0, wall_R, wall_Z) -> float:
 
 def step_zerod(state: ZerodState, dt: float, pec_W: float, M_p, dI_ext, I_ext, gain_puff: float,
                kappa: float = 1.0, zeff: float = 1.5, n0_target: float = 1.0e17,
-               ip_override: float | None = None) -> ZerodState:
+               ip_override: float | None = None, p_oh_W: float | None = None) -> ZerodState:
     """Advance the 0D plasma. The circuit current is ``ip_override`` when the caller solved it.
 
     Particles are implicit. Densities and temperatures are held inside a physical range
@@ -97,7 +97,11 @@ def step_zerod(state: ZerodState, dt: float, pec_W: float, M_p, dI_ext, I_ext, g
         n_d = float(np.clip(n_d, 0.0, 5.0e20))
         n0 = float(np.clip(n0, 1.0e12, 5.0e20))
         Rp = plasma_resistance(R, a, Te, zeff)
-        p_oh = min(Ip ** 2 * Rp, 5.0e8)
+        # None keeps the ring resistance. A caller that already has the 2D ohmic power passes it in.
+        if p_oh_W is None:
+            p_oh = min(Ip ** 2 * Rp, 5.0e8)
+        else:
+            p_oh = min(float(p_oh_W), 5.0e8)
         siz = ionization_rate(Te)
         # Electron-ion exchange, W/m^3. The prefactor is the one in the energy module
         # (3 m_e/m_p e / 1.09e16) times a Coulomb logarithm of about 15.

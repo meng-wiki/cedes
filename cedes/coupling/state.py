@@ -89,6 +89,10 @@ class State:
     h_mode: int = 0
     t_lh_ms: float = float("nan")
     iter_phase: str = ""
+    # Phase-C zero-dimensional volume averages [eV, eV, m^-3]. NaN outside that path.
+    zd_te: float = float("nan")
+    zd_ti: float = float("nan")
+    zd_ne: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -132,6 +136,8 @@ class State:
             **({} if not self.h_mode else {"h_mode": int(self.h_mode)}),
             **({} if not np.isfinite(self.t_lh_ms) else {"t_lh_ms": self.t_lh_ms}),
             **({} if not self.iter_phase else {"iter_phase": np.array(self.iter_phase)}),
+            **({"zd_te": float(self.zd_te), "zd_ti": float(self.zd_ti), "zd_ne": float(self.zd_ne)}
+               if (np.isfinite(self.zd_te) or np.isfinite(self.zd_ti) or np.isfinite(self.zd_ne)) else {}),
         )
         return path
 
@@ -184,4 +190,7 @@ class State:
             h_mode=int(z["h_mode"]) if "h_mode" in z.files else 0,
             t_lh_ms=float(z["t_lh_ms"]) if "t_lh_ms" in z.files else float("nan"),
             iter_phase=str(z["iter_phase"]) if "iter_phase" in z.files else "",
+            zd_te=float(z["zd_te"]) if "zd_te" in z.files else float("nan"),
+            zd_ti=float(z["zd_ti"]) if "zd_ti" in z.files else float("nan"),
+            zd_ne=float(z["zd_ne"]) if "zd_ne" in z.files else float("nan"),
         )

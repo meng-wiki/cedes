@@ -15,6 +15,35 @@ from cedes.transport.sources import auxiliary_and_radiation
 from cedes.transport.chi_models import chi_coppi_tang
 
 
+def zerod_profiles(geo, zd_te, zd_ti, zd_ne, alpha_te, beta_te, te_edge, ne_edge_frac):
+    """Fixed shapes whose volume averages are the zero-dimensional scalars.
+
+    The temperature edge is ``min(te_edge, 0.5 zd)`` so a breakdown at a few
+    tens of eV is not forced up to the flat-top edge value. Density uses
+    ``(α, β) = (2, 1)`` and an edge fraction of the core, then one scale factor.
+    """
+    from cedes.transport.prescribed import _shape
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    V = np.asarray(geo.V, dtype=np.float64)
+
+    def temperature(target):
+        target = float(target)
+        edge = min(float(te_edge), 0.5 * target)
+        base = np.maximum(1.0 - np.power(rho, float(alpha_te)), 0.0)
+        weight = np.power(base, float(beta_te))
+        w = volume_average(weight, V)
+        core = edge + (target - edge) / max(w, 1.0e-12)
+        return _shape(rho, core, edge, float(alpha_te), float(beta_te))
+
+    Te = temperature(zd_te)
+    Ti = temperature(zd_ti)
+    frac = float(ne_edge_frac)
+    unit = _shape(rho, 1.0, frac, 2.0, 1.0)
+    core_n = float(zd_ne) / max(volume_average(unit, V), 1.0e-30)
+    ne = _shape(rho, core_n, frac * core_n, 2.0, 1.0)
+    return Te, Ti, ne
+
+
 def prepare(ctx, state, geo, diverted: bool) -> dict:
     """Density, composition and the extra arguments for ``run_energy``."""
     sc = getattr(ctx.cfg, "_scenario_obj", None)
