@@ -215,6 +215,36 @@ def substep(block: StateSpace, u, dt_s: float, period_s: float) -> np.ndarray:
     return y
 
 
+def bumpless_state(block: StateSpace, u0, y_target) -> tuple[np.ndarray, float]:
+    """Least-squares state whose one step matches a measured output.
+
+    Solves ``[(I − A); C] x = [B u0; y* − D u0]``. The relative residual is
+    ``|C x + D u0 − y*| / max(|y*|, 1)``. The caller drops the state when that
+    residual is large; this function still returns the minimum-norm solution.
+    """
+    u0 = np.asarray(u0, dtype=np.float64).ravel()
+    y = np.asarray(y_target, dtype=np.float64).ravel()
+    A = np.asarray(block.A, dtype=np.float64)
+    B = np.asarray(block.B, dtype=np.float64)
+    C = np.asarray(block.C, dtype=np.float64)
+    D = np.asarray(block.D, dtype=np.float64)
+    n = int(A.shape[0])
+    eye = np.eye(n, dtype=np.float64)
+    rhs_x = B @ u0 if n else np.zeros(0)
+    rhs_y = y - D @ u0
+    if n == 0:
+        pred = D @ u0
+        rel = float(np.linalg.norm(pred - y) / max(float(np.linalg.norm(y)), 1.0))
+        return np.zeros(0), rel
+    mat = np.vstack([eye - A, C])
+    rhs = np.concatenate([rhs_x, rhs_y])
+    x, *_ = np.linalg.lstsq(mat, rhs, rcond=None)
+    x = np.asarray(x, dtype=np.float64).ravel()
+    pred = C @ x + D @ u0
+    rel = float(np.linalg.norm(pred - y) / max(float(np.linalg.norm(y)), 1.0))
+    return x, rel
+
+
 def shape_input(diverted: bool, kappa_err: float, gap_err_m, k_g4: float,
                 ip_err_MA: float, coil_err_MA) -> np.ndarray:
     """The 20-vector assembled in ``t15_2`` ``<S17>/1``.

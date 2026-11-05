@@ -342,7 +342,12 @@ def _build_state(eq, c0, I, zd, Te, Ti, ne, t_ms, t0_ms, t_handover_ms, t_temp_o
     return state, geo
 
 
-def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> dict:
+def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
+        from_dina: str | None = None, resume: str | None = None) -> dict:
+    if from_dina or resume:
+        return run_flattop(
+            cfg, t_end_s, out_dir, history_every, from_dina=from_dina, resume=resume,
+        )
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     root = cfg.get("scenario", "root")
@@ -1096,6 +1101,286 @@ def _write_history(path: Path, rows: list[dict]) -> None:
     path.write_text("\n".join(lines) + "\n")
 
 
+def run_flattop(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
+                from_dina: str | None = None, resume: str | None = None) -> dict:
+    """Mode B from a DINA handover, or from a CEDES snapshot. No ramp-up."""
+    from cedes.control.kmc import SampleHold, load_flat, load_shaped, shape_input
+    from cedes.control.power_supply import PowerSupply
+    from cedes.coupling.step import first_current_quench
+    from cedes.startup.flattop_start import (
+        apply_bumpless, build_flattop_state, load_runtime, save_runtime, sequence_from_handoff,
+    )
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    root = cfg.get("scenario", "root")
+    sc = load_scenario(root)
+    cfg._scenario_obj = sc
+    machine = load_machine(
+        cfg.get("scenario", "machine"),
+        nR=int(cfg.get("machine", "nR", default=65)),
+        nZ=int(cfg.get("machine", "nZ", default=129)),
+    )
+    tables = build_tables(
+        machine,
+        cache_dir=cfg.path(cfg.get("machine", "tables_cache", default="runs/iter_tables")),
+    )
+    tables_j = tables.to_jax()
+    drive = scenario_drive(sc, t_end_s=max(t_end_s, 1.0), dt_s=0.05)
+    turns = np.asarray(sc.turns, dtype=np.float64)
+    sign = 1.0
+    F_edge = abs(float(drive.F))
+    solver = solver_for(tables_j)
+    cd2 = _control_data2(Path(root) / "dat" / "control_data2.dat")
+    z_ref = _reference_seed(sc, 75.0)[0]
+    ctrl_dir = Path(cfg.get("scenario", "controllers"))
+    supply = PowerSupply(
+        v_max=np.asarray(sc.v_max, dtype=np.float64),
+        i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
+        turns=turns, c_cur_max=float(sc.c_cur_max), Tu=float(sc.tu_s),
+    )
+    lim = load_shaped(ctrl_dir / "contr_lim_vs3_10ms.flat", 50, 20, 11)
+    div = load_shaped(ctrl_dir / "contr_div_vs3_10ms_2.flat", 50, 20, 11)
+    if div is None:
+        div = load_shaped(ctrl_dir / "contr_div_vs3_10ms.flat", 50, 20, 11)
+    cur = load_shaped(ctrl_dir / "contr_cur_term.flat", 40, 20, 11)
+    vert = load_flat(ctrl_dir / "contr_vert_vs3_3.flat", 2, 2)
+    if vert is None:
+        vert = load_flat(ctrl_dir / "contr_vert_vs3.flat", 2, 2)
+    vert_hl = load_flat(ctrl_dir / "contr_vert_vs3_hl.flat", 2, 2)
+    missing = [name for name, block in (("lim", lim), ("div", div), ("vert", vert), ("current", cur)) if block is None]
+    if missing:
+        raise SystemExit(f"KMC matrix did not load with the t15_2 dimensions: {missing}")
+    controllers = {
+        "lim": SampleHold(lim, 0.010),
+        "div": SampleHold(div, 0.010),
+        "cur": SampleHold(cur, 0.010),
+        "vert": vert,
+        "vert_hl": vert_hl,
+        "y_lim_frozen": np.zeros(11),
+        "z_prev": None,
+        "cd2": cd2,
+        "z_ref": z_ref,
+        "ramp_model": "dina",
+        "shape_limit": str(cfg.get("control", "shape_limit", default="dina")),
+        "t_2d": 3.5,
+        "v_up": np.asarray(sc.v_max[2:13], dtype=np.float64),
+        "tu": float(sc.tu_s),
+        "v_shape": None,
+        "sat_count": np.zeros(11),
+        "sat_steps": 0,
+        "u_shape": 0.0,
+        "u_coil": 0.0,
+        "u_all": 0.0,
+        "n_u": 0,
+        "supply_init": False,
+    }
+    handoff_report = None
+    if resume:
+        state, sequence = load_runtime(Path(resume), supply, controllers)
+        z_ref = float(controllers["z_ref"])
+        eq_ip = float(state.ip)
+        n_static = 0
+    else:
+        units_path = cfg.path(cfg.get(
+            "machine", "units", default="data/iter/calibration/units.json",
+        ))
+        started = build_flattop_state(
+            cfg, tables, tables_j, solver, F_edge, z_ref, Path(from_dina), units_path,
+        )
+        state = started.state
+        handoff_report = started.report
+        (out_dir / "handoff_report.json").write_text(json.dumps(handoff_report, indent=2))
+        sequence = sequence_from_handoff(sc, cd2, started.handoff.t_div_s, state.t_ms * 1.0e-3)
+        # Shape input on the handover equilibrium, for the bumpless divertor state.
+        meas = _measure(state, tables_j, tables, sc, state.t_ms * 1.0e-3)
+        i_now = np.asarray(state.I_e[:11], dtype=np.float64)
+        i_ref = np.asarray(drive.coils_at(state.t_ms), dtype=np.float64)
+        coil_err = i_now / 1.0e6 - i_ref / 1.0e6
+        ip_ref = float(drive.scenario.ip_A(state.t_ms * 1.0e-3))
+        ip_err = float(state.ip) / 1.0e6 - ip_ref / 1.0e6
+        k_ref = float(sc.waveforms["elong"].at(state.t_ms * 1.0e-3)) if "elong" in sc.waveforms else meas["kappa"]
+        u0 = shape_input(True, meas["kappa"] - k_ref, meas["gap_err_m"], float(cd2["k_g4"]), ip_err, coil_err)
+        bumpless = apply_bumpless(controllers, supply, state, started.handoff, u0, turns)
+        handoff_report["bumpless"] = bumpless
+        (out_dir / "handoff_report.json").write_text(json.dumps(handoff_report, indent=2, default=float))
+        eq_ip = float(started.eq.Ip)
+        n_static = 1
+        # Coil currents versus scr_data, reported, not a gate.
+        scr = drive.coils_at(state.t_ms)
+        coil_rel = []
+        for k in range(min(11, scr.size)):
+            den = max(abs(float(scr[k])), 1.0)
+            coil_rel.append(abs(float(state.I_e[k]) - float(scr[k])) / den)
+        handoff_report["coil_rel_vs_scr"] = coil_rel
+        handoff_report["coil_rel_over_5pct"] = [k for k, r in enumerate(coil_rel) if r > 0.05]
+        (out_dir / "handoff_report.json").write_text(json.dumps(handoff_report, indent=2, default=float))
+    rows = []
+    n_fail = 0
+    n_half = 0
+    n_steps = 0
+    vertical_stop = False
+    t_wall0 = time.perf_counter()
+    stop_on = str(cfg.get("scenario", "stop_on", default="") or "")
+    snap_every = float(cfg.get("time", "snapshot_every_ms", default=0) or 0)
+    wall_budget = float(cfg.get("time", "wall_budget_s", default=1080.0))
+    wall_hit = False
+    last_snap = float(state.t_ms)
+    t_h = float(state.t_ms) * 1.0e-3
+    save_runtime(out_dir / "snapshot_start", state, supply, controllers, sequence)
+    while state.t_ms < t_end_s * 1e3 - 1e-6:
+        t_s = state.t_ms * 1e-3
+        dt = min(_dt_ms(t_s, cfg), t_end_s * 1e3 - state.t_ms)
+        voltages = _mode_b_voltages(
+            drive, supply, controllers, state, tables_j, tables, sc, sequence, dt, turns,
+        )
+        trace = getattr(state, "ctrl_trace", None)
+        try:
+            state, rec = advance(state, tables_j, solver, drive, ts_dummy(), cfg, np.asarray(tables.R_e), dt, voltages=voltages)
+        except StepError as exc:
+            print(f"retry at {state.t_ms:.1f} ms without extrapolation: {exc}", flush=True)
+            try:
+                state, rec = advance(
+                    state, tables_j, solver, drive, ts_dummy(), cfg, np.asarray(tables.R_e), dt,
+                    voltages=voltages, extrapolate=False,
+                )
+            except StepError:
+                n_half += 1
+                try:
+                    state, rec = advance(
+                        state, tables_j, solver, drive, ts_dummy(), cfg, np.asarray(tables.R_e), dt / 2,
+                        voltages=voltages, extrapolate=False,
+                    )
+                    state, rec = advance(
+                        state, tables_j, solver, drive, ts_dummy(), cfg, np.asarray(tables.R_e), dt / 2,
+                        voltages=voltages, extrapolate=False,
+                    )
+                except StepError as exc2:
+                    n_fail += 1
+                    print(f"failed at {state.t_ms:.1f} ms: {exc2}", flush=True)
+                    break
+        if trace is not None:
+            state.ctrl_trace = trace
+        n_steps += 1
+        phase = sequence.update(
+            state.t_ms * 1e-3, state.ip, bool(getattr(state, "iter_diag", {}).get("diverted", False)),
+            bool(state.h_mode), float(state.I_e[2]) / max(float(turns[2]), 1.0),
+        )
+        state.iter_phase = phase
+        if n_steps % history_every == 0:
+            rows.append(_row(state, rec, sc))
+            if n_steps % 10 == 0:
+                _write_history(out_dir / "history.csv", rows)
+        if n_steps <= 3 or n_steps % 20 == 0:
+            print(f"t={state.t_ms/1e3:.3f}s Ip={rec.Ip/1e6:.3f} MA "
+                  f"Rin={rec.R_in:.3f} Rout={rec.R_out:.3f} Z={rec.Z_A:.3f} "
+                  f"κ={rec.kappa:.3f} Te={rec.te0:.0f} li3={rec.li3:.3f} "
+                  f"phase={phase}", flush=True)
+        if abs(float(rec.Z_A) - 0.124) > 0.30:
+            vertical_stop = True
+            print(f"vertical drift at {state.t_ms/1e3:.3f}s: Z_A={rec.Z_A:.3f}", flush=True)
+            break
+        if time.perf_counter() - t_wall0 > wall_budget:
+            wall_hit = True
+            print(f"wall-clock budget {wall_budget:.0f}s at t={state.t_ms/1e3:.3f}s", flush=True)
+            break
+        if snap_every > 0 and state.t_ms - last_snap >= snap_every - 1.0e-6:
+            slot = out_dir / f"snapshot_{state.t_ms/1e3:.3f}s"
+            save_runtime(slot, state, supply, controllers, sequence)
+            last_snap = float(state.t_ms)
+            print(f"snapshot {slot.name}", flush=True)
+        if stop_on == "termination" and phase == "termination":
+            print(f"termination at {state.t_ms/1e3:.3f}s", flush=True)
+            break
+        if phase == "stop":
+            break
+    _write_history(out_dir / "history.csv", rows)
+    save_runtime(out_dir / "snapshot_end", state, supply, controllers, sequence)
+    t_end_reached = float(state.t_ms) / 1.0e3
+    ip = np.array([r["Ip"] for r in rows], dtype=np.float64) if rows else np.zeros(0)
+    tt = np.array([r["t_s"] for r in rows], dtype=np.float64) if rows else np.zeros(0)
+    if tt.size:
+        dt_w = np.diff(tt, prepend=t_h)
+        dt_w = np.clip(dt_w, 0.0, None)
+        err = np.abs(ip - 15.0e6) / 15.0e6
+        den = float(np.sum(dt_w))
+        mean_err = float(np.sum(dt_w * err) / den) if den > 0 else float("nan")
+        early = (tt >= t_h) & (tt <= t_h + 15.0)
+        # 75–90 s when the run covers it; otherwise the first 15 s.
+        window = (tt >= 75.0) & (tt <= 90.0)
+        use = window if np.any(window) else early
+        mean_early = float(np.sum(dt_w[use] * err[use]) / max(float(np.sum(dt_w[use])), 1.0e-12))
+        max_err = float(np.max(err))
+        min_ip = float(np.min(ip))
+        max_z = float(np.max(np.abs(np.array([r["Z_A"] for r in rows]) - 0.124)))
+        diverted_all = all(int(r["diverted"]) == 1 for r in rows)
+        cq = first_current_quench(tt * 1.0e3, ip)
+    else:
+        mean_err = mean_early = max_err = min_ip = max_z = float("nan")
+        diverted_all = False
+        cq = None
+    # Continuity over the first second, step to step.
+    cont_fail = []
+    if tt.size >= 2:
+        for i in range(1, tt.size):
+            if tt[i] > t_h + 1.0:
+                break
+            dip = abs(ip[i] - ip[i - 1]) / max(abs(ip[i - 1]), 1.0)
+            dz = abs(float(rows[i]["Z_A"]) - float(rows[i - 1]["Z_A"]))
+            if dip > 0.005 or dz > 0.01:
+                cont_fail.append({"t_s": float(tt[i]), "dIp": dip, "dZ_m": dz})
+    i_cs1 = float(state.I_e[2]) / max(float(turns[2]), 1.0)
+    summary = {
+        "n_steps": n_steps, "n_half": n_half, "n_fail": n_fail,
+        "t_h_s": t_h, "t_end_s": t_end_reached, "t_EOF_s": t_end_reached,
+        "wall_s": time.perf_counter() - t_wall0,
+        "ip_handover_A": eq_ip,
+        "phase": sequence.phase,
+        "i_cs1_per_turn_A": i_cs1,
+        "termination": sequence.phase == "termination",
+        "reached_660": t_end_reached >= 660.0 - 1.0e-3,
+        "ip_mean_rel": mean_err,
+        "ip_mean_rel_75_90": mean_early,
+        "ip_max_rel": max_err,
+        "ip_min_A": min_ip,
+        "max_abs_Z_minus_0p124_m": max_z,
+        "vertical_stop": vertical_stop,
+        "diverted_all": diverted_all,
+        "first_current_quench_s": None if cq is None else float(cq) * 1.0e-3,
+        "continuity_first_1s_fail": cont_fail[:8],
+        "continuity_first_1s_ok": len(cont_fail) == 0,
+        "n_static_solves": n_static,
+        "lam_tol": float(cfg.get("solver", "lam_tol", default=0.5)),
+        "outer_accept": float(cfg.get("solver", "outer_accept", default=0.08)),
+        "shape_limit": controllers.get("shape_limit"),
+        "from_dina": from_dina,
+        "resume": resume,
+        "wall_budget_s": wall_budget,
+        "wall_budget_hit": wall_hit,
+        "z_ref_m": z_ref,
+        "handoff": handoff_report,
+    }
+    if controllers.get("sat_steps"):
+        n_sat = max(int(controllers["sat_steps"]), 1)
+        summary["shape_sat_fraction"] = [float(x) for x in np.asarray(controllers["sat_count"]) / n_sat]
+    no_break = (
+        n_fail == 0 and not vertical_stop and cq is None and min_ip >= 10.5e6 and diverted_all
+        and max_z <= 0.30
+    )
+    reached = sequence.phase == "termination" or t_end_reached >= min(t_end_s, 660.0) - 1.0e-2
+    summary["accept_ip"] = bool(np.isfinite(mean_err) and mean_err < 0.05)
+    summary["accept_intact"] = bool(no_break)
+    summary["accept_reached"] = bool(reached)
+    summary["accept"] = bool(summary["accept_ip"] and summary["accept_intact"] and summary["accept_reached"])
+    (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2, default=float))
+    return summary
+
+
+def ts_dummy():
+    """No Thomson file. The ITER path replaces this density."""
+    return TSSeries(t_ms=np.array([0.0, 1.0e9]), Te_eV=np.array([100.0, 100.0]), ne=np.array([1.0e19, 1.0e19]))
+
+
 def main(argv=None):
     import argparse
     p = argparse.ArgumentParser(prog="python -m cedes.iter_discharge")
@@ -1103,13 +1388,15 @@ def main(argv=None):
     p.add_argument("--t-end-s", type=float, default=None)
     p.add_argument("--out", default=None)
     p.add_argument("--set", action="append", default=None, help="dotted override, parsed as YAML")
+    p.add_argument("--from-dina", default=None, help="DINA handover directory")
+    p.add_argument("--resume", default=None, help="CEDES flattop snapshot directory")
     args = p.parse_args(argv)
     cfg = Config.load(args.config, sets=args.set)
     t_end = float(args.t_end_s if args.t_end_s is not None else cfg.get("scenario", "t_end_s", default=120.0))
     out = Path(args.out or cfg.get("output", "dir", default="runs/iter_A1"))
     if not out.is_absolute():
         out = cfg.root / out
-    run(cfg, t_end, out)
+    run(cfg, t_end, out, from_dina=args.from_dina, resume=args.resume)
 
 
 if __name__ == "__main__":

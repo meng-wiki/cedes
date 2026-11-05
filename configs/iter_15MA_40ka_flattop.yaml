@@ -1,0 +1,124 @@
+# 15MA_40ka flattop, mode B, started from a DINA handover (--from-dina).
+# Feedforward is volt.dat, which is zero on the flattop. Shape voltages use
+# the DINA Vcspf limit. lam_tol and outer_accept are unchanged.
+shot: 15
+mode: predictive
+closure:
+  params: none
+  sigma_base: 1.0
+time:
+  t_start_ms: 0
+  t_end_ms: 660000
+  dt_ms: 8.0
+  snapshot_every_ms: 5000
+  # Each invocation stops before 20 minutes so it can be resumed.
+  wall_budget_s: 1080
+  schedule:
+    vacuum_ms: 2
+    zerod_ms: 2
+    phase_c_ms: 2
+    ramp_ms: 8
+    flat_ms: 50
+solver:
+  engine: host
+  outer: anderson
+  newton_max_iter: 12
+  tol: 1.0e-6
+  outer_max_iter: 12
+  # Phase C tightens this gate to min(value, 0.02). lam_tol is not relaxed.
+  outer_accept: 0.08
+  lam_tol: 0.5
+  outer_newton_iter: 2
+  ip_range_kA: [50, 20000]
+control:
+  shape_limit: dina
+machine:
+  nR: 65
+  nZ: 129
+  n_tf_turns: 1
+  tables_cache: runs/iter_tables
+  units: data/iter/calibration/units.json
+equilibrium:
+  sign_ip: 1
+scenario:
+  root: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka
+  machine: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/tokamak_config.dat
+  impurity: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/imp
+  controllers: /home/nkuai/data/workarea/DINA-IMAS-iter/imas/co-simulation/Controllers
+  control: voltage
+  ramp_model: dina
+  t_eq_s: 1.2
+  breakdown_ip: linear
+  t_vacuum_s: 1.1
+  t_2d_s: 3.5
+  tt_rampup_s: 75
+  coef_p_lh: 1.0
+  t_end_s: 660
+  stop_on: termination
+circuits:
+  known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  voltage_driven: [12]
+  vs: [12]
+  shorted: []
+vs_pid:
+  # Used when contr_vert_vs3.flat is missing. A loaded vertical block
+  # replaces this voltage through the VS entry of the driver.
+  kp: 8000
+  ki: 20000
+  kd: 2000
+  vmax: 575
+  deadband_m: 0
+  deriv_tau_s: 0.002
+  slew_v_per_ms: 40
+  implicit: newton
+  sign: 1
+  start_ms: 3500
+  z_ref_m: 0.124
+  gain_schedule: {ip_ref_A: 15000000, min: 0.05}
+cde:
+  n_nodes: 41
+  resistivity: sauter
+  coefficients: configs/resistivity_sauter.yaml
+  bootstrap: sauter
+sawtooth:
+  mode: kadomtsev
+  trigger: qmin
+  q_thr: 0.97
+  s_crit: 0
+  rho1_min: 0.02
+  min_period_ms: 10
+  energy_loss_frac: 0.01
+ip_fit: off
+transport:
+  profiles: point
+  te_shape: analytic
+  alpha_te: 2
+  beta_te: 1
+  alpha_ne: 2
+  beta_ne: 1
+  te_edge_eV: 25
+  # p' leaves the 1.2 s equilibrium over 1 s. A 200 ms blend let λ leave 0.5
+  # near 1.30 s. lam_tol stays 0.5.
+  blend_ms: 1000
+  sigma_scale: 1
+  density:
+    model: programmed
+  temperature:
+    model: evolve
+    ti: evolve
+    init: zerod
+    floor_eV: 2
+    allow_auxiliary: true
+    line_density: dina
+    chi:
+      model: {L: bgb, H: coppi_tang}
+      params: configs/temperature_iter.yaml
+      chi_min: 1.0e-5
+      chi_max: 100
+      neo_i: "off"
+    radiation: brems
+    numerics: {n_inner: 2, n_sub: 1}
+ec_heating:
+  enabled: false
+output:
+  dir: runs/iter_flattop
