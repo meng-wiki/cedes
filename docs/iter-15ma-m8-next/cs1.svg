@@ -1,0 +1,1584 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="900pt" height="518.4pt" viewBox="0 0 900 518.4" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-11-05T06:04:31.539705</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 518.4 
+L 900 518.4 
+L 900 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 64.595938 459.171875 
+L 874.08 459.171875 
+L 874.08 40.935 
+L 64.595938 40.935 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <path d="M 64.595938 459.171875 
+L 64.595938 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_2">
+      <defs>
+       <path id="md08d633feb" d="M 0 0 
+L 0 3.5 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#md08d633feb" x="64.595938" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <!-- 0.0 -->
+      <g transform="translate(53.638438 478.414062) scale(0.16 -0.16)">
+       <defs>
+        <path id="WenQuanYiMicroHei-13" d="M 3225 2291 
+Q 3225 1738 3145 1300 
+Q 3066 863 2889 559 
+Q 2713 256 2434 96 
+Q 2156 -63 1759 -63 
+Q 1391 -63 1117 96 
+Q 844 256 664 559 
+Q 484 863 395 1300 
+Q 306 1738 306 2291 
+Q 306 2844 386 3281 
+Q 466 3719 639 4020 
+Q 813 4322 1089 4481 
+Q 1366 4641 1759 4641 
+Q 2131 4641 2406 4483 
+Q 2681 4325 2862 4023 
+Q 3044 3722 3134 3284 
+Q 3225 2847 3225 2291 
+z
+M 884 2291 
+Q 884 1822 931 1472 
+Q 978 1122 1081 889 
+Q 1184 656 1351 539 
+Q 1519 422 1759 422 
+Q 2000 422 2169 537 
+Q 2338 653 2445 884 
+Q 2553 1116 2601 1467 
+Q 2650 1819 2650 2291 
+Q 2650 2759 2601 3109 
+Q 2553 3459 2445 3690 
+Q 2338 3922 2169 4037 
+Q 2000 4153 1759 4153 
+Q 1519 4153 1351 4037 
+Q 1184 3922 1081 3690 
+Q 978 3459 931 3109 
+Q 884 2759 884 2291 
+z
+" transform="scale(0.015625)"/>
+        <path id="WenQuanYiMicroHei-11" d="M 459 347 
+Q 459 466 490 548 
+Q 522 631 575 682 
+Q 628 734 700 757 
+Q 772 781 856 781 
+Q 938 781 1011 757 
+Q 1084 734 1137 682 
+Q 1191 631 1222 548 
+Q 1253 466 1253 347 
+Q 1253 231 1222 148 
+Q 1191 66 1137 12 
+Q 1084 -41 1011 -66 
+Q 938 -91 856 -91 
+Q 772 -91 700 -66 
+Q 628 -41 575 12 
+Q 522 66 490 148 
+Q 459 231 459 347 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#WenQuanYiMicroHei-13"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(81.890625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_3">
+      <path d="M 165.781445 459.171875 
+L 165.781445 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#md08d633feb" x="165.781445" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <!-- 2.5 -->
+      <g transform="translate(154.823945 478.414062) scale(0.16 -0.16)">
+       <defs>
+        <path id="WenQuanYiMicroHei-15" d="M 3150 0 
+L 300 0 
+L 300 488 
+L 1394 1678 
+Q 1628 1931 1812 2140 
+Q 1997 2350 2126 2550 
+Q 2256 2750 2325 2951 
+Q 2394 3153 2394 3391 
+Q 2394 3575 2341 3715 
+Q 2288 3856 2189 3954 
+Q 2091 4053 1956 4103 
+Q 1822 4153 1656 4153 
+Q 1359 4153 1120 4033 
+Q 881 3913 666 3725 
+L 347 4097 
+Q 472 4209 615 4307 
+Q 759 4406 925 4478 
+Q 1091 4550 1275 4592 
+Q 1459 4634 1663 4634 
+Q 1963 4634 2205 4550 
+Q 2447 4466 2615 4308 
+Q 2784 4150 2876 3923 
+Q 2969 3697 2969 3413 
+Q 2969 3147 2886 2906 
+Q 2803 2666 2658 2433 
+Q 2513 2200 2311 1965 
+Q 2109 1731 1875 1478 
+L 997 544 
+L 997 519 
+L 3150 519 
+L 3150 0 
+z
+" transform="scale(0.015625)"/>
+        <path id="WenQuanYiMicroHei-18" d="M 1703 2803 
+Q 2013 2803 2280 2717 
+Q 2547 2631 2745 2462 
+Q 2944 2294 3056 2044 
+Q 3169 1794 3169 1466 
+Q 3169 1109 3062 825 
+Q 2956 541 2747 344 
+Q 2538 147 2230 42 
+Q 1922 -63 1522 -63 
+Q 1363 -63 1208 -47 
+Q 1053 -31 911 -1 
+Q 769 28 641 75 
+Q 513 122 409 184 
+L 409 722 
+Q 513 650 652 594 
+Q 791 538 944 500 
+Q 1097 463 1251 442 
+Q 1406 422 1538 422 
+Q 1784 422 1978 480 
+Q 2172 538 2306 659 
+Q 2441 781 2512 965 
+Q 2584 1150 2584 1403 
+Q 2584 1850 2309 2086 
+Q 2034 2322 1509 2322 
+Q 1425 2322 1326 2314 
+Q 1228 2306 1129 2293 
+Q 1031 2281 942 2267 
+Q 853 2253 788 2241 
+L 506 2419 
+L 678 4569 
+L 2834 4569 
+L 2834 4050 
+L 1172 4050 
+L 1050 2741 
+Q 1150 2759 1314 2781 
+Q 1478 2803 1703 2803 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#WenQuanYiMicroHei-15"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-18" transform="translate(81.890625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <path d="M 266.966953 459.171875 
+L 266.966953 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#md08d633feb" x="266.966953" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <!-- 5.0 -->
+      <g transform="translate(256.009453 478.414062) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-18"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(81.890625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_7">
+      <path d="M 368.152461 459.171875 
+L 368.152461 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#md08d633feb" x="368.152461" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <!-- 7.5 -->
+      <g transform="translate(357.194961 478.414062) scale(0.16 -0.16)">
+       <defs>
+        <path id="WenQuanYiMicroHei-1a" d="M 878 0 
+L 2638 4050 
+L 281 4050 
+L 281 4569 
+L 3219 4569 
+L 3219 4116 
+L 1484 0 
+L 878 0 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#WenQuanYiMicroHei-1a"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-18" transform="translate(81.890625 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_9">
+      <path d="M 469.337969 459.171875 
+L 469.337969 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#md08d633feb" x="469.337969" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <!-- 10.0 -->
+      <g transform="translate(453.974219 478.414062) scale(0.16 -0.16)">
+       <defs>
+        <path id="WenQuanYiMicroHei-14" d="M 2222 0 
+L 1672 0 
+L 1672 2853 
+Q 1672 2988 1673 3141 
+Q 1675 3294 1679 3445 
+Q 1684 3597 1689 3736 
+Q 1694 3875 1697 3981 
+Q 1644 3925 1603 3884 
+Q 1563 3844 1520 3806 
+Q 1478 3769 1431 3726 
+Q 1384 3684 1319 3628 
+L 856 3250 
+L 556 3634 
+L 1753 4569 
+L 2222 4569 
+L 2222 0 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#WenQuanYiMicroHei-14"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(110.15625 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(136.96875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_11">
+      <path d="M 570.523477 459.171875 
+L 570.523477 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#md08d633feb" x="570.523477" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <!-- 12.5 -->
+      <g transform="translate(555.159727 478.414062) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-14"/>
+       <use xlink:href="#WenQuanYiMicroHei-15" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(110.15625 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-18" transform="translate(136.96875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_13">
+      <path d="M 671.708984 459.171875 
+L 671.708984 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#md08d633feb" x="671.708984" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <!-- 15.0 -->
+      <g transform="translate(656.345234 478.414062) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-14"/>
+       <use xlink:href="#WenQuanYiMicroHei-18" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(110.15625 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(136.96875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_15">
+      <path d="M 772.894492 459.171875 
+L 772.894492 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#md08d633feb" x="772.894492" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <!-- 17.5 -->
+      <g transform="translate(757.530742 478.414062) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-14"/>
+       <use xlink:href="#WenQuanYiMicroHei-1a" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(110.15625 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-18" transform="translate(136.96875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_17">
+      <path d="M 874.08 459.171875 
+L 874.08 40.935 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_18">
+      <g>
+       <use xlink:href="#md08d633feb" x="874.08" y="459.171875" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <!-- 20.0 -->
+      <g transform="translate(858.71625 478.414062) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-15"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(55.078125 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-11" transform="translate(110.15625 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(136.96875 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_10">
+     <!-- 时间 (s) -->
+     <g transform="translate(436.211406 502.664062) scale(0.2 -0.2)">
+      <defs>
+       <path id="WenQuanYiMicroHei-1fa5" d="M 2750 3875 
+L 4800 3875 
+L 4800 5175 
+L 5300 5175 
+L 5300 3875 
+L 6050 3875 
+L 6050 3400 
+L 5300 3400 
+L 5300 125 
+Q 5300 -250 5162 -400 
+Q 5025 -550 4675 -550 
+Q 4275 -550 3900 -450 
+L 3800 75 
+Q 4200 -50 4600 -50 
+Q 4700 -50 4750 0 
+Q 4800 50 4800 250 
+L 4800 3400 
+L 2750 3400 
+L 2750 3875 
+z
+M 3475 2975 
+Q 3950 2200 4275 1300 
+L 3775 1075 
+Q 3475 2025 3025 2775 
+L 3475 2975 
+z
+M 2525 4700 
+L 2525 275 
+L 2050 275 
+L 2050 625 
+L 950 625 
+L 950 75 
+L 475 75 
+L 475 4700 
+L 2525 4700 
+z
+M 950 2900 
+L 2050 2900 
+L 2050 4250 
+L 950 4250 
+L 950 2900 
+z
+M 950 1075 
+L 2050 1075 
+L 2050 2450 
+L 950 2450 
+L 950 1075 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-4fa3" d="M 1600 5250 
+Q 1950 4850 2175 4375 
+L 1725 4100 
+Q 1525 4575 1175 4975 
+L 1600 5250 
+z
+M 2675 4950 
+L 5750 4950 
+L 5750 100 
+Q 5750 -250 5600 -425 
+Q 5450 -600 5175 -600 
+Q 4975 -600 4700 -575 
+L 4575 -50 
+Q 4875 -100 5075 -100 
+Q 5250 -100 5250 250 
+L 5250 4500 
+L 2675 4500 
+L 2675 4950 
+z
+M 650 4050 
+L 1150 4050 
+L 1150 -575 
+L 650 -575 
+L 650 4050 
+z
+M 4325 3525 
+L 4325 550 
+L 2050 550 
+L 2050 3525 
+L 4325 3525 
+z
+M 3850 2275 
+L 3850 3075 
+L 2525 3075 
+L 2525 2275 
+L 3850 2275 
+z
+M 2525 1800 
+L 2525 975 
+L 3850 975 
+L 3850 1800 
+L 2525 1800 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-3" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-b" d="M 256 1753 
+Q 256 2144 312 2523 
+Q 369 2903 484 3261 
+Q 600 3619 776 3948 
+Q 953 4278 1197 4569 
+L 1734 4569 
+Q 1297 3966 1070 3244 
+Q 844 2522 844 1759 
+Q 844 1388 901 1019 
+Q 959 650 1070 297 
+Q 1181 -56 1347 -387 
+Q 1513 -719 1728 -1013 
+L 1197 -1013 
+Q 953 -731 776 -409 
+Q 600 -88 484 264 
+Q 369 616 312 991 
+Q 256 1366 256 1753 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-56" d="M 2597 941 
+Q 2597 691 2506 503 
+Q 2416 316 2245 189 
+Q 2075 63 1834 0 
+Q 1594 -63 1294 -63 
+Q 953 -63 709 -8 
+Q 466 47 281 153 
+L 281 672 
+Q 378 622 497 573 
+Q 616 525 747 487 
+Q 878 450 1017 426 
+Q 1156 403 1294 403 
+Q 1497 403 1639 437 
+Q 1781 472 1870 536 
+Q 1959 600 2000 692 
+Q 2041 784 2041 897 
+Q 2041 994 2009 1072 
+Q 1978 1150 1895 1226 
+Q 1813 1303 1669 1381 
+Q 1525 1459 1300 1556 
+Q 1075 1653 895 1747 
+Q 716 1841 591 1956 
+Q 466 2072 398 2223 
+Q 331 2375 331 2584 
+Q 331 2803 417 2973 
+Q 503 3144 659 3259 
+Q 816 3375 1034 3434 
+Q 1253 3494 1522 3494 
+Q 1825 3494 2076 3428 
+Q 2328 3363 2553 3256 
+L 2356 2797 
+Q 2153 2888 1939 2955 
+Q 1725 3022 1503 3022 
+Q 1184 3022 1031 2917 
+Q 878 2813 878 2619 
+Q 878 2509 914 2428 
+Q 950 2347 1037 2275 
+Q 1125 2203 1272 2129 
+Q 1419 2056 1638 1966 
+Q 1863 1872 2039 1778 
+Q 2216 1684 2341 1567 
+Q 2466 1450 2531 1300 
+Q 2597 1150 2597 941 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-c" d="M 1672 1753 
+Q 1672 1366 1615 991 
+Q 1559 616 1442 264 
+Q 1325 -88 1148 -409 
+Q 972 -731 728 -1013 
+L 197 -1013 
+Q 413 -719 578 -387 
+Q 744 -56 856 297 
+Q 969 650 1025 1019 
+Q 1081 1388 1081 1759 
+Q 1081 2522 856 3244 
+Q 631 3966 191 4569 
+L 728 4569 
+Q 972 4278 1148 3948 
+Q 1325 3619 1442 3261 
+Q 1559 2903 1615 2523 
+Q 1672 2144 1672 1753 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#WenQuanYiMicroHei-1fa5"/>
+      <use xlink:href="#WenQuanYiMicroHei-4fa3" transform="translate(100 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-3" transform="translate(200 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-b" transform="translate(225.984375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-56" transform="translate(256.0625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-c" transform="translate(301.1875 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_19">
+      <path d="M 64.595938 403.801391 
+L 874.08 403.801391 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_20">
+      <defs>
+       <path id="mb836a61970" d="M 0 0 
+L -3.5 0 
+" style="stroke: #000000; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#mb836a61970" x="64.595938" y="403.801391" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_11">
+      <!-- -20 -->
+      <g transform="translate(34.823438 409.922485) scale(0.16 -0.16)">
+       <defs>
+        <path id="WenQuanYiMicroHei-10" d="M 256 1453 
+L 256 1978 
+L 1806 1978 
+L 1806 1453 
+L 256 1453 
+z
+" transform="scale(0.015625)"/>
+       </defs>
+       <use xlink:href="#WenQuanYiMicroHei-10"/>
+       <use xlink:href="#WenQuanYiMicroHei-15" transform="translate(32.171875 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(87.25 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_21">
+      <path d="M 64.595938 322.20418 
+L 874.08 322.20418 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_22">
+      <g>
+       <use xlink:href="#mb836a61970" x="64.595938" y="322.20418" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_12">
+      <!-- -10 -->
+      <g transform="translate(34.823438 328.325274) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-10"/>
+       <use xlink:href="#WenQuanYiMicroHei-14" transform="translate(32.171875 0)"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(87.25 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_23">
+      <path d="M 64.595938 240.606969 
+L 874.08 240.606969 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_24">
+      <g>
+       <use xlink:href="#mb836a61970" x="64.595938" y="240.606969" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_13">
+      <!-- 0 -->
+      <g transform="translate(48.783438 246.728063) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-13"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_25">
+      <path d="M 64.595938 159.009758 
+L 874.08 159.009758 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_26">
+      <g>
+       <use xlink:href="#mb836a61970" x="64.595938" y="159.009758" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_14">
+      <!-- 10 -->
+      <g transform="translate(39.970938 165.130852) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-14"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(55.078125 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_27">
+      <path d="M 64.595938 77.412548 
+L 874.08 77.412548 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #b0b0b0; stroke-opacity: 0.35; stroke-width: 0.8; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_28">
+      <g>
+       <use xlink:href="#mb836a61970" x="64.595938" y="77.412548" style="stroke: #000000; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_15">
+      <!-- 20 -->
+      <g transform="translate(39.970938 83.533641) scale(0.16 -0.16)">
+       <use xlink:href="#WenQuanYiMicroHei-15"/>
+       <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(55.078125 0)"/>
+      </g>
+     </g>
+    </g>
+    <g id="text_16">
+     <!-- CS1 (MA·匝) -->
+     <g transform="translate(26.01875 302.658125) rotate(-90) scale(0.2 -0.2)">
+      <defs>
+       <path id="WenQuanYiMicroHei-26" d="M 2478 4122 
+Q 2144 4122 1872 3995 
+Q 1600 3869 1408 3631 
+Q 1216 3394 1111 3053 
+Q 1006 2713 1006 2284 
+Q 1006 1844 1098 1501 
+Q 1191 1159 1375 925 
+Q 1559 691 1834 569 
+Q 2109 447 2478 447 
+Q 2756 447 3006 501 
+Q 3256 556 3500 628 
+L 3500 122 
+Q 3378 75 3256 39 
+Q 3134 3 3001 -19 
+Q 2869 -41 2717 -52 
+Q 2566 -63 2381 -63 
+Q 1869 -63 1494 106 
+Q 1119 275 873 584 
+Q 628 894 509 1328 
+Q 391 1763 391 2291 
+Q 391 2809 527 3240 
+Q 663 3672 927 3981 
+Q 1191 4291 1581 4462 
+Q 1972 4634 2478 4634 
+Q 2816 4634 3122 4565 
+Q 3428 4497 3675 4366 
+L 3431 3878 
+Q 3234 3978 3003 4050 
+Q 2772 4122 2478 4122 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-36" d="M 3028 1222 
+Q 3028 919 2920 680 
+Q 2813 441 2613 275 
+Q 2413 109 2125 23 
+Q 1838 -63 1478 -63 
+Q 1131 -63 829 -8 
+Q 528 47 325 153 
+L 325 709 
+Q 431 659 567 611 
+Q 703 563 853 525 
+Q 1003 488 1162 464 
+Q 1322 441 1478 441 
+Q 1978 441 2217 628 
+Q 2456 816 2456 1166 
+Q 2456 1334 2411 1459 
+Q 2366 1584 2252 1689 
+Q 2138 1794 1947 1892 
+Q 1756 1991 1466 2106 
+Q 1188 2216 983 2345 
+Q 778 2475 645 2637 
+Q 513 2800 448 3006 
+Q 384 3213 384 3475 
+Q 384 3750 484 3965 
+Q 584 4181 765 4329 
+Q 947 4478 1198 4556 
+Q 1450 4634 1753 4634 
+Q 2125 4634 2422 4564 
+Q 2719 4494 2950 4384 
+L 2741 3897 
+Q 2538 3988 2280 4055 
+Q 2022 4122 1747 4122 
+Q 1366 4122 1156 3945 
+Q 947 3769 947 3469 
+Q 947 3291 994 3161 
+Q 1041 3031 1150 2926 
+Q 1259 2822 1439 2730 
+Q 1619 2638 1881 2534 
+Q 2166 2422 2380 2303 
+Q 2594 2184 2737 2034 
+Q 2881 1884 2954 1687 
+Q 3028 1491 3028 1222 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-30" d="M 2509 0 
+L 1125 4000 
+L 1100 4000 
+Q 1119 3769 1131 3541 
+Q 1144 3344 1151 3126 
+Q 1159 2909 1159 2731 
+L 1159 0 
+L 622 0 
+L 622 4569 
+L 1484 4569 
+L 2772 844 
+L 2791 844 
+L 4084 4569 
+L 4947 4569 
+L 4947 0 
+L 4366 0 
+L 4366 2772 
+Q 4366 2934 4372 3143 
+Q 4378 3353 4388 3544 
+Q 4400 3766 4409 3994 
+L 4384 3994 
+L 2988 0 
+L 2509 0 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-24" d="M 3297 0 
+L 2797 1416 
+L 1094 1416 
+L 588 0 
+L 0 0 
+L 1678 4588 
+L 2209 4588 
+L 3891 0 
+L 3297 0 
+z
+M 2613 1931 
+L 2150 3256 
+Q 2131 3313 2104 3394 
+Q 2078 3475 2050 3569 
+Q 2022 3663 1994 3764 
+Q 1966 3866 1941 3963 
+Q 1919 3866 1891 3762 
+Q 1863 3659 1834 3564 
+Q 1806 3469 1779 3389 
+Q 1753 3309 1734 3256 
+L 1281 1931 
+L 2613 1931 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-79" d="M 459 2259 
+Q 459 2378 490 2461 
+Q 522 2544 575 2595 
+Q 628 2647 700 2670 
+Q 772 2694 856 2694 
+Q 938 2694 1011 2670 
+Q 1084 2647 1137 2595 
+Q 1191 2544 1222 2461 
+Q 1253 2378 1253 2259 
+Q 1253 2144 1222 2062 
+Q 1191 1981 1137 1928 
+Q 1084 1875 1011 1850 
+Q 938 1825 856 1825 
+Q 772 1825 700 1850 
+Q 628 1875 575 1928 
+Q 522 1981 490 2062 
+Q 459 2144 459 2259 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-ccc" d="M 5700 4975 
+L 5700 4500 
+L 1150 4500 
+L 1150 125 
+L 5950 125 
+L 5950 -350 
+L 650 -350 
+L 650 4975 
+L 5700 4975 
+z
+M 5500 3500 
+L 5500 1525 
+Q 5500 1250 5350 1100 
+Q 5200 950 4900 950 
+Q 4750 950 4525 975 
+L 4400 1450 
+Q 4725 1425 4875 1425 
+Q 5000 1425 5000 1650 
+L 5000 3050 
+L 3900 3050 
+L 3900 325 
+L 3400 325 
+L 3400 3050 
+L 2300 3050 
+L 2300 900 
+L 1800 900 
+L 1800 3500 
+L 3400 3500 
+L 3400 4275 
+L 3900 4275 
+L 3900 3500 
+L 5500 3500 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#WenQuanYiMicroHei-26"/>
+      <use xlink:href="#WenQuanYiMicroHei-36" transform="translate(58.296875 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-14" transform="translate(110.203125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-3" transform="translate(165.28125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-b" transform="translate(191.265625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-30" transform="translate(221.34375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-24" transform="translate(308.359375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-79" transform="translate(369.15625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-ccc" transform="translate(395.96875 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-c" transform="translate(495.96875 0)"/>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_29">
+    <path d="M 64.595938 59.945767 
+L 66.619648 60.675491 
+L 68.643358 61.254342 
+L 70.667068 61.793373 
+L 72.690778 62.303763 
+L 74.714488 62.811624 
+L 76.738198 63.320383 
+L 78.761909 63.840892 
+L 80.785619 64.459072 
+L 82.809329 65.19157 
+L 84.833039 66.033817 
+L 86.856749 66.915066 
+L 88.880459 67.795582 
+L 90.90417 68.677485 
+L 92.92788 69.516222 
+L 94.95159 70.239582 
+L 96.9753 70.851479 
+L 98.99901 71.383982 
+L 101.02272 71.956387 
+L 103.04643 72.579218 
+L 105.070141 73.238116 
+L 107.093851 73.760583 
+L 109.117561 74.100109 
+L 111.141271 74.27081 
+L 113.164981 74.509808 
+L 115.188691 74.985847 
+L 117.212402 75.697293 
+L 119.236112 76.541334 
+L 121.259822 77.328829 
+L 123.283532 78.057329 
+L 125.307242 78.734178 
+L 127.330952 79.379938 
+L 129.354663 79.997221 
+L 131.378373 80.585455 
+L 133.402083 81.163408 
+L 135.425793 81.7403 
+L 137.449503 82.316458 
+L 139.473213 82.871809 
+L 141.496923 83.385871 
+L 143.520634 83.859788 
+L 145.544344 84.294456 
+L 147.568054 84.719415 
+L 149.591764 85.164201 
+L 151.615474 85.627428 
+L 153.639184 86.107954 
+L 155.662895 86.605045 
+L 157.686605 87.118128 
+L 159.710315 87.646715 
+L 161.734025 88.190642 
+L 163.757735 88.749664 
+L 165.781445 89.323619 
+L 167.805155 89.91528 
+L 169.828866 90.527667 
+L 171.852576 91.160535 
+L 173.876286 91.813476 
+L 175.899996 92.486 
+L 177.923706 93.177863 
+L 179.947416 93.888656 
+L 181.971127 94.617972 
+L 183.994837 95.365566 
+L 186.018547 96.131193 
+L 188.042257 96.907998 
+L 190.065967 97.688475 
+L 192.089677 98.472135 
+L 194.113388 99.259222 
+L 196.137098 100.050307 
+L 198.160808 100.846206 
+L 200.184518 101.647654 
+L 202.208228 102.455466 
+L 204.231938 103.270133 
+L 206.255648 104.092388 
+L 368.152461 130.890544 
+L 550.286375 164.741962 
+L 901 209.011155 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke-dasharray: 8.14,3.52; stroke-dashoffset: 0; stroke: #595959; stroke-width: 2.2"/>
+   </g>
+   <g id="line2d_30">
+    <defs>
+     <path id="m2c78e8246c" d="M 0 3.5 
+C 0.928211 3.5 1.81853 3.131218 2.474874 2.474874 
+C 3.131218 1.81853 3.5 0.928211 3.5 0 
+C 3.5 -0.928211 3.131218 -1.81853 2.474874 -2.474874 
+C 1.81853 -3.131218 0.928211 -3.5 0 -3.5 
+C -0.928211 -3.5 -1.81853 -3.131218 -2.474874 -2.474874 
+C -3.131218 -1.81853 -3.5 -0.928211 -3.5 0 
+C -3.5 0.928211 -3.131218 1.81853 -2.474874 2.474874 
+C -1.81853 3.131218 -0.928211 3.5 0 3.5 
+z
+" style="stroke: #595959"/>
+    </defs>
+    <g clip-path="url(#pcaff99cd61)">
+     <use xlink:href="#m2c78e8246c" x="64.595938" y="59.945767" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="66.619648" y="60.675491" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="68.643358" y="61.254342" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="70.667068" y="61.793373" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="72.690778" y="62.303763" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="74.714488" y="62.811624" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="76.738198" y="63.320383" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="78.761909" y="63.840892" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="80.785619" y="64.459072" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="82.809329" y="65.19157" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="84.833039" y="66.033817" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="86.856749" y="66.915066" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="88.880459" y="67.795582" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="90.90417" y="68.677485" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="92.92788" y="69.516222" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="94.95159" y="70.239582" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="96.9753" y="70.851479" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="98.99901" y="71.383982" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="101.02272" y="71.956387" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="103.04643" y="72.579218" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="105.070141" y="73.238116" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="107.093851" y="73.760583" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="109.117561" y="74.100109" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="111.141271" y="74.27081" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="113.164981" y="74.509808" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="115.188691" y="74.985847" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="117.212402" y="75.697293" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="119.236112" y="76.541334" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="121.259822" y="77.328829" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="123.283532" y="78.057329" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="125.307242" y="78.734178" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="127.330952" y="79.379938" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="129.354663" y="79.997221" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="131.378373" y="80.585455" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="133.402083" y="81.163408" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="135.425793" y="81.7403" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="137.449503" y="82.316458" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="139.473213" y="82.871809" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="141.496923" y="83.385871" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="143.520634" y="83.859788" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="145.544344" y="84.294456" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="147.568054" y="84.719415" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="149.591764" y="85.164201" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="151.615474" y="85.627428" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="153.639184" y="86.107954" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="155.662895" y="86.605045" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="157.686605" y="87.118128" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="159.710315" y="87.646715" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="161.734025" y="88.190642" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="163.757735" y="88.749664" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="165.781445" y="89.323619" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="167.805155" y="89.91528" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="169.828866" y="90.527667" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="171.852576" y="91.160535" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="173.876286" y="91.813476" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="175.899996" y="92.486" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="177.923706" y="93.177863" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="179.947416" y="93.888656" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="181.971127" y="94.617972" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="183.994837" y="95.365566" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="186.018547" y="96.131193" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="188.042257" y="96.907998" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="190.065967" y="97.688475" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="192.089677" y="98.472135" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="194.113388" y="99.259222" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="196.137098" y="100.050307" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="198.160808" y="100.846206" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="200.184518" y="101.647654" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="202.208228" y="102.455466" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="204.231938" y="103.270133" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="206.255648" y="104.092388" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="368.152461" y="130.890544" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="550.286375" y="164.741962" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="952.519006" y="215.514195" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="3099.270739" y="417.183333" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="6856.167222" y="362.333688" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="23539.63375" y="438.822914" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="26777.57" y="440.161108" style="fill: #595959; stroke: #595959"/>
+     <use xlink:href="#m2c78e8246c" x="64801" y="436.534771" style="fill: #595959; stroke: #595959"/>
+    </g>
+   </g>
+   <g id="line2d_31">
+    <path d="M 206.579442 104.063561 
+L 211.76014 103.820431 
+L 221.150155 103.384641 
+L 229.244996 103.253556 
+L 234.749487 103.405254 
+L 240.253979 103.78079 
+L 246.406058 104.431912 
+L 253.529518 105.419291 
+L 263.243326 107.00875 
+L 293.356134 112.065778 
+L 309.222021 114.412392 
+L 327.354464 116.863443 
+L 349.372431 119.608399 
+L 375.599714 122.639957 
+L 392.760776 124.754663 
+L 410.569426 127.170823 
+L 429.67325 129.987793 
+L 450.396042 133.273213 
+L 474.032976 137.247306 
+L 501.231641 142.052579 
+L 538.467908 148.887123 
+L 548.829304 150.917919 
+L 557.571732 152.888899 
+L 579.913492 158.261937 
+L 612.616648 166.121179 
+L 620.387695 167.615982 
+L 632.368059 169.664717 
+L 649.852915 172.423681 
+L 670.8995 175.499697 
+L 703.92645 180.084803 
+L 739.219955 184.809521 
+L 740.51513 184.937414 
+L 741.486511 185.120546 
+L 741.486511 185.120546 
+" clip-path="url(#pcaff99cd61)" style="fill: none; stroke: #c45c26; stroke-width: 2.6; stroke-linecap: square"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 64.595938 459.171875 
+L 64.595938 40.935 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 874.08 459.171875 
+L 874.08 40.935 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 64.595938 459.171875 
+L 874.08 459.171875 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 64.595938 40.935 
+L 874.08 40.935 
+" style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_17">
+    <!-- CS1 电流 -->
+    <g transform="translate(426.29875 28.935) scale(0.22 -0.22)">
+     <defs>
+      <path id="WenQuanYiMicroHei-2ee4" d="M 5250 4350 
+L 5250 1075 
+L 3175 1075 
+L 3175 275 
+Q 3175 125 3300 62 
+Q 3425 0 4125 0 
+Q 4550 0 5000 25 
+Q 5350 25 5425 150 
+Q 5500 275 5550 750 
+L 6100 525 
+Q 5975 -250 5700 -350 
+Q 5375 -475 4125 -475 
+L 3800 -475 
+Q 3100 -475 2887 -337 
+Q 2675 -200 2675 100 
+L 2675 1075 
+L 1150 1075 
+L 1150 750 
+L 650 750 
+L 650 4350 
+L 2675 4350 
+L 2675 5175 
+L 3175 5175 
+L 3175 4350 
+L 5250 4350 
+z
+M 4750 2950 
+L 4750 3875 
+L 3175 3875 
+L 3175 2950 
+L 4750 2950 
+z
+M 2675 2950 
+L 2675 3875 
+L 1150 3875 
+L 1150 2950 
+L 2675 2950 
+z
+M 1150 2475 
+L 1150 1550 
+L 2675 1550 
+L 2675 2475 
+L 1150 2475 
+z
+M 3175 2475 
+L 3175 1550 
+L 4750 1550 
+L 4750 2475 
+L 3175 2475 
+z
+" transform="scale(0.015625)"/>
+      <path id="WenQuanYiMicroHei-26f0" d="M 900 5125 
+Q 1450 4825 1900 4400 
+L 1575 3975 
+Q 1075 4450 550 4775 
+L 900 5125 
+z
+M 650 3575 
+Q 1150 3300 1575 2950 
+L 1225 2525 
+Q 800 2950 300 3225 
+L 650 3575 
+z
+M 1225 2000 
+L 1650 1700 
+Q 1350 525 775 -575 
+L 275 -225 
+Q 875 825 1225 2000 
+z
+M 3900 5200 
+Q 4150 4875 4325 4475 
+L 5975 4475 
+L 5975 4025 
+L 3875 4025 
+Q 3450 3200 2975 2800 
+Q 3925 2850 4950 3025 
+Q 4775 3300 4575 3550 
+L 5000 3825 
+Q 5550 3175 5875 2450 
+L 5425 2200 
+Q 5325 2425 5200 2625 
+Q 3875 2425 2375 2350 
+L 2250 2750 
+Q 2850 3200 3325 4025 
+L 2175 4025 
+L 2175 4475 
+L 3775 4475 
+Q 3650 4775 3450 5050 
+L 3900 5200 
+z
+M 2750 2150 
+L 3225 2050 
+Q 3200 975 2950 400 
+Q 2700 -175 2150 -600 
+L 1750 -200 
+Q 2275 200 2487 675 
+Q 2700 1150 2750 2150 
+z
+M 4700 2050 
+L 5175 2050 
+L 5175 150 
+Q 5175 -50 5275 -50 
+Q 5475 -50 5500 0 
+Q 5600 75 5625 475 
+L 6100 275 
+Q 6025 -275 5875 -400 
+Q 5725 -525 5275 -525 
+Q 4925 -525 4812 -412 
+Q 4700 -300 4700 50 
+L 4700 2050 
+z
+M 3700 2025 
+L 4175 2025 
+L 4175 -575 
+L 3700 -575 
+L 3700 2025 
+z
+" transform="scale(0.015625)"/>
+     </defs>
+     <use xlink:href="#WenQuanYiMicroHei-26"/>
+     <use xlink:href="#WenQuanYiMicroHei-36" transform="translate(58.296875 0)"/>
+     <use xlink:href="#WenQuanYiMicroHei-14" transform="translate(110.203125 0)"/>
+     <use xlink:href="#WenQuanYiMicroHei-3" transform="translate(165.28125 0)"/>
+     <use xlink:href="#WenQuanYiMicroHei-2ee4" transform="translate(191.265625 0)"/>
+     <use xlink:href="#WenQuanYiMicroHei-26f0" transform="translate(291.265625 0)"/>
+    </g>
+   </g>
+   <g id="legend_1">
+    <g id="patch_7">
+     <path d="M 635.588437 109.528359 
+L 861.48 109.528359 
+Q 865.08 109.528359 865.08 105.928359 
+L 865.08 53.535 
+Q 865.08 49.935 861.48 49.935 
+L 635.588437 49.935 
+Q 631.988437 49.935 631.988437 53.535 
+L 631.988437 105.928359 
+Q 631.988437 109.528359 635.588437 109.528359 
+z
+" style="fill: #ffffff; opacity: 0.8; stroke: #cccccc; stroke-linejoin: miter"/>
+    </g>
+    <g id="line2d_32">
+     <path d="M 639.188437 64.607461 
+L 657.188437 64.607461 
+L 675.188437 64.607461 
+" style="fill: none; stroke-dasharray: 8.14,3.52; stroke-dashoffset: 0; stroke: #595959; stroke-width: 2.2"/>
+    </g>
+    <g id="text_18">
+     <!-- 15MA_40ka  scr_data -->
+     <g transform="translate(689.588437 70.907461) scale(0.18 -0.18)">
+      <defs>
+       <path id="WenQuanYiMicroHei-42" d="M 2644 -1013 
+L -13 -1013 
+L -13 -575 
+L 2644 -575 
+L 2644 -1013 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-17" d="M 3397 1025 
+L 2731 1025 
+L 2731 0 
+L 2181 0 
+L 2181 1025 
+L 72 1025 
+L 72 1522 
+L 2144 4594 
+L 2731 4594 
+L 2731 1544 
+L 3397 1544 
+L 3397 1025 
+z
+M 2181 1544 
+L 2181 2656 
+Q 2181 2831 2186 3023 
+Q 2191 3216 2197 3398 
+Q 2203 3581 2211 3740 
+Q 2219 3900 2222 4006 
+L 2194 4006 
+Q 2172 3944 2139 3867 
+Q 2106 3791 2067 3714 
+Q 2028 3638 1987 3566 
+Q 1947 3494 1913 3444 
+L 628 1544 
+L 2181 1544 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-4e" d="M 1069 1772 
+L 1491 2303 
+L 2406 3431 
+L 3066 3431 
+L 1813 1947 
+L 3150 0 
+L 2497 0 
+L 1447 1575 
+L 1106 1319 
+L 1106 0 
+L 544 0 
+L 544 4863 
+L 1106 4863 
+L 1106 2631 
+L 1056 1772 
+L 1069 1772 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-44" d="M 2478 0 
+L 2363 475 
+L 2338 475 
+Q 2234 334 2131 232 
+Q 2028 131 1906 65 
+Q 1784 0 1634 -31 
+Q 1484 -63 1288 -63 
+Q 1072 -63 890 -2 
+Q 709 59 576 186 
+Q 444 313 369 505 
+Q 294 697 294 959 
+Q 294 1472 655 1747 
+Q 1016 2022 1753 2047 
+L 2328 2069 
+L 2328 2284 
+Q 2328 2494 2283 2634 
+Q 2238 2775 2152 2861 
+Q 2066 2947 1939 2984 
+Q 1813 3022 1650 3022 
+Q 1391 3022 1167 2947 
+Q 944 2872 738 2766 
+L 538 3194 
+Q 769 3319 1053 3406 
+Q 1338 3494 1650 3494 
+Q 1969 3494 2201 3430 
+Q 2434 3366 2586 3227 
+Q 2738 3088 2813 2872 
+Q 2888 2656 2888 2350 
+L 2888 0 
+L 2478 0 
+z
+M 1434 397 
+Q 1625 397 1787 456 
+Q 1950 516 2069 636 
+Q 2188 756 2255 939 
+Q 2322 1122 2322 1369 
+L 2322 1678 
+L 1875 1656 
+Q 1594 1644 1403 1594 
+Q 1213 1544 1098 1455 
+Q 984 1366 934 1239 
+Q 884 1113 884 953 
+Q 884 666 1036 531 
+Q 1188 397 1434 397 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-46" d="M 1856 -63 
+Q 1541 -63 1266 35 
+Q 991 134 787 348 
+Q 584 563 468 895 
+Q 353 1228 353 1697 
+Q 353 2188 472 2530 
+Q 591 2872 798 3086 
+Q 1006 3300 1284 3397 
+Q 1563 3494 1881 3494 
+Q 2125 3494 2358 3441 
+Q 2591 3388 2747 3309 
+L 2578 2828 
+Q 2506 2859 2418 2889 
+Q 2331 2919 2237 2942 
+Q 2144 2966 2053 2980 
+Q 1963 2994 1881 2994 
+Q 1391 2994 1166 2680 
+Q 941 2366 941 1703 
+Q 941 1044 1167 739 
+Q 1394 434 1856 434 
+Q 2109 434 2314 492 
+Q 2519 550 2688 628 
+L 2688 122 
+Q 2519 31 2326 -16 
+Q 2134 -63 1856 -63 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-55" d="M 2028 3494 
+Q 2119 3494 2231 3486 
+Q 2344 3478 2425 3463 
+L 2350 2938 
+Q 2263 2953 2170 2964 
+Q 2078 2975 1997 2975 
+Q 1800 2975 1637 2895 
+Q 1475 2816 1358 2667 
+Q 1241 2519 1177 2311 
+Q 1113 2103 1113 1850 
+L 1113 0 
+L 544 0 
+L 544 3431 
+L 1006 3431 
+L 1075 2803 
+L 1100 2803 
+Q 1178 2938 1267 3063 
+Q 1356 3188 1467 3283 
+Q 1578 3378 1715 3436 
+Q 1853 3494 2028 3494 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-47" d="M 2663 459 
+L 2638 459 
+Q 2569 353 2476 258 
+Q 2384 163 2264 91 
+Q 2144 19 1994 -22 
+Q 1844 -63 1656 -63 
+Q 1366 -63 1125 50 
+Q 884 163 712 386 
+Q 541 609 447 940 
+Q 353 1272 353 1709 
+Q 353 2150 447 2483 
+Q 541 2816 712 3041 
+Q 884 3266 1125 3380 
+Q 1366 3494 1656 3494 
+Q 1841 3494 1991 3453 
+Q 2141 3413 2261 3344 
+Q 2381 3275 2475 3184 
+Q 2569 3094 2638 2994 
+L 2675 2994 
+Q 2666 3100 2656 3197 
+Q 2650 3278 2644 3364 
+Q 2638 3450 2638 3500 
+L 2638 4863 
+L 3206 4863 
+L 3206 0 
+L 2747 0 
+L 2663 459 
+z
+M 1766 409 
+Q 2003 409 2167 481 
+Q 2331 553 2432 700 
+Q 2534 847 2582 1067 
+Q 2631 1288 2638 1581 
+L 2638 1709 
+Q 2638 2025 2595 2270 
+Q 2553 2516 2451 2683 
+Q 2350 2850 2181 2936 
+Q 2013 3022 1759 3022 
+Q 1338 3022 1139 2681 
+Q 941 2341 941 1703 
+Q 941 1050 1139 729 
+Q 1338 409 1766 409 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-57" d="M 1581 403 
+Q 1638 403 1708 409 
+Q 1778 416 1843 425 
+Q 1909 434 1964 446 
+Q 2019 459 2047 469 
+L 2047 38 
+Q 2006 19 1943 0 
+Q 1881 -19 1806 -33 
+Q 1731 -47 1650 -55 
+Q 1569 -63 1491 -63 
+Q 1297 -63 1131 -12 
+Q 966 38 845 159 
+Q 725 281 656 489 
+Q 588 697 588 1013 
+L 588 3003 
+L 103 3003 
+L 103 3256 
+L 588 3500 
+L 831 4219 
+L 1159 4219 
+L 1159 3431 
+L 2022 3431 
+L 2022 3003 
+L 1159 3003 
+L 1159 1013 
+Q 1159 709 1257 556 
+Q 1356 403 1581 403 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#WenQuanYiMicroHei-14"/>
+      <use xlink:href="#WenQuanYiMicroHei-18" transform="translate(55.078125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-30" transform="translate(110.15625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-24" transform="translate(197.171875 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-42" transform="translate(257.96875 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-17" transform="translate(299.078125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-13" transform="translate(354.15625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-4e" transform="translate(409.234375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-44" transform="translate(458.84375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-3" transform="translate(511.921875 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-3" transform="translate(537.90625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-56" transform="translate(563.890625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-46" transform="translate(609.015625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-55" transform="translate(655.3125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-42" transform="translate(695.203125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-47" transform="translate(736.3125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-44" transform="translate(794.90625 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-57" transform="translate(847.984375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-44" transform="translate(881.875 0)"/>
+     </g>
+    </g>
+    <g id="line2d_33">
+     <path d="M 639.188437 91.704141 
+L 657.188437 91.704141 
+L 675.188437 91.704141 
+" style="fill: none; stroke: #c45c26; stroke-width: 2.6; stroke-linecap: square"/>
+    </g>
+    <g id="text_19">
+     <!-- CEDES -->
+     <g transform="translate(689.588437 98.004141) scale(0.18 -0.18)">
+      <defs>
+       <path id="WenQuanYiMicroHei-28" d="M 2994 0 
+L 622 0 
+L 622 4569 
+L 2994 4569 
+L 2994 4056 
+L 1203 4056 
+L 1203 2644 
+L 2875 2644 
+L 2875 2138 
+L 1203 2138 
+L 1203 513 
+L 2994 513 
+L 2994 0 
+z
+" transform="scale(0.015625)"/>
+       <path id="WenQuanYiMicroHei-27" d="M 3988 2328 
+Q 3988 1750 3838 1314 
+Q 3688 878 3403 586 
+Q 3119 294 2705 147 
+Q 2291 0 1766 0 
+L 622 0 
+L 622 4569 
+L 1894 4569 
+Q 2372 4569 2759 4425 
+Q 3147 4281 3419 3998 
+Q 3691 3716 3839 3297 
+Q 3988 2878 3988 2328 
+z
+M 3372 2309 
+Q 3372 2766 3269 3098 
+Q 3166 3431 2969 3647 
+Q 2772 3863 2484 3967 
+Q 2197 4072 1831 4072 
+L 1203 4072 
+L 1203 500 
+L 1709 500 
+Q 2534 500 2953 956 
+Q 3372 1413 3372 2309 
+z
+" transform="scale(0.015625)"/>
+      </defs>
+      <use xlink:href="#WenQuanYiMicroHei-26"/>
+      <use xlink:href="#WenQuanYiMicroHei-28" transform="translate(58.296875 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-27" transform="translate(111.078125 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-28" transform="translate(179.484375 0)"/>
+      <use xlink:href="#WenQuanYiMicroHei-36" transform="translate(232.265625 0)"/>
+     </g>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pcaff99cd61">
+   <rect x="64.595938" y="40.935" width="809.484062" height="418.236875"/>
+  </clipPath>
+ </defs>
+</svg>
