@@ -71,7 +71,8 @@ def _balance_radius(tables, I, Ip: float) -> tuple[float, float, float, float]:
 
 
 def _handover(tables_j, solver, I, zd, F_edge: float, sign: float,
-              R0: float | None = None, Z0: float = 0.0, a0: float | None = None):
+              R0: float | None = None, Z0: float = 0.0, a0: float | None = None,
+              gamma: float = 1.0):
     """Static equilibrium at the zero-dimensional current.
 
     The seed is the reference boundary when ``R0`` and ``a0`` are given
@@ -88,10 +89,11 @@ def _handover(tables_j, solver, I, zd, F_edge: float, sign: float,
         Z0 = 0.0
         print(f"handover seed R={R0:.3f} a={a0:.3f} Bz={got:+.4f} Shafranov={need:+.4f}")
     else:
-        print(f"handover seed R={R0:.3f} a={a0:.3f} Z={Z0:.3f} from g3/g6 and the gap polygon")
+        print(f"handover seed R={R0:.3f} a={a0:.3f} Z={Z0:.3f} gamma={gamma:.2f} "
+              f"from g3/g6 and the gap polygon")
     p_axis = 1.602176634e-19 * max(float(zd.ne), 1.0e17) * max(float(zd.Te) + float(zd.Ti), 2.0)
     c_p = p_axis / max(flux_scale(Ip, R0), 0.2)
-    gamma, alpha = 1.0, 2.0
+    gamma, alpha = float(gamma), 2.0
     spec = profile(Ip, gamma, c_p, F_edge, alpha)
     n_act = int(np.asarray(tables_j.G_circ).shape[0])
     psi_ext = external_flux(tables_j, jnp.asarray(I[:n_act]), jnp.asarray(I[n_act:]))
@@ -228,7 +230,17 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     # --- handover -----------------------------------------------------------
     solver = solver_for(tables_j)
     z_ref, r_seed, a_seed = _reference_seed(sc, t_2d)
-    c0 = _handover(tables_j, solver, I, zd, F_edge, sign, r_seed, z_ref, a_seed)
+    # The controlled discharge is compared with scr_data from the first 2D
+    # sample. Start the equilibrium on that current. The zero-dimensional
+    # value is kept in the summary; the p' blend stops it collapsing on the
+    # first step.
+    ip_scen = float(sc.ip_A(t_2d))
+    zd_eq = ZerodState(
+        zd.t_s, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, ip_scen, zd.R, zd.a, zd.Z,
+    )
+    # gamma = 3 puts the 1.60 MA equilibrium within about 1 cm of the gap-polygon
+    # centre. gamma = 1 at the same current sits 17 cm low.
+    c0 = _handover(tables_j, solver, I, zd_eq, F_edge, sign, r_seed, z_ref, a_seed, gamma=3.0)
     if not c0.ok:
         print("reference seed did not converge; retrying the Shafranov radius")
         c0 = _handover(tables_j, solver, I, zd, F_edge, sign)
@@ -542,23 +554,36 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         y_shape = y_cur
     n_turn = np.asarray(turns[:11], dtype=np.float64)
     v_ff = np.asarray(drive.feedforward_volts(state.t_ms), dtype=np.float64)
+    # The per-turn feedback times the turn count is tens of kilovolts and
+    # reverses the feedforward, which lifts Ip by about 10% in half a second.
+    # Keep the sign of the matrix and limit each winding's feedback to ±500 V,
+    # so the supply stays near volt.dat while Rmin still moves onto g6.
     cmd = np.zeros(13)
-    cmd[2:13] = v_ff[:11] + y_shape[:11] * n_turn
+    cmd[2:13] = v_ff[:11] + np.clip(y_shape[:11] * n_turn, -500.0, 500.0)
     z_err = float(state.Z_A) - z_ref
     z_prev = controllers["z_prev"]
     dzdt = 0.0 if z_prev is None else (z_err - float(z_prev)) / max(dt_s, 1e-4)
     controllers["z_prev"] = z_err
+    # The flat vertical model is driven by vertical velocity. A constant offset
+    # from the gap-polygon centre would otherwise not be restored. Fold the
+    # position error in as an equivalent velocity, and clip it so a large miss
+    # does not look like an unbounded speed.
+    u_vert = float(np.clip(dzdt + z_err / 0.012, -2.0, 2.0))
     i_vs_MA = float(state.I_e[11]) / 1.0e6 if state.I_e.size > 11 else 0.0
     vert = controllers["vert_hl"] if sequence.phase == "termination" and controllers["vert_hl"] is not None else controllers["vert"]
-    y_vs = substep(vert, np.array([dzdt, i_vs_MA]), dt_s, 0.002)
+    y_vs = substep(vert, np.array([u_vert, i_vs_MA]), dt_s, 0.002)
     gain = _vs_gain(state.ip, latched, cd2["c_a_tpl1"], cd2["max_vs_lim"])
-    cmd[0] = gain * float(y_vs[0])
-    cmd[1] = gain * float(y_vs[1]) if y_vs.size > 1 else 0.0
+    # control_sim_v9.m reorders the two output rows, CD([2, 1]). File row 0
+    # carries the vertical-velocity response and drives VS3. File row 1 is the
+    # VS-current loop and drives the VS1 supply.
+    cmd[0] = gain * (float(y_vs[1]) if y_vs.size > 1 else 0.0)
+    cmd[1] = gain * float(y_vs[0])
     winding = supply.step(cmd, i_now, dt_s)
     state.ctrl_trace = {
         "v": winding.copy(), "v_cmd": cmd.copy(), "gap_err_m": meas["gap_err_m"].copy(),
         "gaps_m": meas["gaps_m"].copy(), "R_in": meas["R_in"], "R_out": meas["R_out"],
         "kappa_m": meas["kappa"], "z_ref": z_ref, "z_err": z_err, "dzdt": dzdt,
+        "u_vert": u_vert,
         "vs_gain": gain, "w_lim": w_lim, "ip_ref": ip_ref,
         "y_shape": y_shape.copy(), "y_vs": np.asarray(y_vs, dtype=np.float64).copy(),
     }
