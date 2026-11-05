@@ -258,10 +258,26 @@ def _continuity_ip0(ip, sign, ipbc) -> float:
     return ip0
 
 
+def ip_jump_limit(ip0, dt_ms: float) -> float:
+    """Largest |ΔIp| a rescue step may take. The 0.25 ms scale is the original one."""
+    return 0.005 * abs(float(ip0)) * max(float(dt_ms) / 0.25, 1.0)
+
+
+def ip_jump_ok(ip0, ip1, dt_ms: float) -> bool:
+    return abs(float(ip1) - float(ip0)) <= ip_jump_limit(ip0, dt_ms)
+
+
 def rescue_continuous(ip0, ip1, rout0, rout1, dt_ms: float) -> bool:
     """A rescue-accepted step may not jump the current or the outer radius."""
-    limit = 0.005 * abs(float(ip0)) * max(float(dt_ms) / 0.25, 1.0)
-    return abs(float(ip1) - float(ip0)) <= limit and abs(float(rout1) - float(rout0)) <= 0.01
+    return ip_jump_ok(ip0, ip1, dt_ms) and abs(float(rout1) - float(rout0)) <= 0.01
+
+
+def phase_c_outer_accept(configured: float, phase_c: bool) -> float:
+    """Phase C may only tighten the outer-iteration gate, down to 0.02."""
+    gate = float(configured)
+    if not phase_c:
+        return gate
+    return min(gate, 0.02)
 
 
 def keep_previous_contact(prev_idx: int, new_idx: int, signed_prev: float, signed_new: float,
@@ -696,6 +712,11 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         rho_ch_prev = None
     if temp["model"] == "evolve":
         _check_temperature(cfg, knobs, ec_heat, spec, closure_scalar, state)
+    phase_c_now = (
+        str(cfg.get("transport", "density", "model", default="ts")) == "programmed"
+        and str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina"
+        and float(t_next) <= 1.0e3 * float(cfg.get("scenario", "t_2d_s", default=3.5)) + 1.0e-6
+    )
     check_cont = bool(cfg.get("solver", "continuity_check", default=False))
     freeze_mask = bool(cfg.get("solver", "freeze_mask", default=False))
     if has_c:
@@ -712,11 +733,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         layout=lay, n_active=int(lay.n_active), i_vs=i_vs, i_free=int(lay.i_free),
         i_short=int(lay.i_short),
         iter_on=str(cfg.get("transport", "density", "model", default="ts")) == "programmed",
-        phase_c=(
-            str(cfg.get("transport", "density", "model", default="ts")) == "programmed"
-            and str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina"
-            and float(t_next) <= 1.0e3 * float(cfg.get("scenario", "t_2d_s", default=3.5)) + 1.0e-6
-        ),
+        phase_c=phase_c_now,
         known=known, unknown=unknown,
         ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
         knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
@@ -881,6 +898,12 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
     temp = ctx.temp
     kin_in = ctx.kin_state
     phase_c = bool(getattr(ctx, "phase_c", False))
+    coeff_sigma = ctx.coeff
+    if phase_c:
+        z_use = float(getattr(state, "zd_zeff", float("nan")))
+        if np.isfinite(z_use) and z_use >= 1.0:
+            coeff_sigma = np.array(ctx.coeff, dtype=np.float64, copy=True)
+            coeff_sigma[0] = z_use
     energy_kw = {}
     # The existing density path. Its Te is discarded; te_target below is taken from the Thomson sample.
     # Phase C keeps the zero-dimensional averages and does not call the programmed-density builder.
@@ -913,7 +936,7 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
         kin_old["Te"] = np.asarray(state.te, dtype=np.float64)
         kin_old["Ti"] = np.asarray(state.ti, dtype=np.float64)
         kin_old["ne"] = ne
-    sigma_old = _sigma_of(kin_old, geo, knobs, ctx.coeff, ctx.cfg)
+    sigma_old = _sigma_of(kin_old, geo, knobs, coeff_sigma, ctx.cfg)
     fit_enc = fit_src = None
     if ctx.i_ni != 0.0:
         enc_shape = None
@@ -940,7 +963,7 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
     if phase_c:
         Te = np.asarray(kin_old["Te"], dtype=np.float64)
         Ti = np.asarray(kin_old["Ti"], dtype=np.float64)
-        sigma = _sigma_of({"Te": Te, "ne": ne}, geo, knobs, ctx.coeff, ctx.cfg)
+        sigma = _sigma_of({"Te": Te, "ne": ne}, geo, knobs, coeff_sigma, ctx.cfg)
         z = np.zeros(geo.rho.size - 1)
         diag = {
             "p_oh": np.nan, "p_oh_full": np.nan, "p_ei": np.nan, "p_rad": np.nan, "p_edge": np.nan,
@@ -1239,7 +1262,10 @@ def _outer_loop(ctx, state, extrapolate):
     tol = float(cfg.get("solver", "outer_tol", default=1e-3))
     ip_tol = float(cfg.get("solver", "outer_ip_tol", default=2e-4))
     axis_tol = float(cfg.get("solver", "outer_axis_tol_m", default=1e-4))
-    accept = float(cfg.get("solver", "outer_accept", default=1e-2))
+    accept = phase_c_outer_accept(
+        float(cfg.get("solver", "outer_accept", default=1e-2)),
+        bool(getattr(ctx, "phase_c", False)),
+    )
     # Newton iterations per intermediate pass; the accepted pass is always solved to tolerance.
     n_inner = int(cfg.get("solver", "outer_newton_iter", default=0)) or None
     s_fix = np.linspace(0.0, 1.0, N_S)
@@ -1606,6 +1632,7 @@ def _finish(ctx, state, ev, outer, mix):
     new.zd_te = float(getattr(state, "zd_te", float("nan")))
     new.zd_ti = float(getattr(state, "zd_ti", float("nan")))
     new.zd_ne = float(getattr(state, "zd_ne", float("nan")))
+    new.zd_zeff = float(getattr(state, "zd_zeff", float("nan")))
     if getattr(ctx, "iter_on", False):
         from cedes.coupling.iter_phys import commit as _iter_commit
         _iter_commit(new, ctx, geo, kin, float(p_ohm), float(w_th), float(w_th), dt_s,
@@ -1667,16 +1694,23 @@ def _finish(ctx, state, ev, outer, mix):
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
     if not (lo <= abs(out.Ip) <= hi):
         raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
-    if getattr(ctx, "continuity", False) and not bool(outer.get("outer_conv", True)):
+    if not bool(outer.get("outer_conv", True)):
         rout0 = float(getattr(ctx, "rout_prev", float("nan")))
         rout1 = float(shape["R_out"])
         if not np.isfinite(rout0):
             rout0 = rout1
         ip0 = _continuity_ip0(state.ip, ctx.sign, getattr(ctx, "ipbc", None))
-        if not rescue_continuous(ip0, out.Ip, rout0, rout1, dt_ms):
+        # A configured check still rejects an outer-radius jump. Phase C adds
+        # the current check on its own, and does not loosen that limit.
+        if getattr(ctx, "continuity", False):
+            if not rescue_continuous(ip0, out.Ip, rout0, rout1, dt_ms):
+                raise StepError(
+                    f"rescue step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A "
+                    f"or R_out {rout0:.4f}→{rout1:.4f} m"
+                )
+        elif getattr(ctx, "phase_c", False) and not ip_jump_ok(ip0, out.Ip, dt_ms):
             raise StepError(
-                f"rescue step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A "
-                f"or R_out {rout0:.4f}→{rout1:.4f} m"
+                f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     return new, rec
 

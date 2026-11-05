@@ -550,3 +550,72 @@ def test_gap_polygon_centroid_of_a_square_and_the_iter_points():
     r, z = polygon_centroid(sc.gap_points_m)
     assert 4.0 < r < 8.0
     assert abs(z) < 1.0
+
+
+def test_phase_c_gates_only_tighten():
+    from cedes.coupling.step import ip_jump_limit, ip_jump_ok, phase_c_outer_accept, rescue_continuous
+    assert phase_c_outer_accept(0.08, True) == pytest.approx(0.02)
+    assert phase_c_outer_accept(0.01, True) == pytest.approx(0.01)
+    assert phase_c_outer_accept(0.08, False) == pytest.approx(0.08)
+    # 2 ms at 100 kA allows 4 kA. A 1 ms retry allows 2 kA. The radius gate is separate.
+    assert ip_jump_limit(1.0e5, 2.0) == pytest.approx(4000.0)
+    assert ip_jump_ok(1.0e5, 1.0614e5, 2.0) is False
+    assert ip_jump_ok(1.0e5, 1.0170e5, 1.0) is True
+    assert rescue_continuous(1.0e5, 1.0170e5, 7.0907, 7.1071, 1.0) is False
+
+
+def test_bohm_iter98_mix_follows_the_dina_q_windows():
+    from cedes.startup.zerod_dina import mix_confinement, tau_bohm_s, tau_iter98l_s
+    tb = tau_bohm_s(1.0, 5.3, 1000.0)
+    assert tb == pytest.approx(3.0e-3 * 5.3)
+    tl = tau_iter98l_s(15.0e6, 5.3, 1.0e20, 6.2, 2.0, 1.7, 50.0e6)
+    expect = (
+        0.023 * 15.0 ** 0.96 * 5.3 ** 0.073 * 10.0 ** 0.4 * 2.0 ** 0.2
+        * 6.2 ** 1.83 * (2.0 / 6.2) ** (-0.06) * 1.7 ** 0.64 / 50.0 ** 0.73
+    )
+    assert tl == pytest.approx(expect)
+    high, high_name = mix_confinement(6.0, tb, tl)
+    assert high_name == "bohm" and high == pytest.approx(tb)
+    assert mix_confinement(0.5, tb, tl)[1] == "bohm"
+    low, low_name = mix_confinement(1.5, tb, tl)
+    assert low_name == "iter98l" and low == pytest.approx(tl)
+    mid, name = mix_confinement(3.0, tb, tl)
+    assert name == "blend"
+    assert mid == pytest.approx(1.0 / (0.5 / tb + 0.5 / tl))
+
+
+def test_init_dat_te_on_this_machine_is_two_eV():
+    text = (SCEN / "dat/init.dat").read_text()
+    nums = []
+    for line in text.splitlines():
+        tok = line.split()
+        if tok:
+            nums.append(float(tok[0]))
+    assert nums[1] == pytest.approx(0.002)
+    assert nums[1] * 1.0e3 == pytest.approx(2.0)
+
+
+def test_programmed_density_be_w_and_confinement_stay_below_a_keV():
+    from cedes.io.adapters.dina_scenario import load_scenario
+    from cedes.startup.zerod_dina import ZerodState, step_zerod_dina
+    sc = load_scenario(SCEN)
+    zd = ZerodState(1.1, 1.0e14, 2.0, 2.0, 1.0e14, 1.0e17, 0.0, 6.2, 1.5, 0.1)
+    dt = 2.0e-3
+    n = int(round(0.1 / dt))
+    for _ in range(n):
+        t_next = zd.t_s + dt
+        ip = 1.0e5 * (t_next - 1.1) / 0.1
+        t_ms = t_next * 1.0e3
+        be = sc.gamma["gamma_z"].at(t_ms)
+        w = sc.gamma["gamma_z2"].at(t_ms)
+        nd = sc.waveforms["n_d"].at(t_next) * 1.0e19
+        zd = step_zerod_dina(
+            zd, dt, 0.0, n_d_target=nd, bt_T=5.3, kappa=1.0, ip_override=ip,
+            f_be=be, f_w=w, imp_dir=str(IMP),
+        )
+    assert zd.n_d == pytest.approx(1.6e18)
+    assert zd.t_s == pytest.approx(1.2)
+    assert zd.Te < 500.0
+    assert zd.zeff > 1.0
+    assert zd.f_be == pytest.approx(0.07)
+    assert zd.tau_branch == "bohm"

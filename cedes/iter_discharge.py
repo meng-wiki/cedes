@@ -37,7 +37,7 @@ from cedes.startup.seed_current import SeedShape, plasma_flux, seed_current, sha
 from cedes.startup.vacuum import integrate, poloidal_field, vacuum_psi
 from cedes.startup.zerod_dina import (
     ZerodState, field_null, minor_radius, mutual_row, plasma_inductance,
-    plasma_resistance, step_zerod,
+    plasma_resistance, step_zerod, step_zerod_dina,
 )
 from cedes.cde.solver import init_from_current_jit
 from cedes.transport.ts import TSSeries
@@ -135,6 +135,37 @@ def _dt_ms(t_s: float, cfg) -> float:
     if t_s < float(cfg.get("scenario", "tt_rampup_s", default=75.0)):
         return float(sched.get("ramp_ms", 8.0))
     return float(sched.get("flat_ms", 50.0))
+
+
+def _dina_transport(zd, dt, pec, sc, imp_dir, *, ip, kappa, p_oh, q_edge, bt):
+    """One ITER zero-dimensional step: n_d.dat, Bohm/ITER-98L, Be and W."""
+    t_s = float(zd.t_s) + float(dt)
+    n_tgt = float(sc.waveforms["n_d"].at(t_s)) * 1.0e19
+    t_ms = t_s * 1.0e3
+    ip_abs = abs(float(ip))
+    be_name = "gamma_z" if ip_abs < 1.5e6 else "gamma_z1"
+    f_be = float(sc.gamma[be_name].at(t_ms)) if be_name in sc.gamma else 0.0
+    f_w = float(sc.gamma["gamma_z2"].at(t_ms)) if "gamma_z2" in sc.gamma else 0.0
+    return step_zerod_dina(
+        zd, dt, pec, n_d_target=n_tgt, bt_T=bt, kappa=kappa,
+        ip_override=float(ip), p_oh_W=p_oh, q_edge=q_edge,
+        f_be=f_be, f_w=f_w, imp_dir=str(imp_dir or ""),
+    )
+
+
+def _stamp_zd(state, zd) -> None:
+    state.zd_te = float(zd.Te)
+    state.zd_ti = float(zd.Ti)
+    state.zd_ne = float(zd.ne)
+    state.zd_zeff = float(getattr(zd, "zeff", float("nan")))
+    state.zd_tau_s = float(getattr(zd, "tau_e", float("nan")))
+    state.zd_q = float(getattr(zd, "q_edge", float("nan")))
+    state.zd_branch = str(getattr(zd, "tau_branch", ""))
+    state.zd_nd = float(zd.n_d)
+    state.zd_fbe = float(getattr(zd, "f_be", float("nan")))
+    state.zd_fw = float(getattr(zd, "f_w", float("nan")))
+    state.zd_pline = float(getattr(zd, "p_line", float("nan")))
+    state.zd_nprog = float(getattr(zd, "n_prog", float("nan")))
 
 
 def _breakdown_known_ip(M, R, u, k, Mp, I, Ip, Ip_next, dIk, dt):
@@ -307,6 +338,7 @@ def _build_state(eq, c0, I, zd, Te, Ti, ne, t_ms, t0_ms, t_handover_ms, t_temp_o
         np.asarray(geo.s), np.asarray(c0.spec.s_nodes), np.asarray(c0.spec.ffprime) * float(eq.lam),
     )
     state.t_handover_ms = float(t_handover_ms)
+    _stamp_zd(state, zd)
     return state, geo
 
 
@@ -334,6 +366,8 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     # sign_ip is +1. q uses |∇ψ|, and the design band is positive, so F is |R0 Bt|.
     sign = 1.0
     F_edge = abs(float(drive.F))
+    bt_abs = abs(float(sc.wf.get("bt0", -5.3)))
+    imp_dir = str(cfg.get("scenario", "impurity", default=""))
     t_vac = float(cfg.get("scenario", "t_vacuum_s", default=1.1))
     t_2d = float(cfg.get("scenario", "t_2d_s", default=3.5))
     ramp_model = str(cfg.get("scenario", "ramp_model", default="legacy"))
@@ -394,8 +428,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
             I[u_idx] = Iu
             if sc is not None and "ech" in sc.waveforms:
                 pec = float(sc.waveforms["ech"].at(t_next)) * 1.0e6
-            zd = step_zerod(
-                zd, dt_z, pec, None, np.zeros(1), None, gain_puff=50.0, ip_override=Ip_next,
+            zd = _dina_transport(
+                zd, dt_z, pec, sc, imp_dir, ip=Ip_next, kappa=1.0, p_oh=None,
+                q_edge=None, bt=bt_abs,
             )
         else:
             Lp = plasma_inductance(zd.R, zd.a)
@@ -406,13 +441,34 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
             if sc is not None and "ech" in sc.waveforms:
                 pec = float(sc.waveforms["ech"].at(t_next)) * 1.0e6
             zd = step_zerod(zd, dt_z, pec, None, np.zeros(1), None, gain_puff=50.0)
-        zd = ZerodState(t_next, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, Ip, zd.R, zd.a, zd.Z)
+        zd = ZerodState(
+            t_next, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, Ip, zd.R, zd.a, zd.Z,
+            tau_e=float(getattr(zd, "tau_e", float("nan"))),
+            zeff=float(getattr(zd, "zeff", float("nan"))),
+            q_edge=float(getattr(zd, "q_edge", float("nan"))),
+            tau_branch=str(getattr(zd, "tau_branch", "")),
+            p_line=float(getattr(zd, "p_line", float("nan"))),
+            f_be=float(getattr(zd, "f_be", float("nan"))),
+            f_w=float(getattr(zd, "f_w", float("nan"))),
+            n_prog=float(getattr(zd, "n_prog", zd.n_d)),
+        )
     print(f"zerod {t_end_zd:.2f}s  Ip={zd.Ip/1e6:.3f} MA  Te={zd.Te:.1f} eV  ne={zd.ne:.3e}  "
-          f"R={zd.R:.3f} a={zd.a:.3f} Z={zd.Z:.3f}")
+          f"R={zd.R:.3f} a={zd.a:.3f} Z={zd.Z:.3f}  "
+          f"tau={getattr(zd, 'tau_e', float('nan')):.4f}s zeff={getattr(zd, 'zeff', float('nan')):.2f} "
+          f"{getattr(zd, 'tau_branch', '')}")
     (out_dir / "zerod.json").write_text(json.dumps({
         "t_s": t_end_zd, "Ip_A": zd.Ip, "Te_eV": zd.Te, "Ti_eV": zd.Ti,
-        "ne": zd.ne, "R": zd.R, "a": zd.a, "Z": zd.Z,
+        "ne": zd.ne, "n_d": zd.n_d, "R": zd.R, "a": zd.a, "Z": zd.Z,
         "passive_max_A": i_pass_max, "sign_ip": sign, "F_edge": F_edge,
+        "init_Te_keV": float(init_vals[1]) if len(init_vals) > 1 else None,
+        "init_Te_eV": Te0,
+        "tau_e_s": float(getattr(zd, "tau_e", float("nan"))),
+        "zeff": float(getattr(zd, "zeff", float("nan"))),
+        "q_edge": float(getattr(zd, "q_edge", float("nan"))),
+        "tau_branch": str(getattr(zd, "tau_branch", "")),
+        "f_be": float(getattr(zd, "f_be", float("nan"))),
+        "f_w": float(getattr(zd, "f_w", float("nan"))),
+        "p_line_Wm3": float(getattr(zd, "p_line", float("nan"))),
     }, indent=2))
     np.savez(out_dir / "zerod_conductors.npz", I=I, R0=zd.R, Z0=zd.Z, a=zd.a, Ip=zd.Ip)
 
@@ -604,6 +660,8 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
     vertical_stop = False
     t2d_info = None
     continuity = None
+    max_dip_phase_c = 0.0
+    ip_prev_phase_c = None
     last_phase_c = None
     saved_t2d = False
     t_wall0 = time.perf_counter()
@@ -662,11 +720,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
                 0.5 * (float(rec.R_in) + float(rec.R_out)),
                 0.5 * abs(float(rec.R_out) - float(rec.R_in)), float(rec.Z_A),
             )
-            zd = step_zerod(
-                zd, dt_phys, pec_now, None, np.zeros(1), None, gain_puff=50.0,
-                kappa=kappa_zd, ip_override=float(state.ip), p_oh_W=float(rec.p_ohm),
+            q_edge = float(rec.q95) if np.isfinite(rec.q95) and rec.q95 > 0.0 else None
+            zd = _dina_transport(
+                zd, dt_phys, pec_now, sc, imp_dir, ip=float(state.ip), kappa=kappa_zd,
+                p_oh=float(rec.p_ohm), q_edge=q_edge, bt=bt_abs,
             )
-            state.zd_te, state.zd_ti, state.zd_ne = float(zd.Te), float(zd.Ti), float(zd.ne)
+            _stamp_zd(state, zd)
         n_steps += 1
         phase = sequence.update(
             state.t_ms * 1e-3, state.ip, bool(getattr(state, "iter_diag", {}).get("diverted", False)),
@@ -677,6 +736,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
         state.vs_open_flag = 0 if (dina and rec.t_ms <= t_2d * 1e3 + 1.0e-6) else 1
         state.lim_gain_flag = float((trace or {}).get("lim_gain", float("nan")))
         if phase_c_step:
+            if ip_prev_phase_c is not None:
+                max_dip_phase_c = max(
+                    max_dip_phase_c,
+                    abs(float(rec.Ip) - ip_prev_phase_c) / max(abs(ip_prev_phase_c), 1.0),
+                )
+            ip_prev_phase_c = float(rec.Ip)
             last_phase_c = rec
             if (not saved_t2d) and state.t_ms >= t_2d * 1e3 - 1.0e-3:
                 saved_t2d = True
@@ -709,7 +774,11 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
             print(f"t={state.t_ms/1e3:.2f}s Ip={rec.Ip/1e6:.3f} MA "
                   f"Rin={rec.R_in:.3f} Rout={rec.R_out:.3f} Z={rec.Z_A:.3f} "
                   f"Z-Zref={z_err:+.3f} κ={rec.kappa:.2f} Te={rec.te0:.0f} "
-                  f"li3={rec.li3:.3f} phase={phase}", flush=True)
+                  f"zdTe={float(getattr(state, 'zd_te', float('nan'))):.0f} "
+                  f"tau={float(getattr(state, 'zd_tau_s', float('nan'))):.3f} "
+                  f"Zeff={float(getattr(state, 'zd_zeff', float('nan'))):.2f} "
+                  f"{getattr(state, 'zd_branch', '')} "
+                  f"li3={rec.li3:.3f} out={rec.outer_res:.3e} phase={phase}", flush=True)
         if dina and phase_c_step and abs(float(rec.Z_A) - float(z_ref)) > 0.30:
             vertical_stop = True
             print(f"vertical drift at {state.t_ms/1e3:.3f}s: Z_A={rec.Z_A:.3f} "
@@ -735,6 +804,10 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1) -> d
         summary["t2d"] = t2d_info
         summary["continuity_3p5"] = continuity
         summary["vertical_stop"] = vertical_stop
+        summary["phase_c_outer_accept"] = 0.02
+        summary["max_dIp_rel_phase_c"] = max_dip_phase_c
+        summary["init_Te_eV"] = Te0
+        summary["init_Te_keV"] = float(init_vals[1]) if len(init_vals) > 1 else None
     else:
         summary["ip_jump"] = ip_jump
     if mode_b and controllers.get("sat_steps"):
@@ -970,8 +1043,20 @@ def _row(state, rec, sc):
         "li3": rec.li3, "beta_p": rec.beta_p, "i_ves": rec.i_ves,
         "lam": rec.lam, "n_newton": rec.n_newton,
         "zd_te": float(getattr(state, "zd_te", float("nan"))),
+        "zd_ti": float(getattr(state, "zd_ti", float("nan"))),
         "zd_ne": float(getattr(state, "zd_ne", float("nan"))),
+        "zd_nd": float(getattr(state, "zd_nd", float("nan"))),
+        "zd_nprog": float(getattr(state, "zd_nprog", float("nan"))),
+        "zd_tau_s": float(getattr(state, "zd_tau_s", float("nan"))),
+        "zd_zeff": float(getattr(state, "zd_zeff", float("nan"))),
+        "zd_q": float(getattr(state, "zd_q", float("nan"))),
+        "zd_branch": getattr(state, "zd_branch", ""),
+        "zd_fbe": float(getattr(state, "zd_fbe", float("nan"))),
+        "zd_fw": float(getattr(state, "zd_fw", float("nan"))),
+        "zd_pline": float(getattr(state, "zd_pline", float("nan"))),
         "phase_c": int(getattr(state, "phase_c_flag", 0)),
+        "outer_res": rec.outer_res,
+        "outer_conv": int(bool(rec.outer_conv)),
         "vs_open": int(getattr(state, "vs_open_flag", 0)),
         "lim_gain": float(getattr(state, "lim_gain_flag", float("nan"))),
         "Z_ref": tr.get("z_ref", float("nan")), "z_err": tr.get("z_err", float("nan")),

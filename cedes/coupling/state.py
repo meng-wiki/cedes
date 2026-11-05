@@ -93,6 +93,7 @@ class State:
     zd_te: float = float("nan")
     zd_ti: float = float("nan")
     zd_ne: float = float("nan")
+    zd_zeff: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -136,8 +137,10 @@ class State:
             **({} if not self.h_mode else {"h_mode": int(self.h_mode)}),
             **({} if not np.isfinite(self.t_lh_ms) else {"t_lh_ms": self.t_lh_ms}),
             **({} if not self.iter_phase else {"iter_phase": np.array(self.iter_phase)}),
-            **({"zd_te": float(self.zd_te), "zd_ti": float(self.zd_ti), "zd_ne": float(self.zd_ne)}
-               if (np.isfinite(self.zd_te) or np.isfinite(self.zd_ti) or np.isfinite(self.zd_ne)) else {}),
+            **({"zd_te": float(self.zd_te), "zd_ti": float(self.zd_ti), "zd_ne": float(self.zd_ne),
+                "zd_zeff": float(self.zd_zeff)}
+               if (np.isfinite(self.zd_te) or np.isfinite(self.zd_ti) or np.isfinite(self.zd_ne)
+                   or np.isfinite(self.zd_zeff)) else {}),
         )
         return path
 
@@ -193,4 +196,5 @@ class State:
             zd_te=float(z["zd_te"]) if "zd_te" in z.files else float("nan"),
             zd_ti=float(z["zd_ti"]) if "zd_ti" in z.files else float("nan"),
             zd_ne=float(z["zd_ne"]) if "zd_ne" in z.files else float("nan"),
+            zd_zeff=float(z["zd_zeff"]) if "zd_zeff" in z.files else float("nan"),
         )

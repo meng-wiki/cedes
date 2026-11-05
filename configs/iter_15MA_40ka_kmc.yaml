@@ -21,6 +21,7 @@ solver:
   newton_max_iter: 12
   tol: 1.0e-6
   outer_max_iter: 12
+  # Phase C tightens this gate to min(value, 0.02). lam_tol is not relaxed.
   outer_accept: 0.08
   lam_tol: 0.5
   outer_newton_iter: 2
