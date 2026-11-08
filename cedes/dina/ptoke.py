@@ -42,6 +42,10 @@ class EqResult:
     x_r: float = float("nan")
     x_z: float = float("nan")
     topo_redo: int = 0
+    # Saddle value used for the separatrix contour. Stays finite when the
+    # plasma is still limited, unlike ``psi_x`` which is the boundary value.
+    psi_sep: float = float("nan")
+    sep_n: int = 0
 
 
 def _bilinear(em: EMModel, psi: np.ndarray, r, z):
@@ -342,6 +346,7 @@ def boundary_geometry(em: EMModel, psi: np.ndarray, prev: EqResult | None = None
         psi_x=psi_x, lim_R=lim_r, lim_Z=lim_z, z_lo=z_lo, z_hi=z_hi, x_low=x_lo is not None,
         x_r=float(x_lo[0]) if x_lo is not None else float("nan"),
         x_z=float(x_lo[1]) if x_lo is not None else float("nan"),
+        psi_sep=float(x_lo[2]) if x_lo is not None else float("nan"),
     )
 
 
@@ -436,16 +441,12 @@ _GAP_R = np.array([4.223, 5.565, 7.5095, 5.3315])
 _GAP_Z = np.array([-3.792, -4.404, 2.9971, 4.5804])
 
 
-def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None) -> np.ndarray:
-    """g1, g2 from the nearest boundary point; g4, g5 only if the point lies toward the axis.
+def _unsigned_gaps(em: EMModel, eq: EqResult, points: np.ndarray) -> np.ndarray:
+    """g1–g2 as a plain distance, g4–g5 only toward the magnetic axis.
 
-    The four points are ``codeparam_dina.xml`` gaps_r, gaps_z. Returned in metres.
+    g4 and g5 stay on this path. g1 and g2 use it only before the divertor channel.
     """
-    if points is None:
-        points = np.column_stack([_GAP_R, _GAP_Z])
     level = float(eq.psi_x) if eq.x_low and np.isfinite(eq.psi_x) else float(eq.psi_b)
-    # With a lower X-point the gap is to the separatrix, legs included.
-    # Without one it is the last closed surface.
     gap_mask = em.inside & (eq.psi >= level) if eq.x_low and np.isfinite(eq.psi_x) else None
     pts = _contour_points(em, eq.psi, level, gap_mask)
     if len(pts) < 4:
@@ -458,6 +459,140 @@ def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None) -> np.ndar
             scal = (xy[:, 0] - rg) * (eq.R_axis - rg) + (xy[:, 1] - zg) * (eq.Z_axis - zg)
             dist = np.where(scal >= 0.0, dist, np.inf)
         out[k] = float(np.min(dist))
+    return out
+
+
+def separatrix_polylines(em: EMModel, psi: np.ndarray, psi_x: float,
+                         x_r: float, x_z: float) -> list[np.ndarray]:
+    """Core loop and legs of ψ = ψ_x that pass through the X-point.
+
+    Vertices outside the limiter are dropped, so a private-flux contour
+    sitting on the target is not part of the line.
+    """
+    import contourpy
+    from matplotlib.path import Path
+    gen = contourpy.contour_generator(
+        x=np.asarray(em.R, dtype=np.float64),
+        y=np.asarray(em.Z, dtype=np.float64),
+        z=np.asarray(psi, dtype=np.float64).T,
+        line_type="Separate",
+    )
+    lines = gen.lines(float(psi_x))
+    verts = np.column_stack([
+        np.asarray(em.limiter_R, dtype=np.float64),
+        np.asarray(em.limiter_Z, dtype=np.float64),
+    ])
+    if verts.shape[0] >= 3 and not np.allclose(verts[0], verts[-1]):
+        verts = np.vstack([verts, verts[0]])
+    wall = Path(verts)
+    reach = 2.0 * float(np.hypot(em.dR, em.dZ))
+    kept: list[np.ndarray] = []
+    for line in lines:
+        line = np.asarray(line, dtype=np.float64)
+        if line.ndim != 2 or line.shape[0] < 2:
+            continue
+        # The whole contour is the separatrix when it passes the X-point.
+        # Clipping at the wall then keeps every inside piece of that contour,
+        # including a leg whose first inside vertex is more than two cells away.
+        near = np.hypot(line[:, 0] - x_r, line[:, 1] - x_z)
+        if float(np.min(near)) > reach:
+            continue
+        inside = wall.contains_points(line)
+        start = 0
+        for i, ok in enumerate(np.append(inside, False)):
+            if ok:
+                continue
+            if i - start >= 2:
+                kept.append(line[start:i])
+            start = i + 1
+    return kept
+
+
+def _signed_div_gap(polys, rg, zg, r_axis, z_axis, k, delta0) -> float:
+    """Signed divertor gap, ``k`` starting at 1. Lengths are metres.
+
+    This is ``g_gaps_rus.f:82-232`` for k = 1, 2. A segment longer than
+    ``2·delta0`` or shorter than 1 mm is skipped, and a foot is accepted
+    when ``|d12 − d1 − d2| < 1e-3`` m (0.1 cm upstream).
+
+    Upstream leaves ``znak`` unset when no foot lands on a segment. Only
+    that branch substitutes the nearest vertex into the same ``vecpro``.
+    """
+    rg, zg = float(rg), float(zg)
+    r_axis, z_axis = float(r_axis), float(z_axis)
+    best = 1.0e5
+    best_uv = None
+    for poly in polys:
+        arr = np.asarray(poly, dtype=np.float64)
+        for p in arr:
+            dist = float(np.hypot(p[0] - rg, p[1] - zg))
+            if dist <= best:
+                best = dist
+                best_uv = (float(p[0]), float(p[1]))
+    if best_uv is None:
+        return float("nan")
+    gap = best
+    znak = None
+    for poly in polys:
+        arr = np.asarray(poly, dtype=np.float64)
+        for j in range(1, arr.shape[0]):
+            x1, y1 = float(arr[j - 1, 0]), float(arr[j - 1, 1])
+            x2, y2 = float(arr[j, 0]), float(arr[j, 1])
+            dist = float(np.hypot(x2 - x1, y2 - y1))
+            if dist > 2.0 * float(delta0) or dist < 1.0e-3:
+                continue
+            delta = -(dist * dist)
+            f1 = rg * (x2 - x1) + zg * (y2 - y1)
+            f2 = -y1 * (x2 - x1) + x1 * (y2 - y1)
+            urr = (-f1 * (x2 - x1) - f2 * (y2 - y1)) / delta
+            vrr = (f2 * (x2 - x1) - f1 * (y2 - y1)) / delta
+            d1 = float(np.hypot(urr - x1, vrr - y1))
+            d2 = float(np.hypot(urr - x2, vrr - y2))
+            if abs(dist - d1 - d2) < 1.0e-3:
+                dis_ga = float(np.hypot(urr - rg, vrr - zg))
+                vecpro = (urr - r_axis) * (zg - z_axis) - (vrr - z_axis) * (rg - r_axis)
+                s_vecpro = -1.0 if vecpro < 0.0 else 1.0
+                if dis_ga <= gap:
+                    gap = dis_ga
+                    psign = float(k) - 1.5
+                    znak = (psign / abs(psign)) * s_vecpro
+    if znak is None:
+        urr, vrr = best_uv
+        vecpro = (urr - r_axis) * (zg - z_axis) - (vrr - z_axis) * (rg - r_axis)
+        s_vecpro = -1.0 if vecpro < 0.0 else 1.0
+        psign = float(k) - 1.5
+        znak = (psign / abs(psign)) * s_vecpro
+    return float(gap * znak)
+
+
+def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None, signed: bool = True) -> np.ndarray:
+    """Four gaps in metres. g1 and g2 are signed once the divertor channel is on.
+
+    Points are ``codeparam_dina.xml`` gaps_r, gaps_z. g4 and g5 stay the
+    unsigned distance toward the axis.
+    """
+    if points is None:
+        points = np.column_stack([_GAP_R, _GAP_Z])
+    out = _unsigned_gaps(em, eq, points)
+    if not signed:
+        return out
+    level = getattr(eq, "psi_sep", float("nan"))
+    if not (eq.x_low and np.isfinite(level) and np.isfinite(eq.x_r) and np.isfinite(eq.x_z)):
+        out[0] = float("nan")
+        out[1] = float("nan")
+        eq.sep_n = 0
+        return out
+    polys = separatrix_polylines(em, eq.psi, float(level), float(eq.x_r), float(eq.x_z))
+    eq.sep_n = int(sum(np.asarray(p).shape[0] for p in polys))
+    if not polys:
+        out[0] = float("nan")
+        out[1] = float("nan")
+        return out
+    delta0 = float(np.hypot(em.dR, em.dZ))
+    for i, k in enumerate((1, 2)):
+        out[i] = _signed_div_gap(
+            polys, points[i, 0], points[i, 1], eq.R_axis, eq.Z_axis, k, delta0,
+        )
     return out
 
 

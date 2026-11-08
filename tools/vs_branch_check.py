@@ -123,7 +123,109 @@ def _cases(blob, em, sc, tag):
         print(tag, "gamma ratio", rows["open 5 ms"]["gamma"] / rows["open 10 ms"]["gamma"])
 
 
-def main():
+_SHAPE_KEYS = ("g1", "g2", "g3", "g4", "g5", "g6")
+
+
+def _measure(em, geo):
+    g = gaps(em, geo, signed=True)
+    return np.array([g[0], g[1], geo.Rmax, g[2], g[3], geo.Rmin], dtype=np.float64)
+
+
+def _shape_step(blob, em, sc, k, dref=0.02, seconds=0.5, dt=0.01):
+    """Raise one shape reference by ``dref`` metres and roll with the controller on.
+
+    ``k is None`` is the unperturbed control. The reference change lives only
+    on this copy of the controller.
+    """
+    st = copy.deepcopy(blob)
+    I = np.array(st["I"], copy=True)
+    Ip = float(st["Ip"])
+    psi = np.array(st["psi"], copy=True)
+    psi_pl = np.array(st["psi_pl"], copy=True)
+    geo = st["geo"]
+    psi_c = np.array(st["psi_c"], copy=True)
+    psi_p = float(st["psi_p"])
+    kmc = st["kmc"]
+    kmc.vs.gain_cap = None
+    kmc.vs.output_sign = 1.0
+    if k is not None:
+        original = kmc._refs
+        key = _SHAPE_KEYS[k]
+
+        def patched(t, _orig=original, _key=key):
+            ref = _orig(t)
+            ref[_key] = float(ref[_key]) + dref
+            return ref
+
+        kmc._refs = patched
+    z0 = float(geo.z_cur)
+    m0 = _measure(em, geo)
+    held = np.array([m0[0], m0[1]], dtype=np.float64)
+    held = np.where(np.isfinite(held), held, 0.0)
+    t = float(st["t"])
+    n = int(round(seconds / dt))
+    consec = np.zeros(11)
+    max_c = np.zeros(11)
+    for _i in range(n):
+        raw = gaps(em, geo, signed=True)
+        gap = np.array(raw, dtype=np.float64, copy=True)
+        for i in range(2):
+            if np.isfinite(gap[i]):
+                held[i] = float(gap[i])
+            else:
+                gap[i] = held[i]
+        for i in range(2, 4):
+            if not np.isfinite(gap[i]):
+                gap[i] = 0.1
+        before = np.array(kmc.sat_count, copy=True)
+        cmd = kmc.step(t + dt, dt, Ip, I, geo.kappa, geo.Rmin, geo.Rmax, gap, geo.z_cur)
+        hit = (kmc.sat_count - before) > 0
+        consec = np.where(hit, consec + 1.0, 0.0)
+        max_c = np.maximum(max_c, consec)
+        V = np.zeros(em.n_cond)
+        V[:12] = cmd
+        I, Ip, psi, psi_pl, geo, psi_c, psi_p, _n, _resid = equil_step(
+            em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
+            st["jprof"], st["rho"], psi_c, psi_p, st["li"], st["rp"], st["ibs"],
+        )
+        t += dt
+    m1 = _measure(em, geo)
+    return {
+        "dm": m1 - m0,
+        "z_dev": abs(float(geo.z_cur) - z0),
+        "rail_max_s": float(np.max(max_c)) * dt,
+        "m0": m0,
+        "m1": m1,
+    }
+
+
+def shape_steps(checkpoint):
+    sc = load_scenario(SCENARIO)
+    em = build_em(MACHINE, sc.turns, cache_dir="runs/r6_p11/cache")
+    blob = pickle.load(open(checkpoint, "rb"))
+    names = ("g1", "g2", "Rmax-g3", "g4", "g5", "Rmin-g6", "control")
+    rows = []
+    for k in list(range(6)) + [None]:
+        row = _shape_step(blob, em, sc, k)
+        rows.append(row)
+        label = names[6 if k is None else k]
+        dm = row["dm"][0 if k is None else k]
+        print(
+            f"{label}  dmeas {dm:.4f}  |dz| {row['z_dev']:.4f}  "
+            f"rail_run {row['rail_max_s']:.3f}s"
+        )
+    return rows
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--shape-steps", action="store_true")
+    parser.add_argument("--checkpoint", default="runs/r6_p11/checkpoint_11.43.pkl")
+    args = parser.parse_args(argv)
+    if args.shape_steps:
+        shape_steps(args.checkpoint)
+        return
     out = "runs/r5_p13"
     sc = load_scenario(SCENARIO)
     em = build_em(MACHINE, sc.turns, cache_dir=f"{out}/cache")

@@ -130,6 +130,7 @@ class KMC:
             if t < 3.5:
                 shape[3] = 0.0
             u[:6] = shape
+        self.last_shape = np.array(u[:6], copy=True)
         u[7] = ip_ma - ref["ip"]
         u[8:19] = i_ma - ref["coils"]
         # Curr.contr sees the wire-current error in amperes, measurement minus reference.
@@ -141,12 +142,20 @@ class KMC:
         if t <= 2.0:
             fb = y_curr
             w_div = 1.0
+            w_lim = 0.0
+            part_lim = np.zeros_like(y_lim)
+            part_div = np.zeros_like(y_div)
         else:
             w_lim = float(np.clip((t - 2.0) / 0.3, 0.0, 1.0))
             fb = w_lim * y_lim
             w_div = 1.0 if self.tdiv is None else float(np.clip(1.0 + (self.tdiv - t) / 3.0, 0.0, 1.0))
+            part_lim = w_div * w_lim * y_lim
+            gain_now = float(np.clip(ip_ma * 5.0 / 15.0, 0.0, 1.0))
+            part_div = (1.0 - w_div) * gain_now * y_div
         gain = float(np.clip(ip_ma * 5.0 / 15.0, 0.0, 1.0))
         fb = w_div * fb + (1.0 - w_div) * gain * y_div
+        self.fb_lim = np.array(part_lim, copy=True)
+        self.fb_div = np.array(part_div, copy=True)
         volt = self.sc.voltage_per_turn(t)[:11]
         cmd = fb + volt
         cmd = self._current_limit(cmd, i_ma)

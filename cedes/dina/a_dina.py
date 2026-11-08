@@ -224,7 +224,18 @@ def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, q
         "lim_Z": float(d.get("lim_Z", float("nan"))),
         "psi_x": float(d.get("psi_x", float("nan"))),
         "g1": float(gaps[0]), "g2": float(gaps[1]), "g4": float(gaps[2]), "g5": float(gaps[3]),
+        "gap_hold": int(d.get("gap_hold", 0)),
+        "sep_n": int(d.get("sep_n", 0)),
     }
+    shape = np.asarray(d.get("u_shape", np.zeros(6)), dtype=np.float64)
+    for i in range(6):
+        row[f"u_shape{i}"] = float(shape[i]) if i < shape.size else 0.0
+    fb_lim = np.asarray(d.get("fb_lim", np.zeros(11)), dtype=np.float64)
+    fb_div = np.asarray(d.get("fb_div", np.zeros(11)), dtype=np.float64)
+    row["fb_lim_6"] = float(fb_lim[6]) if fb_lim.size > 6 else 0.0
+    row["fb_div_6"] = float(fb_div[6]) if fb_div.size > 6 else 0.0
+    row["fb_lim_10"] = float(fb_lim[10]) if fb_lim.size > 10 else 0.0
+    row["fb_div_10"] = float(fb_div[10]) if fb_div.size > 10 else 0.0
     for i in range(11):
         row[f"rail_{i}"] = int(rail[i]) if i < rail.size else 0
     return row
@@ -310,6 +321,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     np.savez(out / "kmc_vs.npz", **kmc_mats)
     kmc = KMC(kmc_mats, sc)
     z_state = {"z": 0.0, "v": 0.0, "i": 0.0, "dz": 0.0, "gain": 0.0, "n": 0, "resid": 0.0}
+    held_g12 = [0.0, 0.0]
     R_vs = _resistances(em, sc, 4.0)
     meta["tau_VS3_s"] = float(em.M[11, 11] / R_vs[11]) if R_vs[11] else float("nan")
     print(f"tau_VS3 = M22/R = {meta['tau_VS3_s']:.4f} s  (R from pfres.dat)", flush=True)
@@ -333,6 +345,9 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         cmd = kmc.step(t + dt, dt, Ip_now, I, kappa, Rmin, Rmax, gap4, z_cur)
         z_state["gaps"] = np.asarray(gap4, dtype=np.float64)
         z_state["rail"] = (kmc.sat_count - before) > 0
+        z_state["u_shape"] = np.array(getattr(kmc, "last_shape", np.zeros(6)), copy=True)
+        z_state["fb_lim"] = np.array(getattr(kmc, "fb_lim", np.zeros(11)), copy=True)
+        z_state["fb_div"] = np.array(getattr(kmc, "fb_div", np.zeros(11)), copy=True)
         z_state["v"] = float(cmd[11])
         z_state["i"] = float(I[11])
         z_state["dz"] = float(kmc.vs.last_dzdt)
@@ -505,7 +520,24 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             li = internal_inductance(rho, enc, Ip)
             _lp0, rp, ibs = lp_rp(R0, a0, kappa, li, enc, te, charge.ne, charge.zeff, q, rho)
             jprof = j_of_ienc(rho, enc, a0, kappa)
-            gap4 = np.nan_to_num(gaps(em, geo), nan=0.1)
+            # g1, g2 stay on the unsigned contour until the divertor channel
+            # opens, so 0–11.2 s matches the previous round. After that they
+            # are the signed separatrix gaps; a missing value keeps the last one.
+            use_signed = kmc.tdiv is not None or float(Ip) > 3.3e6
+            raw = gaps(em, geo, signed=use_signed)
+            gap4 = np.array(raw, dtype=np.float64, copy=True)
+            held_now = 0
+            for i in range(2):
+                if np.isfinite(gap4[i]):
+                    held_g12[i] = float(gap4[i])
+                else:
+                    gap4[i] = held_g12[i]
+                    held_now = 1
+            for i in range(2, 4):
+                if not np.isfinite(gap4[i]):
+                    gap4[i] = 0.1
+            z_state["gap_hold"] = held_now
+            z_state["sep_n"] = int(getattr(geo, "sep_n", 0))
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
             if t + dt < 1.2 or not geo.diverted and geo.a <= 0.55 and t < 1.5:
