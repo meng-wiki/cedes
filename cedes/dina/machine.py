@@ -47,6 +47,7 @@ class EMModel:
     bnd_i: np.ndarray
     bnd_j: np.ndarray
     G_b: np.ndarray
+    B_bnd: object
 
     @property
     def n_cond(self) -> int:
@@ -126,6 +127,36 @@ def _gs_operator(R, Z, dR, dZ):
     return splu(mat), ii, jj, k_of
 
 
+def _boundary_coupling(R, dR, dZ, ii, jj, k_of, bnd_i, bnd_j):
+    """Sparse map from boundary ψ onto the interior right-hand side."""
+    nR = R.size
+    nZ = k_of.shape[1]
+    bnd_of = -np.ones((nR, nZ), dtype=np.int32)
+    bnd_of[bnd_i, bnd_j] = np.arange(bnd_i.size, dtype=np.int32)
+    inv_dR2 = 1.0 / dR ** 2
+    inv_dZ2 = 1.0 / dZ ** 2
+    rows, cols, data = [], [], []
+    for k in range(ii.size):
+        i = int(ii[k])
+        j = int(jj[k])
+        Ri = float(R[i])
+        Rm = 0.5 * (R[i] + R[i - 1])
+        Rp = 0.5 * (R[i] + R[i + 1])
+        couples = (
+            (-1, 0, Ri * (1.0 / Rm) * inv_dR2),
+            (1, 0, Ri * (1.0 / Rp) * inv_dR2),
+            (0, -1, inv_dZ2),
+            (0, 1, inv_dZ2),
+        )
+        for di, dj, coef in couples:
+            ni, nj = i + di, j + dj
+            if k_of[ni, nj] < 0:
+                rows.append(k)
+                cols.append(int(bnd_of[ni, nj]))
+                data.append(coef)
+    return csc_matrix((data, (rows, cols)), shape=(ii.size, bnd_i.size))
+
+
 def build_em(machine_path: str | Path, turns: np.ndarray, nR: int = 49, nZ: int = 97,
              cache_dir: str | Path | None = None) -> EMModel:
     cache_dir = Path(cache_dir) if cache_dir else None
@@ -187,6 +218,7 @@ def build_em(machine_path: str | Path, turns: np.ndarray, nR: int = 49, nZ: int 
             cache.parent.mkdir(parents=True, exist_ok=True)
             np.savez(cache, M=M, G=G, G_b=G_b, bnd_i=bnd_i, bnd_j=bnd_j)
     lu, ii, jj, k_of = _gs_operator(R, Z, dR, dZ)
+    B_bnd = _boundary_coupling(R, dR, dZ, ii, jj, k_of, bnd_i, bnd_j)
     return EMModel(
         R=R, Z=Z, dR=dR, dZ=dZ, RR=RR, ZZ=ZZ, inside=inside,
         limiter_R=np.asarray(machine.limiter.R, dtype=np.float64),
@@ -194,7 +226,7 @@ def build_em(machine_path: str | Path, turns: np.ndarray, nR: int = 49, nZ: int 
         M=M, R_pass=np.asarray(res[12:], dtype=np.float64), G=G,
         n_active=12, turns=np.asarray(turns, dtype=np.float64),
         weights=weights, lu=lu, ii=ii, jj=jj, k_of=k_of,
-        bnd_i=bnd_i, bnd_j=bnd_j, G_b=G_b,
+        bnd_i=bnd_i, bnd_j=bnd_j, G_b=G_b, B_bnd=B_bnd,
     )
 
 
@@ -212,31 +244,10 @@ def br_bz(em: EMModel, psi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def solve_gs(em: EMModel, j: np.ndarray, psi_bnd: np.ndarray) -> np.ndarray:
     """Δ* ψ = -μ0 R j with Dirichlet data on the grid boundary. ``j`` is A/m²."""
-    nR, nZ = em.nR, em.nZ
-    ii, jj = em.ii, em.jj
-    k_of = em.k_of
-    n_int = ii.size
-    rhs = -MU0 * em.R[ii] * j[ii, jj]
-    inv_dR2 = 1.0 / em.dR ** 2
-    inv_dZ2 = 1.0 / em.dZ ** 2
-    R = em.R
-    for k in range(n_int):
-        i = int(ii[k])
-        jx = int(jj[k])
-        Ri = float(R[i])
-        Rm = 0.5 * (R[i] + R[i - 1])
-        Rp = 0.5 * (R[i] + R[i + 1])
-        couples = (
-            (-1, 0, Ri * (1.0 / Rm) * inv_dR2),
-            (1, 0, Ri * (1.0 / Rp) * inv_dR2),
-            (0, -1, inv_dZ2),
-            (0, 1, inv_dZ2),
-        )
-        for di, dj, coef in couples:
-            if k_of[i + di, jx + dj] < 0:
-                rhs[k] -= coef * psi_bnd[i + di, jx + dj]
+    rhs = -MU0 * em.R[em.ii] * j[em.ii, em.jj]
+    rhs = rhs - em.B_bnd @ psi_bnd[em.bnd_i, em.bnd_j]
     psi = np.array(psi_bnd, copy=True)
-    psi[ii, jj] = em.lu.solve(rhs)
+    psi[em.ii, em.jj] = em.lu.solve(np.asarray(rhs, dtype=np.float64))
     return psi
 
 

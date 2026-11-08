@@ -154,10 +154,85 @@ def vs_dense(coef: dict[str, np.ndarray], prefix: str = "VScontr") -> dict[str, 
     return {"A": A, "B": B, "C": C, "D": D}
 
 
+def _sparse_rows(source: str, letter: str, token: str) -> list[tuple[int, list[int], int]]:
+    """(row, columns, coefficient offset) for one factor.
+
+    The offset is the ``&t15_2_P.<token>[offset]`` written next to the column
+    list. A term that is not inside a column list is applied later by index.
+    """
+    found = []
+    pattern = re.compile(
+        rf"static const int_T col{letter}idxRow(\d+)\[\d+\] = \{{([^}}]+)\}};"
+    )
+    offset_re = re.compile(rf"t15_2_P\.{re.escape(token)}(?:\[(\d+)\])?")
+    for match in pattern.finditer(source):
+        window = source[match.end():match.end() + 700]
+        off = offset_re.search(window)
+        if off is None:
+            continue
+        # The first mention can be a later row if the window is too wide. Require
+        # the pointer before the next column list.
+        cut = window.find("static const int_T")
+        if cut > 0:
+            window = window[:cut]
+            off = offset_re.search(window)
+            if off is None:
+                continue
+        cols = [int(x) for x in match.group(2).replace("\n", " ").split(",") if x.strip()]
+        found.append((int(match.group(1)), cols, int(off.group(1) or 0)))
+    found.sort()
+    if not found:
+        raise ValueError(f"no {letter} rows for {token}")
+    return found
+
+
+def _dense_from_rows(coef: np.ndarray, rows: list[tuple[int, list[int]]], n_col: int, source: str, token: str, n_row: int) -> np.ndarray:
+    mat = np.zeros((n_row, n_col), dtype=np.float64)
+    used = set()
+    for r, cols, offset in rows:
+        take = coef[offset:offset + len(cols)]
+        if take.size != len(cols):
+            raise ValueError(f"{token} row {r} wants {len(cols)} values at {offset}")
+        for c, value in zip(cols, take):
+            mat[r, int(c)] += float(value)
+        used.update(range(offset, offset + len(cols)))
+    explicit = re.compile(
+        rf"(?:xnew|t15_2_B\.\w+)\[(\d+)\]\s*\+?=\s*\(t15_2_P\.{re.escape(token)}\[(\d+)\]\)\s*\*\s*[\w.]+\[(\d+)\]"
+    )
+    for row_s, idx_s, col_s in explicit.findall(source):
+        idx = int(idx_s)
+        if idx in used:
+            continue
+        row, col = int(row_s), int(col_s)
+        if row >= mat.shape[0] or col >= n_col:
+            raise ValueError(f"{token} explicit term ({row},{col}) outside {mat.shape}")
+        mat[row, col] += float(coef[idx])
+        used.add(idx)
+    missing = [i for i in range(coef.size) if i not in used]
+    if missing:
+        raise ValueError(f"{token} left coefficients {missing[:8]} unused ({len(missing)})")
+    return mat
+
+
+def ss_dense(source: str, named: dict[str, np.ndarray], prefix: str, n_state: int, n_in: int, n_out: int):
+    """Rebuild A, B, C, D from the column lists in ``t15_2.c``."""
+    A = _dense_from_rows(named[f"{prefix}_A"], _sparse_rows(source, "A", f"{prefix}_A"), n_state, source, f"{prefix}_A", n_state)
+    B = _dense_from_rows(named[f"{prefix}_B"], _sparse_rows(source, "B", f"{prefix}_B"), n_in, source, f"{prefix}_B", n_state)
+    C = _dense_from_rows(named[f"{prefix}_C"], _sparse_rows(source, "C", f"{prefix}_C"), n_state, source, f"{prefix}_C", n_out)
+    if f"{prefix}_D" in named and named[f"{prefix}_D"].size:
+        D = _dense_from_rows(named[f"{prefix}_D"], _sparse_rows(source, "D", f"{prefix}_D"), n_in, source, f"{prefix}_D", n_out)
+    else:
+        D = np.zeros((n_out, n_in), dtype=np.float64)
+    if A.shape != (n_state, n_state) or C.shape[0] != n_out:
+        raise ValueError(f"{prefix} shapes A {A.shape} C {C.shape} B {B.shape} D {D.shape}")
+    return A, B, C, D
+
+
 def extract(dina_root: str | Path) -> dict[str, np.ndarray]:
     root = Path(dina_root)
     header = (root / "src/controllers/kmc/t15_2.h").read_text(encoding="utf-8", errors="replace")
     data = (root / "src/controllers/kmc/t15_2_data.c").read_text(encoding="utf-8", errors="replace")
+    source = (root / "src/controllers/kmc/t15_2.c").read_text(encoding="utf-8", errors="replace")
     named = split_parameters(header, data)
     out = {}
     for key in (
@@ -175,6 +250,15 @@ def extract(dina_root: str | Path) -> dict[str, np.ndarray]:
     hl = vs_dense(named, "VScontrhl")
     out["VS_A"], out["VS_B"], out["VS_C"], out["VS_D"] = vs["A"], vs["B"], vs["C"], vs["D"]
     out["VShl_A"], out["VShl_B"], out["VShl_C"], out["VShl_D"] = hl["A"], hl["B"], hl["C"], hl["D"]
+    blocks = {
+        "Lim": ("Limcontr", 46, 20, 11),
+        "Div": ("Divcontr", 32, 20, 11),
+        "Curr": ("Currcontr", 11, 11, 11),
+    }
+    for key, (prefix, ns, nin, nout) in blocks.items():
+        A, B, C, D = ss_dense(source, named, prefix, ns, nin, nout)
+        out[f"{key}_A"], out[f"{key}_B"], out[f"{key}_C"], out[f"{key}_D"] = A, B, C, D
+    out["Constant_Value"] = named["Constant_Value"]
     return out
 
 

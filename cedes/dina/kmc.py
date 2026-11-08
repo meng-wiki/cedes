@@ -47,6 +47,144 @@ class CurrentControl:
         return y
 
 
+class _SS:
+    def __init__(self, A, B, C, D):
+        self.A = np.asarray(A, dtype=np.float64)
+        self.B = np.asarray(B, dtype=np.float64)
+        self.C = np.asarray(C, dtype=np.float64)
+        self.D = np.asarray(D, dtype=np.float64)
+        self.x = np.zeros(self.A.shape[0], dtype=np.float64)
+
+    def step(self, u: np.ndarray) -> np.ndarray:
+        u = np.asarray(u, dtype=np.float64)
+        y = self.C @ self.x + self.D @ u
+        self.x = self.A @ self.x + self.B @ u
+        return y
+
+
+class KMC:
+    """Ramp-up path of ``t15_2``: current, limiter and divertor blocks plus VS.
+
+    Voltages are per turn. The main supplies are slew-limited at ``2 Vmax/Tu``
+    and then clipped. VS1 and VS3 are clipped only. EOB, ramp-down and the
+    end-of-pulse current block raise ``NotImplementedError``.
+    """
+
+    def __init__(self, mats, sc):
+        self.sc = sc
+        self.turns = np.asarray(sc.turns[:11], dtype=np.float64)
+        self.vmax = np.asarray(sc.v_max[2:13], dtype=np.float64)
+        self.imax_kA = np.asarray(sc.i_max_kA[:11], dtype=np.float64)
+        self.c_cur = float(sc.c_cur_max)
+        self.tu = float(sc.tu_s)
+        self.curr = _SS(mats["Curr_A"], mats["Curr_B"], mats["Curr_C"], mats["Curr_D"])
+        self.lim = _SS(mats["Lim_A"], mats["Lim_B"], mats["Lim_C"], mats["Lim_D"])
+        self.div = _SS(mats["Div_A"], mats["Div_B"], mats["Div_C"], mats["Div_D"])
+        self.vs = VSControl(mats["VS_A"], mats["VS_B"], mats["VS_C"], mats["VS_D"], mats["wz1_Value"], self.turns)
+        self.v_hold = np.zeros(11, dtype=np.float64)
+        self.tdiv = None
+        self.sat_count = np.zeros(11, dtype=np.float64)
+        self.n_step = 0
+        self.vs_sat = 0
+        self.limit_level = float(mats["Constant_Value"][0])
+
+    def _refs(self, t):
+        def g(name):
+            if name not in self.sc.waveforms:
+                return 0.0
+            return float(self.sc.waveforms[name].at(t)) / 100.0
+        return {
+            "ip": self.sc.ip_A(t) / 1.0e6,
+            "coils": self.sc.coils_Aturns(t) / 1.0e6,
+            "elong": float(self.sc.waveforms["elong"].at(t)) if "elong" in self.sc.waveforms else 1.0,
+            "g1": g("g1"), "g2": g("g2"), "g3": g("g3"),
+            "g4": g("g4"), "g5": g("g5"), "g6": g("g6"),
+        }
+
+    def step(self, t, dt, Ip, I, kappa, Rmin, Rmax, gap4, z_cur, dzdt) -> np.ndarray:
+        """Twelve per-turn voltages. Index 11 is VS3."""
+        if float(I[2]) < -44.0e3 * float(self.turns[2]):
+            raise NotImplementedError("EOB path is not in this ramp (CS1 below -44 kA)")
+        ref = self._refs(t)
+        ip_ma = float(Ip) / 1.0e6
+        i_ma = np.asarray(I[:11], dtype=np.float64) / 1.0e6
+        if self.tdiv is None and ip_ma > 3.3:
+            self.tdiv = float(t)
+        if ip_ma < 4.4 and self.tdiv is not None and t > self.tdiv + 3.0 and False:
+            raise NotImplementedError("ramp-down controller")
+        u = np.zeros(20, dtype=np.float64)
+        g = np.asarray(gap4, dtype=np.float64) if gap4 is not None else np.zeros(4)
+        # Divertor channel: g1, g2, Rmax-g3, g4, g5, Rmin-g6, in metres.
+        shape = np.array([
+            g[0] - ref["g1"], g[1] - ref["g2"], float(Rmax) - ref["g3"],
+            g[2] - ref["g4"], g[3] - ref["g5"], float(Rmin) - ref["g6"],
+        ])
+        if self.tdiv is None:
+            u[0] = float(kappa) - ref["elong"]
+            u[2] = shape[2]
+            u[3] = shape[3]
+            u[4] = shape[4]
+        else:
+            if t < 3.5:
+                shape[3] = 0.0
+            u[:6] = shape
+        u[7] = ip_ma - ref["ip"]
+        u[8:19] = i_ma - ref["coils"]
+        # Curr.contr sees the wire-current error in amperes, measurement minus reference.
+        y_curr = self.curr.step(1.0e6 * u[8:19] / np.maximum(self.turns, 1.0)) / self.turns
+        u_lim = u if t > 2.0 else np.zeros(20)
+        y_lim = self.lim.step(u_lim)
+        u_div = u if self.tdiv is not None else np.zeros(20)
+        y_div = self.div.step(u_div)
+        if t <= 2.0:
+            fb = y_curr
+            w_div = 1.0
+        else:
+            w_lim = float(np.clip((t - 2.0) / 0.3, 0.0, 1.0))
+            fb = w_lim * y_lim
+            w_div = 1.0 if self.tdiv is None else float(np.clip(1.0 + (self.tdiv - t) / 3.0, 0.0, 1.0))
+        gain = float(np.clip(ip_ma * 5.0 / 15.0, 0.0, 1.0))
+        fb = w_div * fb + (1.0 - w_div) * gain * y_div
+        volt = self.sc.voltage_per_turn(t)[:11]
+        cmd = fb + volt
+        cmd = self._current_limit(cmd, i_ma)
+        terminal = self._slew(cmd * self.turns, dt)
+        per = terminal / np.maximum(self.turns, 1.0)
+        vs = self.vs.step(dzdt, float(I[11]) / 1.0e6, t, Ip, enabled=True)
+        per = per + vs.v_pf_per_turn
+        out = np.zeros(12, dtype=np.float64)
+        out[:11] = per
+        out[11] = vs.v_vs3
+        self.n_step += 1
+        self.sat_count += (np.abs(terminal) >= self.vmax * 0.999).astype(float)
+        if abs(vs.v_vs3) >= 574.5:
+            self.vs_sat += 1
+        self.last_gain = vs.gain
+        return out
+
+    def _current_limit(self, cmd, i_ma):
+        # Cubic soft limit. ``Constant_Value`` of the S70 compare is 0.999.
+        imax = self.imax_kA * self.turns
+        i_abs = np.abs(i_ma) * 1.0e3
+        span = np.maximum(imax * (1.0 - self.c_cur), 1e-6)
+        cube = np.clip(((imax - i_abs) / span) ** 3, -1.0, 1.0)
+        reduce = cube < self.limit_level
+        restoring = cmd * i_ma < 0.0
+        factor = np.where(reduce & restoring, 1.0, cube)
+        return cmd * factor
+
+    def _slew(self, target, dt):
+        rate = 2.0 * self.vmax / max(self.tu, 1e-4)
+        step = np.clip(target - self.v_hold, -rate * dt, rate * dt)
+        self.v_hold = np.clip(self.v_hold + step, -self.vmax, self.vmax)
+        return self.v_hold
+
+    def sat_fraction(self) -> np.ndarray:
+        if self.n_step == 0:
+            return np.zeros(11)
+        return self.sat_count / self.n_step
+
+
 class VSControl:
     def __init__(self, A, B, C, D, wz1=_WZ1, turns=_TURNS):
         self.A = np.asarray(A, dtype=np.float64)

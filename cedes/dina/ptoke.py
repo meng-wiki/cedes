@@ -69,23 +69,19 @@ def _wall_psi(em: EMModel, psi: np.ndarray) -> tuple[float, np.ndarray]:
 
 def _xpoints(em: EMModel, psi: np.ndarray, psi_axis: float, psi_wall: float) -> list[tuple[float, float, float]]:
     span = max(psi_axis - psi_wall, 1e-6)
-    found = []
-    for i in range(2, em.nR - 2):
-        for j in range(2, em.nZ - 2):
-            if not em.inside[i, j]:
-                continue
-            p = psi[i, j]
-            e, w = psi[i + 1, j], psi[i - 1, j]
-            n, s = psi[i, j + 1], psi[i, j - 1]
-            saddle = (p >= e and p >= w and p <= n and p <= s) or (p <= e and p <= w and p >= n and p >= s)
-            if not saddle:
-                continue
-            if abs(e - w) + abs(n - s) > 0.15 * span:
-                continue
-            if p <= psi_wall or p >= psi_axis:
-                continue
-            found.append((float(em.R[i]), float(em.Z[j]), float(p)))
-    return found
+    p = psi[2:-2, 2:-2]
+    east, west = psi[3:-1, 2:-2], psi[1:-3, 2:-2]
+    north, south = psi[2:-2, 3:-1], psi[2:-2, 1:-3]
+    saddle = ((p >= east) & (p >= west) & (p <= north) & (p <= south)) | (
+        (p <= east) & (p <= west) & (p >= north) & (p >= south)
+    )
+    flat = (np.abs(east - west) + np.abs(north - south)) <= 0.15 * span
+    ok = saddle & flat & em.inside[2:-2, 2:-2] & (p > psi_wall) & (p < psi_axis)
+    ii, jj = np.nonzero(ok)
+    return [
+        (float(em.R[i + 2]), float(em.Z[j + 2]), float(p[i, j]))
+        for i, j in zip(ii, jj)
+    ]
 
 
 def magnetic_axis(em: EMModel, psi: np.ndarray) -> tuple[float, float, float]:
@@ -143,30 +139,30 @@ def current_center(em: EMModel, j: np.ndarray) -> tuple[float, float]:
 def _contour_points(em: EMModel, psi: np.ndarray, level: float) -> list[tuple[float, float]]:
     """Boundary of the region ψ ≥ level inside the limiter. R extrema are xleft, xright."""
     inside = em.inside & (psi >= level)
+    pts_r = []
+    pts_z = []
 
-    def cross(i0, j0, i1, j1, horizontal: bool):
-        a = float(psi[i0, j0])
-        b = float(psi[i1, j1])
-        if (a - level) * (b - level) < 0.0 and b != a:
-            t = (level - a) / (b - a)
-        else:
-            t = 0.0 if inside[i0, j0] else 1.0
+    def edge(a, b, left, cross, horizontal: bool):
+        if not np.any(cross):
+            return
+        straddle = ((a - level) * (b - level) < 0.0) & (b != a)
+        t = np.where(straddle, (level - a) / np.where(b != a, b - a, 1.0), np.where(left, 0.0, 1.0))
+        ii, jj = np.nonzero(cross)
+        tv = t[ii, jj]
         if horizontal:
-            return float(em.R[i0] + t * em.dR), float(em.Z[j0])
-        return float(em.R[i0]), float(em.Z[j0] + t * em.dZ)
+            pts_r.append(em.R[ii] + tv * em.dR)
+            pts_z.append(em.Z[jj])
+        else:
+            pts_r.append(em.R[ii])
+            pts_z.append(em.Z[jj] + tv * em.dZ)
 
-    pts = []
-    for i in range(em.nR - 1):
-        for j in range(em.nZ):
-            if bool(inside[i, j]) == bool(inside[i + 1, j]):
-                continue
-            pts.append(cross(i, j, i + 1, j, True))
-    for i in range(em.nR):
-        for j in range(em.nZ - 1):
-            if bool(inside[i, j]) == bool(inside[i, j + 1]):
-                continue
-            pts.append(cross(i, j, i, j + 1, False))
-    return pts
+    edge(psi[:-1, :], psi[1:, :], inside[:-1, :], inside[:-1, :] != inside[1:, :], True)
+    edge(psi[:, :-1], psi[:, 1:], inside[:, :-1], inside[:, :-1] != inside[:, 1:], False)
+    if not pts_r:
+        return []
+    rr = np.concatenate(pts_r)
+    zz = np.concatenate(pts_z)
+    return list(zip(rr.tolist(), zz.tolist()))
 
 
 def _crossings(coord, values, level) -> list[float]:
@@ -288,6 +284,50 @@ def _fallback_geo(em, psi_ext, R0, Z0, a, kappa) -> EqResult:
         a=a, kappa=kappa, R_geo=R0, diverted=False, psi_b=0.0, psi_a=1.0,
         confined=False, j=np.zeros_like(psi_ext),
     )
+
+
+def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
+                  psi: np.ndarray, psi_pl: np.ndarray, geo: EqResult):
+    """One free-boundary update. Plasma flux is mixed 0.5, then the total flux is under-relaxed."""
+    psi_ext = psi_conductors(em, I_cond)
+    painted, total = _paint(em, psi, geo, j_of_rho, rho)
+    if total <= 0.0:
+        raise RuntimeError("no plasma current on the previous surfaces")
+    j = painted * (abs(float(Ip)) / total)
+    psi_raw = _solve_painted(em, psi_ext, j)
+    psi_pl_mix = 0.5 * (psi_raw - psi_ext) + 0.5 * psi_pl
+    psi_next = (1.0 - 0.33) * psi + 0.33 * (psi_ext + psi_pl_mix)
+    geo_next = boundary_geometry(em, psi_next)
+    if geo_next is None or not geo_next.confined:
+        raise RuntimeError("free-boundary equilibrium left the vessel")
+    geo_next.j = j
+    geo_next.r_cur, geo_next.z_cur = current_center(em, j)
+    return psi_next, psi_next - psi_ext, geo_next, j
+
+
+_GAP_R = np.array([4.223, 5.565, 7.5095, 5.3315])
+_GAP_Z = np.array([-3.792, -4.404, 2.9971, 4.5804])
+
+
+def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None) -> np.ndarray:
+    """g1, g2 from the nearest boundary point; g4, g5 only if the point lies toward the axis.
+
+    The four points are ``codeparam_dina.xml`` gaps_r, gaps_z. Returned in metres.
+    """
+    if points is None:
+        points = np.column_stack([_GAP_R, _GAP_Z])
+    pts = _contour_points(em, eq.psi, eq.psi_b)
+    if len(pts) < 4:
+        return np.full(points.shape[0], np.nan)
+    xy = np.asarray(pts, dtype=np.float64)
+    out = np.empty(points.shape[0], dtype=np.float64)
+    for k, (rg, zg) in enumerate(np.asarray(points, dtype=np.float64)):
+        dist = np.hypot(xy[:, 0] - rg, xy[:, 1] - zg)
+        if k >= 2:
+            scal = (xy[:, 0] - rg) * (eq.R_axis - rg) + (xy[:, 1] - zg) * (eq.Z_axis - zg)
+            dist = np.where(scal >= 0.0, dist, np.inf)
+        out[k] = float(np.min(dist))
+    return out
 
 
 def _paint_ellipse(em, R0, Z0, a, kappa, j_raw, rho) -> np.ndarray:
