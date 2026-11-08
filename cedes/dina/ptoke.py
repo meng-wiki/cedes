@@ -39,6 +39,9 @@ class EqResult:
     z_lo: float = float("nan")
     z_hi: float = float("nan")
     x_low: bool = False
+    x_r: float = float("nan")
+    x_z: float = float("nan")
+    topo_redo: int = 0
 
 
 def _bilinear(em: EMModel, psi: np.ndarray, r, z):
@@ -75,6 +78,37 @@ def _limiter_samples(em: EMModel, psi: np.ndarray, n: int = 240):
 def _wall_psi(em: EMModel, psi: np.ndarray) -> tuple[float, np.ndarray]:
     _rw, _zw, pw = _limiter_samples(em, psi)
     return float(np.max(pw)), pw
+
+
+def track_saddle(em: EMModel, psi: np.ndarray, r0: float, z0: float, span: float):
+    """Newton search for ∇ψ = 0 on a bicubic spline, started from the previous X-point."""
+    from scipy.interpolate import RectBivariateSpline
+    spl = RectBivariateSpline(em.R, em.Z, psi, kx=3, ky=3)
+    r, z = float(r0), float(z0)
+    step = float(np.hypot(em.dR, em.dZ))
+    tol = 1.0e-6 * max(span, 1.0e-9) / max(step, 1.0e-6)
+
+    def deriv(rr, zz, dx, dy):
+        return float(np.asarray(spl(rr, zz, dx=dx, dy=dy, grid=True)).reshape(-1)[0])
+
+    for _ in range(8):
+        pr, pz = deriv(r, z, 1, 0), deriv(r, z, 0, 1)
+        if np.hypot(pr, pz) <= tol:
+            break
+        prr, prz, pzz = deriv(r, z, 2, 0), deriv(r, z, 1, 1), deriv(r, z, 0, 2)
+        det = prr * pzz - prz * prz
+        if abs(det) < 1.0e-18:
+            return None
+        r = r + (-pzz * pr + prz * pz) / det
+        z = z + (prz * pr - prr * pz) / det
+        if r < em.R[0] or r > em.R[-1] or z < em.Z[0] or z > em.Z[-1]:
+            return None
+    prr, prz, pzz = deriv(r, z, 2, 0), deriv(r, z, 1, 1), deriv(r, z, 0, 2)
+    if prr * pzz - prz * prz >= 0.0:
+        return None
+    if np.hypot(r - r0, z - z0) > 0.3:
+        return None
+    return float(r), float(z), deriv(r, z, 0, 0)
 
 
 def _saddles(em: EMModel, psi: np.ndarray, psi_a: float, span: float) -> list[tuple[float, float, float]]:
@@ -225,7 +259,8 @@ def core_mask(em: EMModel, psi: np.ndarray, psi_b: float, Ra: float, Za: float,
     return labels == lab
 
 
-def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
+def boundary_geometry(em: EMModel, psi: np.ndarray, prev: EqResult | None = None,
+                      freeze: dict | None = None) -> EqResult | None:
     try:
         Ra, Za, psi_a = magnetic_axis(em, psi)
     except RuntimeError:
@@ -236,10 +271,19 @@ def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
         return None
     rw, zw, pw = _limiter_samples(em, psi)
     span = max(psi_a - float(np.min(pw)), 1.0e-6)
+    tracked = None
+    prev_r = getattr(prev, "x_r", float("nan")) if prev is not None else float("nan")
+    prev_z = getattr(prev, "x_z", float("nan")) if prev is not None else float("nan")
+    if prev is not None and getattr(prev, "x_low", False) and np.isfinite(prev_r) and np.isfinite(prev_z):
+        tracked = track_saddle(em, psi, prev_r, prev_z, span)
+    if tracked is None and freeze is not None and freeze.get("x") is not None:
+        xr, xz = freeze["x"]
+        if np.isfinite(xr) and np.isfinite(xz):
+            tracked = track_saddle(em, psi, xr, xz, span)
     saddles = _saddles(em, psi, psi_a, span)
     lower = [s for s in saddles if s[1] < Za - 1.0]
     upper = [s for s in saddles if s[1] > Za + 1.0]
-    x_lo = max(lower, key=lambda s: s[2]) if lower else None
+    x_lo = tracked if tracked is not None else (max(lower, key=lambda s: s[2]) if lower else None)
     x_up = max(upper, key=lambda s: s[2]) if upper else None
     z_lo = x_lo[1] if x_lo is not None else float("nan")
     z_hi = x_up[1] if x_up is not None else float("nan")
@@ -259,11 +303,17 @@ def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
     if x_up is not None and x_up[2] >= psi_wall:
         candidates.append(x_up)
     diverted = bool(candidates)
-    if candidates:
+    if freeze is not None:
+        diverted = bool(freeze["diverted"])
+    if diverted and x_lo is not None:
+        psi_b = float(x_lo[2])
+        psi_x = psi_b
+    elif diverted and candidates:
         chosen = max(candidates, key=lambda s: s[2])
         psi_b = float(chosen[2])
         psi_x = psi_b
     else:
+        diverted = False if freeze is not None and not freeze["diverted"] else diverted and bool(candidates)
         psi_b = psi_wall
         psi_x = float("nan")
     if psi_a <= psi_b:
@@ -290,6 +340,8 @@ def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
         R_geo=0.5 * (rmin + rmax), diverted=diverted, psi_b=psi_b, psi_a=psi_a,
         confined=True, j=np.zeros_like(psi), r_cur=float("nan"), z_cur=float("nan"),
         psi_x=psi_x, lim_R=lim_r, lim_Z=lim_z, z_lo=z_lo, z_hi=z_hi, x_low=x_lo is not None,
+        x_r=float(x_lo[0]) if x_lo is not None else float("nan"),
+        x_z=float(x_lo[1]) if x_lo is not None else float("nan"),
     )
 
 
@@ -361,7 +413,8 @@ def _fallback_geo(em, psi_ext, R0, Z0, a, kappa) -> EqResult:
 
 
 def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
-                  psi: np.ndarray, psi_pl: np.ndarray, geo: EqResult):
+                  psi: np.ndarray, psi_pl: np.ndarray, geo: EqResult,
+                  freeze: dict | None = None):
     """One free-boundary update. Plasma flux is mixed 0.5, then the total flux is under-relaxed."""
     psi_ext = psi_conductors(em, I_cond)
     painted, total = _paint(em, psi, geo, j_of_rho, rho)
@@ -371,7 +424,7 @@ def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
     psi_raw = _solve_painted(em, psi_ext, j)
     psi_pl_mix = 0.5 * (psi_raw - psi_ext) + 0.5 * psi_pl
     psi_next = (1.0 - 0.33) * psi + 0.33 * (psi_ext + psi_pl_mix)
-    geo_next = boundary_geometry(em, psi_next)
+    geo_next = boundary_geometry(em, psi_next, prev=geo, freeze=freeze)
     if geo_next is None or not geo_next.confined:
         raise RuntimeError("free-boundary equilibrium left the vessel")
     geo_next.j = j

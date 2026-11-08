@@ -100,12 +100,9 @@ def _lp(R, a, li) -> float:
     return float(MU0 * float(R) * (np.log(8.0 * float(R) / max(float(a), 1.0e-3)) - 2.0 + 0.5 * float(li)))
 
 
-def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs):
-    """Circuit solve and one Picard update, repeated until the flux and the current settle.
-
-    The stored fluxes stay at the previous step until this step has converged.
-    """
+def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
+               psi_c, psi_p, li, rp, ibs, freeze):
+    """One outer iteration with the topology decision held fixed."""
     eps = 1.0e-5
     resid = 0.0
     psi_pl_prev = np.array(psi_pl, copy=True)
@@ -123,7 +120,9 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         )
         scale = max(float(np.max(np.abs(psi_c))), 1.0)
         resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
-        psi, psi_pl, geo, _j = picard_update(em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo)
+        psi, psi_pl, geo, _j = picard_update(
+            em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze,
+        )
         span = np.abs(psi_pl) + 1.0e-3 * float(np.max(np.abs(psi_pl))) + 1.0e-12
         dpsi = float(np.max(np.abs(psi_pl - psi_pl_prev) / span))
         dI = float(np.max(np.abs(I_new - I)) / max(float(np.max(np.abs(I_new))), 1.0))
@@ -135,12 +134,56 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             break
     else:
         raise RuntimeError(f"equilibrium outer iteration did not converge (last eps {eps:.3e})")
+    return I, float(Ip), psi, psi_pl, geo, n_outer, resid
+
+
+def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
+               psi_c, psi_p, li, rp, ibs):
+    """Circuit solve and one Picard update, repeated until the flux and the current settle.
+
+    The topology (limited or diverted) is taken from the incoming flux and held
+    through the outer iteration. If the converged flux would change that
+    decision, the step is repeated once with the new decision.
+    """
+    from cedes.dina.ptoke import boundary_geometry
+    snap = (
+        np.array(I, copy=True), float(Ip), np.array(psi, copy=True),
+        np.array(psi_pl, copy=True), geo,
+    )
+    seed = boundary_geometry(em, psi, prev=geo)
+    diverted = bool(seed.diverted) if seed is not None else bool(geo.diverted)
+    x = (float(seed.x_r), float(seed.x_z)) if seed is not None and seed.x_low else None
+    topo_redo = 0
+    n_outer = 0
+    resid = 0.0
+    free = False
+    for attempt in range(2):
+        freeze = None if free else {"diverted": diverted, "x": x}
+        try:
+            I, Ip, psi, psi_pl, geo, n_outer, resid = _one_equil(
+                em, snap[0], snap[1], V, resistance, dt, snap[2], snap[3], snap[4],
+                j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze,
+            )
+        except RuntimeError:
+            if attempt == 1:
+                raise
+            # Frozen contact no longer contains the axis: classify freely once.
+            free = True
+            topo_redo = 1
+            continue
+        again = boundary_geometry(em, psi, prev=geo)
+        if again is None or again.diverted == diverted or attempt == 1:
+            break
+        diverted = bool(again.diverted)
+        x = (float(again.x_r), float(again.x_z)) if again.x_low else None
+        topo_redo = 1
     if not np.isfinite(Ip) or not np.all(np.isfinite(I)):
         raise RuntimeError("non-finite circuit state")
     lp = _lp(geo.R_geo, geo.a, li)
     Mp = mutual_plasma(em, geo.j, max(abs(Ip), 1.0))
     psi_c = em.M @ I + Mp * float(Ip)
     psi_p = lp * float(Ip) + float(Mp @ I)
+    geo.topo_redo = topo_redo
     return I, float(Ip), psi, psi_pl, geo, psi_c, psi_p, n_outer, resid
 
 
@@ -163,8 +206,12 @@ def _scale_densities(nD, nT, R, kappa, a, rho, n_d, n_t):
 
 def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
          z_cur=float("nan"), v_vs3=float("nan"), i_vs3=float("nan"), dzdt=float("nan"),
-         v_vs1=float("nan"), v_vs3_term=float("nan"), vs_gain=float("nan"), tdiv=float("nan")):
-    return {
+         v_vs1=float("nan"), v_vs3_term=float("nan"), vs_gain=float("nan"), tdiv=float("nan"),
+         diag=None):
+    d = diag or {}
+    gaps = np.asarray(d.get("gaps", [float("nan")] * 4), dtype=np.float64)
+    rail = np.asarray(d.get("rail", np.zeros(11)), dtype=np.float64)
+    row = {
         "t_s": t, "phase": phase, "Ip_A": Ip, "Rmin_m": Rmin, "Rmax_m": Rmax,
         "Te0_eV": Te0, "Te_edge_eV": Te_edge, "Z_m": Z, "a_m": a, "kappa": kappa,
         "z_cur": z_cur, "dzdt": dzdt, "V_VS3": v_vs3_term, "V_VS3_turn": v_vs3,
@@ -172,7 +219,15 @@ def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, q
         "vs_gain": vs_gain, "tdiv": tdiv,
         "diverted": int(bool(diverted)), "hmode": int(bool(hmode)),
         "qmin": qmin, "zeff": zeff, "ne0_m3": ne0, "confined": int(bool(confined)),
+        "topo_redo": int(d.get("topo", 0)),
+        "lim_R": float(d.get("lim_R", float("nan"))),
+        "lim_Z": float(d.get("lim_Z", float("nan"))),
+        "psi_x": float(d.get("psi_x", float("nan"))),
+        "g1": float(gaps[0]), "g2": float(gaps[1]), "g4": float(gaps[2]), "g5": float(gaps[3]),
     }
+    for i in range(11):
+        row[f"rail_{i}"] = int(rail[i]) if i < rail.size else 0
+    return row
 
 
 def _save(path: Path, rows: list[dict], meta: dict) -> None:
@@ -269,11 +324,15 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             z_cur=z_cur, v_vs3=z_state["v"], i_vs3=z_state["i"], dzdt=z_state["dz"],
             v_vs1=z_state.get("v1", float("nan")), v_vs3_term=z_state.get("v3t", float("nan")),
             vs_gain=z_state["gain"], tdiv=z_state.get("tdiv", float("nan")),
+            diag=z_state,
         ))
         next_rec = t + history_dt
 
     def drive(t, dt, Ip_now, kappa, Rmin, Rmax, gap4, z_cur):
+        before = np.array(kmc.sat_count, copy=True)
         cmd = kmc.step(t + dt, dt, Ip_now, I, kappa, Rmin, Rmax, gap4, z_cur)
+        z_state["gaps"] = np.asarray(gap4, dtype=np.float64)
+        z_state["rail"] = (kmc.sat_count - before) > 0
         z_state["v"] = float(cmd[11])
         z_state["i"] = float(I[11])
         z_state["dz"] = float(kmc.vs.last_dzdt)
@@ -296,7 +355,12 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         print(f"restart {t:.3f}s from {restart}", flush=True)
     else:
         record(0.0, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
-    checkpoint_saved = restart_blob is not None
+    if checkpoint_at is None:
+        pending_ck = []
+    elif isinstance(checkpoint_at, (list, tuple)):
+        pending_ck = [float(c) for c in checkpoint_at]
+    else:
+        pending_ck = [float(checkpoint_at)]
     try:
         if restart_blob is None:
           while t < t_vac - 1e-12:
@@ -478,10 +542,15 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             z_state["z"] = float(geo.z_cur)
             z_state["n"] = n_outer
             z_state["resid"] = resid
+            z_state["topo"] = int(getattr(geo, "topo_redo", 0))
+            z_state["lim_R"] = float(getattr(geo, "lim_R", float("nan")))
+            z_state["lim_Z"] = float(getattr(geo, "lim_Z", float("nan")))
+            z_state["psi_x"] = float(getattr(geo, "psi_x", float("nan")))
             n_outer_all.append(n_outer)
             flux_max = max(flux_max, resid)
             t += dt
-            if checkpoint_at is not None and not checkpoint_saved and t + 1.0e-9 >= float(checkpoint_at):
+            due = [c for c in pending_ck if t + 1.0e-9 >= c]
+            if due:
                 import pickle
                 v_main = np.array(V, copy=True)
                 if kmc.vs_out is not None:
@@ -500,11 +569,12 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     "jprof": np.array(jprof, copy=True), "li": float(li),
                     "rp": float(rp), "ibs": float(ibs),
                 }
-                ck = out / f"checkpoint_{float(checkpoint_at):.2f}.pkl"
-                with ck.open("wb") as fh:
-                    pickle.dump(blob, fh)
-                checkpoint_saved = True
-                print(f"checkpoint {ck}", flush=True)
+                for c in due:
+                    ck = out / f"checkpoint_{c:.2f}.pkl"
+                    with ck.open("wb") as fh:
+                        pickle.dump(blob, fh)
+                    print(f"checkpoint {ck}", flush=True)
+                pending_ck = [c for c in pending_ck if c not in due]
             record(
                 t, phase, Ip, geo.Rmin, geo.Rmax, float(te[0]), float(te[-1]), geo.Z_axis, geo.a, geo.kappa,
                 geo.diverted, hmode, float(np.min(q)), float(np.mean(charge.zeff)), float(charge.ne[0]), True,

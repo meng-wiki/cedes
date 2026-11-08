@@ -13,7 +13,7 @@ import numpy as np
 
 from cedes.dina.a_dina import _resistances, equil_step, run
 from cedes.dina.machine import build_em
-from cedes.dina.ptoke import current_center
+from cedes.dina.ptoke import current_center, gaps
 from cedes.io.adapters.dina_scenario import load_scenario
 
 SCENARIO = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka"
@@ -57,15 +57,22 @@ def _roll(blob, em, sc, seconds, dt, gain_cap, output_sign, dz, use_controller):
     _r, geo.z_cur = current_center(em, geo.j)
     t = float(st["t"])
     n = int(round(seconds / dt))
-    ts, zs, vsat = [], [], 0
+    ts, zs = [], []
     rail = 0.0
+    i_max = 0.0
+    v1_max = 0.0
+    main_rail = np.zeros(11)
     for _k in range(n):
         if use_controller:
-            cmd = kmc.step(t + dt, dt, Ip, I, geo.kappa, geo.Rmin, geo.Rmax, np.zeros(4), geo.z_cur)
+            gap = np.nan_to_num(gaps(em, geo), nan=0.0)
+            before = np.array(kmc.sat_count, copy=True)
+            cmd = kmc.step(t + dt, dt, Ip, I, geo.kappa, geo.Rmin, geo.Rmax, gap, geo.z_cur)
             V = np.zeros(em.n_cond)
             V[:12] = cmd
             if abs(kmc.vs_out.v_vs3) >= 574.5:
                 rail += dt
+            v1_max = max(v1_max, abs(float(kmc.vs_out.v_vs1)))
+            main_rail += (kmc.sat_count - before) > 0
         else:
             V = np.array(st["V_main"], copy=True)
         I, Ip, psi, psi_pl, geo, psi_c, psi_p, _n, _resid = equil_step(
@@ -73,6 +80,7 @@ def _roll(blob, em, sc, seconds, dt, gain_cap, output_sign, dz, use_controller):
             st["jprof"], st["rho"], psi_c, psi_p, st["li"], st["rp"], st["ibs"],
         )
         t += dt
+        i_max = max(i_max, abs(float(I[11])))
         ts.append(t)
         zs.append(float(geo.z_cur))
     dev = np.abs(np.asarray(zs) - z0)
@@ -83,30 +91,54 @@ def _roll(blob, em, sc, seconds, dt, gain_cap, output_sign, dz, use_controller):
         "final_dev": float(dev[-1]),
         "rail_s": rail,
         "i_vs3": float(I[11]),
+        "i_vs3_max": i_max,
+        "v_vs1_max": v1_max,
+        "main_rail": main_rail,
         "z": np.asarray(zs),
         "t": np.asarray(ts),
     }
 
 
+def _report(name, row):
+    rails = " ".join(f"{int(v)}" for v in row["main_rail"])
+    print(
+        f"{name}  gamma {row['gamma']:.3f}/s  final|dz| {row['final_dev']:.4f}  "
+        f"VS3rail {row['rail_s']:.3f}s  |I_VS3|max {row['i_vs3_max']/1e6:.3f}  "
+        f"|V_VS1|max {row['v_vs1_max']:.0f}  main-rail-counts {rails}"
+    )
+
+
+def _cases(blob, em, sc, tag):
+    print(tag, "z", blob["geo"].z_cur, "Ip", blob["Ip"] / 1e6, "tdiv", blob["kmc"].vs.tdiv)
+    rows = {
+        "open 10 ms": _roll(blob, em, sc, 0.30, 0.010, None, 0.0, 0.01, False),
+        "open 5 ms": _roll(blob, em, sc, 0.30, 0.005, None, 0.0, 0.01, False),
+        "natural gain": _roll(blob, em, sc, 0.50, 0.010, None, 1.0, 0.02, True),
+        "reversed": _roll(blob, em, sc, 0.30, 0.010, None, -1.0, 0.02, True),
+        "forced gain 0.25": _roll(blob, em, sc, 0.50, 0.010, 0.25, 1.0, 0.02, True),
+    }
+    for name, row in rows.items():
+        _report(f"{tag} {name}", row)
+    if abs(rows["open 10 ms"]["gamma"]) > 1.0e-6:
+        print(tag, "gamma ratio", rows["open 5 ms"]["gamma"] / rows["open 10 ms"]["gamma"])
+
+
 def main():
-    out = "runs/iter_dina_py_r4_ck"
-    run(t_end_s=10.42, out_dir=out, checkpoint_at=10.40)
-    blob = pickle.load(open(f"{out}/checkpoint_10.40.pkl", "rb"))
+    out = "runs/r5_p13"
     sc = load_scenario(SCENARIO)
     em = build_em(MACHINE, sc.turns, cache_dir=f"{out}/cache")
-    print("checkpoint z", blob["geo"].z_cur, "Ip", blob["Ip"] / 1e6)
-    open10 = _roll(blob, em, sc, 0.30, 0.010, None, 0.0, 0.01, False)
-    open5 = _roll(blob, em, sc, 0.30, 0.005, None, 0.0, 0.01, False)
-    g025 = _roll(blob, em, sc, 0.50, 0.010, 0.25, 1.0, 0.02, True)
-    g1 = _roll(blob, em, sc, 0.50, 0.010, 1.0, 1.0, 0.02, True)
-    rev = _roll(blob, em, sc, 0.30, 0.010, 0.25, -1.0, 0.02, True)
-    print(f"open 10 ms gamma {open10['gamma']:.3f} 1/s  maxdev {open10['max_dev']:.4f}")
-    print(f"open 5 ms  gamma {open5['gamma']:.3f} 1/s  maxdev {open5['max_dev']:.4f}")
-    if abs(open10["gamma"]) > 1.0e-6:
-        print("gamma ratio", open5["gamma"] / open10["gamma"])
-    print(f"gain 0.25 final |dz| {g025['final_dev']:.4f} rail {g025['rail_s']:.3f}s Ivs {g025['i_vs3']/1e6:.3f}")
-    print(f"gain 1    final |dz| {g1['final_dev']:.4f} rail {g1['rail_s']:.3f}s Ivs {g1['i_vs3']/1e6:.3f}")
-    print(f"reversed  maxdev {rev['max_dev']:.4f} final {rev['final_dev']:.4f}")
+    pre_path = f"{out}/checkpoint_10.40.pkl"
+    if not __import__("pathlib").Path(pre_path).is_file():
+        run(t_end_s=10.42, out_dir=out, checkpoint_at=10.40)
+    blob = pickle.load(open(pre_path, "rb"))
+    _cases(blob, em, sc, "pre-latch")
+    tdiv = blob["kmc"].vs.tdiv
+    post_t = 11.43 if tdiv is None else round(float(tdiv) + 0.20, 2)
+    post_path = f"{out}/checkpoint_{post_t:.2f}.pkl"
+    if not __import__("pathlib").Path(post_path).is_file():
+        run(t_end_s=post_t + 0.02, out_dir=out, checkpoint_at=post_t)
+    post = pickle.load(open(post_path, "rb"))
+    _cases(post, em, sc, "post-latch")
 
 
 if __name__ == "__main__":

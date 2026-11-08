@@ -10,29 +10,51 @@ def _dummy_vs() -> VSControl:
     return VSControl(0.5 * eye, np.zeros((9, 2)), np.zeros((2, 9)), np.zeros((2, 2)))
 
 
-def test_vs3_per_turn():
-    """A held +575 V terminal voltage is 575/4 V per turn, so I_VS3 settles at 191.7 kA·turns."""
+def test_vs3_upstream_chain():
+    """Terminal voltage is the per-turn voltage of the ampere-turn circuit.
+
+    wz2 = 1 and ntur[11] = 1, so the controller emits V. dina_contr multiplies
+    by 4 and ±0.5; the two dircirc signs add those to 4·V on the wire circuit,
+    which is V per turn again.
+    """
     from cedes.dina.a_dina import _resistances
     from cedes.dina.circuit import step_conductors
+    from cedes.dina.kmc import KMC
     from cedes.dina.machine import build_em
     from cedes.io.adapters.dina_scenario import load_scenario
+    from tools.dina_kmc_extract import extract
+    V = 575.0
+    wz2, ntur11 = 1.0, 1.0
+    to_dina = V * wz2 / ntur11
+    assert to_dina == 575.0
+    v_coil = (0.5 * V * 4.0, -0.5 * V * 4.0)
+    vchopper = 1.0 * v_coil[0] + (-1.0) * v_coil[1]
+    assert abs(vchopper - 2300.0) < 1.0e-9
+    per_turn = vchopper / 4.0
+    assert per_turn == 575.0
     sc = load_scenario("/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka")
+    mats = extract("/home/nkuai/data/workarea/DINA-IMAS-iter")
+    kmc = KMC(mats, sc)
+    kmc.vs.C[:] = 0.0
+    kmc.vs.D[:] = 0.0
+    kmc.vs.C[1, 0] = 1.0e6
+    kmc.vs.x[0] = 1.0
+    kmc.vs.gain_cap = 1.0
+    I = np.zeros(12)
+    out = kmc.step(4.0, 0.01, 15.0e6, I, 1.6, 4.2, 8.1, np.zeros(4), 0.2)
+    assert abs(float(out[11]) - 575.0) < 1.0e-6
     em = build_em(
         "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/tokamak_config.dat",
         sc.turns, cache_dir="/tmp/cedes-em-cache",
     )
     r = float(_resistances(em, sc, 4.0)[11])
     assert abs(r - 7.5e-4) / 7.5e-4 < 1.0e-6
-    # t15_2.c:4128-4160, wz2/ntur[11] = 1/4.
-    v_turn = 575.0 / 4.0
     L = np.array([[float(em.M[11, 11])]])
-    I = np.array([0.0])
-    dt = 1.0e-3
-    for _ in range(2000):
-        I = step_conductors(L, np.array([r]), I, np.array([v_turn]), dt)
-    target = 575.0 / 4.0 / 7.5e-4
-    assert abs(float(I[0]) - target) / target <= 0.01
-    assert float(I[0]) <= 0.24e6
+    cur = np.array([0.0])
+    for _ in range(4000):
+        cur = step_conductors(L, np.array([r]), cur, np.array([575.0]), 1.0e-3)
+    target = 575.0 / 7.5e-4
+    assert abs(float(cur[0]) - target) / target <= 0.01
 
 
 def test_dzdt_unit_delay():

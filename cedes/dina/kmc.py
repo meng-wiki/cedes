@@ -157,9 +157,12 @@ class KMC:
         per = per + vs.v_pf_per_turn
         out = np.zeros(12, dtype=np.float64)
         out[:11] = per
-        # Terminal volts clipped at VS3_max, then divided by 4 turns
-        # (t15_2.c:4128-4160, wz2/ntur[11]; pulse_schedule.py:544).
-        out[11] = vs.v_vs3 / 4.0
+        # VS3 is one turn in turn.dat and in the KMC (wz2=1, ntur[11]=1,
+        # contr_params_imas.f90:31). The block emits the terminal voltage.
+        # dina_contr.f90:85,201 then multiplies by pf_turn=4 and ±0.5 and
+        # splits it onto the two VS3 coils; dina_imas.f90:365,842-844 adds
+        # them with dircirc = +1, −1, so the ampere-turn circuit sees V again.
+        out[11] = vs.v_vs3
         self.n_step += 1
         self.sat_count += (np.abs(terminal) >= self.vmax * 0.999).astype(float)
         if abs(vs.v_vs3) >= 574.5:

@@ -49,3 +49,46 @@ def test_limiter_only_matches_the_closed_surface():
     rmax = max(p[0] for p in pts)
     assert abs(geo.Rmin - rmin) <= 1.0e-12
     assert abs(geo.Rmax - rmax) <= 1.0e-12
+
+
+def test_xpoint_newton():
+    """A saddle two cells away of a quadratic flux is recovered to 1 µm."""
+    from cedes.dina.ptoke import track_saddle
+    em = _em()
+    rx, zx = 5.5, -2.5
+    tilt_r, tilt_z = 0.01, 0.02
+    r_star = rx - tilt_r / 2.0
+    z_star = zx + tilt_z / 2.0
+    psi = (
+        (em.RR - rx) ** 2 - (em.ZZ - zx) ** 2
+        + tilt_r * (em.RR - rx) + tilt_z * (em.ZZ - zx)
+    )
+    found = track_saddle(em, psi, r_star + 2.0 * em.dR, z_star, 1.0)
+    assert found is not None
+    assert abs(found[0] - r_star) <= 1.0e-6
+    assert abs(found[1] - z_star) <= 1.0e-6
+
+
+def test_topology_frozen_in_step():
+    """A 1e-6·span wobble of the X-point value does not flip a frozen decision."""
+    em = _em()
+    psi = 5.0 * np.exp(-((em.RR - 6.2) ** 2 + em.ZZ ** 2) / 1.5)
+    i = int(np.argmin(np.abs(em.R - 5.6)))
+    j = int(np.argmin(np.abs(em.Z + 2.6)))
+    psi[i, j] = 0.50
+    psi[i + 1, j] = 0.51
+    psi[i - 1, j] = 0.51
+    psi[i, j + 1] = 0.49
+    psi[i, j - 1] = 0.49
+    geo = boundary_geometry(em, psi)
+    assert geo is not None and geo.diverted
+    span = max(geo.psi_a - geo.psi_b, 1.0e-6)
+    freeze = {"diverted": True, "x": (geo.x_r, geo.x_z)}
+    flags = []
+    for k in range(20):
+        trial = np.array(psi, copy=True)
+        trial[i, j] = geo.psi_b + ((-1) ** k) * 1.0e-6 * span
+        got = boundary_geometry(em, trial, prev=geo, freeze=freeze)
+        assert got is not None
+        flags.append(bool(got.diverted))
+    assert flags == [True] * 20

@@ -79,13 +79,22 @@ def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png
                 continue
             else:
                 y = np.asarray(h[col], dtype=float) * scale
-            ax.plot(t, y, label=label, lw=1.2)
+            line, = ax.plot(t, y, label=label, lw=1.2)
+            finite = np.isfinite(y)
+            if np.any(finite):
+                k = int(np.flatnonzero(finite)[-1])
+                ax.plot(t[k], y[k], "x", ms=7, color=line.get_color())
     t_ref = np.linspace(0.0, 75.0, 400)
     axes[0, 0].plot(t_ref, [sc.ip_A(float(x)) / 1.0e6 for x in t_ref], "k--", lw=1.0, label="scr_data")
     axes[1, 0].plot(t_ref, [sc.waveforms["g6"].at(float(x)) / 100.0 for x in t_ref], "k--", lw=1.0, label="g6")
     axes[1, 1].plot(t_ref, [sc.waveforms["g3"].at(float(x)) / 100.0 for x in t_ref], "k--", lw=1.0, label="g3")
+    axes[0, 1].axhline(0.15, color="k", ls=":", lw=0.8)
+    axes[0, 1].axhline(-0.15, color="k", ls=":", lw=0.8)
     axes[2, 1].axhline(0.24, color="k", ls=":", lw=0.8)
     axes[2, 1].axhline(-0.24, color="k", ls=":", lw=0.8)
+    for ax in axes.ravel():
+        ax.axvline(20.0, color="0.45", ls=":", lw=0.7)
+        ax.set_xlim(0.0, 75.0)
     titles = {
         axes[0, 0]: "Ip",
         axes[0, 1]: "z_cur（r1 为磁轴 Z）",
