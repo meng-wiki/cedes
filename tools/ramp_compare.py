@@ -48,7 +48,8 @@ def compare(history: str | Path, scenario: str = SCENARIO) -> dict:
     return out
 
 
-def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png_path: str | None = None) -> None:
+def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png_path: str | None = None,
+                 xmax: float = 75.0, main: str | None = None) -> None:
     """Overlay several rounds. ``paths`` is a list of (label, history.csv)."""
     import matplotlib
     matplotlib.use("Agg")
@@ -79,7 +80,12 @@ def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png
                 continue
             else:
                 y = np.asarray(h[col], dtype=float) * scale
-            line, = ax.plot(t, y, label=label, lw=1.2)
+            shown = "r1（钉电流，已弃用，仅参照）" if main is not None and label.startswith("r1") else label
+            width = 1.2 if main is None else (2.4 if label == main else 1.0)
+            style = {"label": shown, "lw": width}
+            if main is not None and label.startswith("r1"):
+                style["color"] = "0.6"
+            line, = ax.plot(t, y, **style)
             finite = np.isfinite(y)
             if np.any(finite):
                 k = int(np.flatnonzero(finite)[-1])
@@ -94,7 +100,7 @@ def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png
     axes[2, 1].axhline(-0.24, color="k", ls=":", lw=0.8)
     for ax in axes.ravel():
         ax.axvline(20.0, color="0.45", ls=":", lw=0.7)
-        ax.set_xlim(0.0, 75.0)
+        ax.set_xlim(0.0, xmax)
     titles = {
         axes[0, 0]: "Ip",
         axes[0, 1]: "z_cur（r1 为磁轴 Z）",
@@ -123,13 +129,15 @@ def main(argv=None) -> None:
     p.add_argument("--overlay", nargs="*", default=None, help="label=csv pairs")
     p.add_argument("--svg", default=None)
     p.add_argument("--png", default=None)
+    p.add_argument("--xmax", type=float, default=75.0)
+    p.add_argument("--main", default=None)
     args = p.parse_args(argv)
     if args.overlay:
         pairs = []
         for item in args.overlay:
             label, path = item.split("=", 1)
             pairs.append((label, path))
-        plot_overlay(pairs, args.scenario, args.svg, args.png)
+        plot_overlay(pairs, args.scenario, args.svg, args.png, xmax=args.xmax, main=args.main)
         print(args.svg)
         return
     stats = compare(args.history, args.scenario)
