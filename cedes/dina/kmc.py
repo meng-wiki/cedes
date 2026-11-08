@@ -81,6 +81,8 @@ class KMC:
         self.lim = _SS(mats["Lim_A"], mats["Lim_B"], mats["Lim_C"], mats["Lim_D"])
         self.div = _SS(mats["Div_A"], mats["Div_B"], mats["Div_C"], mats["Div_D"])
         self.vs = VSControl(mats["VS_A"], mats["VS_B"], mats["VS_C"], mats["VS_D"], mats["wz1_Value"], self.turns)
+        self.vs_out = None
+        self.output_sign = 1.0
         self.v_hold = np.zeros(11, dtype=np.float64)
         self.tdiv = None
         self.sat_count = np.zeros(11, dtype=np.float64)
@@ -101,7 +103,7 @@ class KMC:
             "g4": g("g4"), "g5": g("g5"), "g6": g("g6"),
         }
 
-    def step(self, t, dt, Ip, I, kappa, Rmin, Rmax, gap4, z_cur, dzdt) -> np.ndarray:
+    def step(self, t, dt, Ip, I, kappa, Rmin, Rmax, gap4, z_cur) -> np.ndarray:
         """Twelve per-turn voltages. Index 11 is VS3."""
         if float(I[2]) < -44.0e3 * float(self.turns[2]):
             raise NotImplementedError("EOB path is not in this ramp (CS1 below -44 kA)")
@@ -150,11 +152,14 @@ class KMC:
         cmd = self._current_limit(cmd, i_ma)
         terminal = self._slew(cmd * self.turns, dt)
         per = terminal / np.maximum(self.turns, 1.0)
-        vs = self.vs.step(dzdt, float(I[11]) / 1.0e6, t, Ip, enabled=True)
+        vs = self.vs.step(z_cur, float(I[11]) / 1.0e6, t, Ip, enabled=True)
+        self.vs_out = vs
         per = per + vs.v_pf_per_turn
         out = np.zeros(12, dtype=np.float64)
         out[:11] = per
-        out[11] = vs.v_vs3
+        # Terminal volts clipped at VS3_max, then divided by 4 turns
+        # (t15_2.c:4128-4160, wz2/ntur[11]; pulse_schedule.py:544).
+        out[11] = vs.v_vs3 / 4.0
         self.n_step += 1
         self.sat_count += (np.abs(terminal) >= self.vmax * 0.999).astype(float)
         if abs(vs.v_vs3) >= 574.5:
@@ -197,6 +202,12 @@ class VSControl:
         self.tdiv = None
         self.t_2d = 3.5
         self.ip_div = 3.3e6
+        # Simulink unit delays <S29>/UD and <S30>/UD, both initialised at 0.
+        self.z_ud = 0.0
+        self.t_ud = 0.0
+        self.last_dzdt = 0.0
+        self.gain_cap = None
+        self.output_sign = 1.0
 
     @classmethod
     def from_dina(cls, dina_root: str | Path, npz_path: str | Path | None = None) -> "VSControl":
@@ -209,23 +220,36 @@ class VSControl:
             np.savez(path, **mats)
         return cls(mats["VS_A"], mats["VS_B"], mats["VS_C"], mats["VS_D"], mats["wz1_Value"])
 
-    def step(self, dzdt: float, i_vs3_MA: float, t_s: float, ip_A: float, enabled: bool = True) -> VSOutput:
-        """One controller update. ``enabled`` is false before ``t_tran2D``."""
+    def step(self, z_cur: float, i_vs3_MA: float, t_s: float, ip_A: float, enabled: bool = True) -> VSOutput:
+        """One controller update. dZ/dt comes from the unit delay, not from the caller.
+
+        ``t15_2.c`` subtracts the previous sample of ``z`` and of time
+        (``<S29>/UD``, ``<S30>/UD``) and divides. Before ``t_tran2D`` the
+        controller input is zero, but the delays still advance.
+        """
+        t_s = float(t_s)
+        z_cur = float(z_cur)
+        dt_ud = t_s - self.t_ud
+        self.last_dzdt = 0.0 if abs(dt_ud) < 1.0e-15 else (z_cur - self.z_ud) / dt_ud
+        self.z_ud = z_cur
+        self.t_ud = t_s
         if enabled and abs(float(ip_A)) >= self.ip_div and self.tdiv is None:
             self.tdiv = float(t_s)
         u = np.zeros(2, dtype=np.float64)
-        if enabled and float(t_s) > self.t_2d:
-            u[0] = float(dzdt)
+        if enabled and t_s > self.t_2d:
+            u[0] = self.last_dzdt
             u[1] = float(i_vs3_MA)
         y = self.C @ self.x + self.D @ u
         self.x = self.A @ self.x + self.B @ u
         cap = 1.0 if self.tdiv is not None else 0.25
+        if self.gain_cap is not None:
+            cap = float(self.gain_cap)
         gain = float(np.clip(abs(float(ip_A)) / 1.0e6 * 5.0 / 15.0, 0.0, cap))
         if not enabled or float(t_s) <= self.t_2d:
             gain_out = 0.0
         else:
             gain_out = gain
-        v1 = float(np.clip(gain_out * y[0], -6000.0, 6000.0))
-        v3 = float(np.clip(gain_out * y[1], -575.0, 575.0))
+        v1 = float(np.clip(self.output_sign * gain_out * y[0], -6000.0, 6000.0))
+        v3 = float(np.clip(self.output_sign * gain_out * y[1], -575.0, 575.0))
         per = self.wz1 * v1 / np.maximum(self.turns, 1.0)
         return VSOutput(v_vs1=v1, v_vs3=v3, v_pf_per_turn=per, gain=gain_out)

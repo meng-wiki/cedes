@@ -33,6 +33,12 @@ class EqResult:
     j: np.ndarray
     r_cur: float = float("nan")
     z_cur: float = float("nan")
+    psi_x: float = float("nan")
+    lim_R: float = float("nan")
+    lim_Z: float = float("nan")
+    z_lo: float = float("nan")
+    z_hi: float = float("nan")
+    x_low: bool = False
 
 
 def _bilinear(em: EMModel, psi: np.ndarray, r, z):
@@ -54,8 +60,7 @@ def _bilinear(em: EMModel, psi: np.ndarray, r, z):
     )
 
 
-def _wall_psi(em: EMModel, psi: np.ndarray) -> tuple[float, np.ndarray]:
-    n = 240
+def _limiter_samples(em: EMModel, psi: np.ndarray, n: int = 240):
     R = np.r_[em.limiter_R, em.limiter_R[0]]
     Z = np.r_[em.limiter_Z, em.limiter_Z[0]]
     seg = np.hypot(np.diff(R), np.diff(Z))
@@ -64,7 +69,29 @@ def _wall_psi(em: EMModel, psi: np.ndarray) -> tuple[float, np.ndarray]:
     rw = np.interp(su, s, R)
     zw = np.interp(su, s, Z)
     pw = _bilinear(em, psi, rw, zw)
+    return rw, zw, pw
+
+
+def _wall_psi(em: EMModel, psi: np.ndarray) -> tuple[float, np.ndarray]:
+    _rw, _zw, pw = _limiter_samples(em, psi)
     return float(np.max(pw)), pw
+
+
+def _saddles(em: EMModel, psi: np.ndarray, psi_a: float, span: float) -> list[tuple[float, float, float]]:
+    """Saddle points inside the vessel with ψ below the axis. The wall value is not a gate."""
+    p = psi[2:-2, 2:-2]
+    east, west = psi[3:-1, 2:-2], psi[1:-3, 2:-2]
+    north, south = psi[2:-2, 3:-1], psi[2:-2, 1:-3]
+    saddle = ((p >= east) & (p >= west) & (p <= north) & (p <= south)) | (
+        (p <= east) & (p <= west) & (p >= north) & (p >= south)
+    )
+    flat = (np.abs(east - west) + np.abs(north - south)) <= 0.15 * max(span, 1.0e-6)
+    ok = saddle & flat & em.inside[2:-2, 2:-2] & (p < psi_a)
+    ii, jj = np.nonzero(ok)
+    return [
+        (float(em.R[i + 2]), float(em.Z[j + 2]), float(p[i, j]))
+        for i, j in zip(ii, jj)
+    ]
 
 
 def _xpoints(em: EMModel, psi: np.ndarray, psi_axis: float, psi_wall: float) -> list[tuple[float, float, float]]:
@@ -136,9 +163,9 @@ def current_center(em: EMModel, j: np.ndarray) -> tuple[float, float]:
     return float(np.sum(w * em.RR) / total), float(np.sum(w * em.ZZ) / total)
 
 
-def _contour_points(em: EMModel, psi: np.ndarray, level: float) -> list[tuple[float, float]]:
-    """Boundary of the region ψ ≥ level inside the limiter. R extrema are xleft, xright."""
-    inside = em.inside & (psi >= level)
+def _contour_points(em: EMModel, psi: np.ndarray, level: float, mask: np.ndarray | None = None) -> list[tuple[float, float]]:
+    """Boundary of one plasma region. R extrema of that boundary are xleft, xright."""
+    inside = em.inside & (psi >= level) if mask is None else np.asarray(mask, dtype=bool)
     pts_r = []
     pts_z = []
 
@@ -178,29 +205,73 @@ def _crossings(coord, values, level) -> list[float]:
     return out
 
 
+def core_mask(em: EMModel, psi: np.ndarray, psi_b: float, Ra: float, Za: float,
+              z_lo: float, z_hi: float) -> np.ndarray | None:
+    """Cells of the flux region that contains the magnetic axis, not the private flux."""
+    from scipy.ndimage import label
+    mask = em.inside & (psi >= psi_b)
+    if np.isfinite(z_lo):
+        mask = mask & (em.ZZ > z_lo)
+    if np.isfinite(z_hi):
+        mask = mask & (em.ZZ < z_hi)
+    labels, nlab = label(mask)
+    if nlab == 0:
+        return None
+    i0 = int(np.argmin(np.abs(em.R - Ra)))
+    j0 = int(np.argmin(np.abs(em.Z - Za)))
+    lab = int(labels[i0, j0])
+    if lab == 0:
+        return None
+    return labels == lab
+
+
 def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
     try:
         Ra, Za, psi_a = magnetic_axis(em, psi)
     except RuntimeError:
         return None
-    # The axis must lie inside the limiter. Nearest grid point is the test.
     i0 = int(np.argmin(np.abs(em.R - Ra)))
     j0 = int(np.argmin(np.abs(em.Z - Za)))
     if not em.inside[i0, j0]:
         return None
-    psi_wall, _pw = _wall_psi(em, psi)
-    xs = _xpoints(em, psi, psi_a, psi_wall)
-    diverted = False
-    psi_b = psi_wall
-    if xs:
-        _rx, _zx, px = max(xs, key=lambda t: t[2])
-        if px > psi_wall and px < psi_a:
-            psi_b = px
-            diverted = True
+    rw, zw, pw = _limiter_samples(em, psi)
+    span = max(psi_a - float(np.min(pw)), 1.0e-6)
+    saddles = _saddles(em, psi, psi_a, span)
+    lower = [s for s in saddles if s[1] < Za - 1.0]
+    upper = [s for s in saddles if s[1] > Za + 1.0]
+    x_lo = max(lower, key=lambda s: s[2]) if lower else None
+    x_up = max(upper, key=lambda s: s[2]) if upper else None
+    z_lo = x_lo[1] if x_lo is not None else float("nan")
+    z_hi = x_up[1] if x_up is not None else float("nan")
+    keep = np.ones(pw.shape, dtype=bool)
+    if np.isfinite(z_lo):
+        keep &= zw > z_lo
+    if np.isfinite(z_hi):
+        keep &= zw < z_hi
+    if not np.any(keep):
+        keep[:] = True
+    kmax = int(np.argmax(np.where(keep, pw, -1.0e30)))
+    psi_wall = float(pw[kmax])
+    lim_r, lim_z = float(rw[kmax]), float(zw[kmax])
+    candidates = []
+    if x_lo is not None and x_lo[2] >= psi_wall:
+        candidates.append(x_lo)
+    if x_up is not None and x_up[2] >= psi_wall:
+        candidates.append(x_up)
+    diverted = bool(candidates)
+    if candidates:
+        chosen = max(candidates, key=lambda s: s[2])
+        psi_b = float(chosen[2])
+        psi_x = psi_b
+    else:
+        psi_b = psi_wall
+        psi_x = float("nan")
     if psi_a <= psi_b:
         return None
-    # Rmin, Rmax are the extreme R of the ψ=ψ_b contour, DINA xleft / xright.
-    pts = _contour_points(em, psi, psi_b)
+    region = core_mask(em, psi, psi_b, Ra, Za, z_lo, z_hi)
+    if region is None:
+        return None
+    pts = _contour_points(em, psi, psi_b, region)
     if len(pts) < 4:
         return None
     rs = [p[0] for p in pts]
@@ -218,13 +289,16 @@ def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
         psi=psi, R_axis=Ra, Z_axis=Za, Rmin=rmin, Rmax=rmax, a=a, kappa=kappa,
         R_geo=0.5 * (rmin + rmax), diverted=diverted, psi_b=psi_b, psi_a=psi_a,
         confined=True, j=np.zeros_like(psi), r_cur=float("nan"), z_cur=float("nan"),
+        psi_x=psi_x, lim_R=lim_r, lim_Z=lim_z, z_lo=z_lo, z_hi=z_hi, x_low=x_lo is not None,
     )
 
 
 def _paint(em: EMModel, psi: np.ndarray, geo: EqResult, j_of_rho, rho) -> np.ndarray:
     span = max(geo.psi_a - geo.psi_b, 1e-8)
     rho_g = np.sqrt(np.clip((geo.psi_a - psi) / span, 0.0, 1.0))
-    inside = (psi >= geo.psi_b) & em.inside
+    inside = core_mask(em, psi, geo.psi_b, geo.R_axis, geo.Z_axis, geo.z_lo, geo.z_hi)
+    if inside is None:
+        inside = (psi >= geo.psi_b) & em.inside
     j_prof = np.interp(rho_g, rho, j_of_rho)
     j = np.where(inside, np.maximum(j_prof, 0.0), 0.0)
     total = float(np.sum(j) * em.dR * em.dZ)
@@ -316,7 +390,11 @@ def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None) -> np.ndar
     """
     if points is None:
         points = np.column_stack([_GAP_R, _GAP_Z])
-    pts = _contour_points(em, eq.psi, eq.psi_b)
+    level = float(eq.psi_x) if eq.x_low and np.isfinite(eq.psi_x) else float(eq.psi_b)
+    # With a lower X-point the gap is to the separatrix, legs included.
+    # Without one it is the last closed surface.
+    gap_mask = em.inside & (eq.psi >= level) if eq.x_low and np.isfinite(eq.psi_x) else None
+    pts = _contour_points(em, eq.psi, level, gap_mask)
     if len(pts) < 4:
         return np.full(points.shape[0], np.nan)
     xy = np.asarray(pts, dtype=np.float64)

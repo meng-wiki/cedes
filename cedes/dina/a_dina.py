@@ -162,11 +162,14 @@ def _scale_densities(nD, nT, R, kappa, a, rho, n_d, n_t):
 
 
 def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
-         z_cur=float("nan"), v_vs3=float("nan"), i_vs3=float("nan")):
+         z_cur=float("nan"), v_vs3=float("nan"), i_vs3=float("nan"), dzdt=float("nan"),
+         v_vs1=float("nan"), v_vs3_term=float("nan"), vs_gain=float("nan"), tdiv=float("nan")):
     return {
         "t_s": t, "phase": phase, "Ip_A": Ip, "Rmin_m": Rmin, "Rmax_m": Rmax,
         "Te0_eV": Te0, "Te_edge_eV": Te_edge, "Z_m": Z, "a_m": a, "kappa": kappa,
-        "z_cur": z_cur, "V_VS3": v_vs3, "I_VS3": i_vs3,
+        "z_cur": z_cur, "dzdt": dzdt, "V_VS3": v_vs3_term, "V_VS3_turn": v_vs3,
+        "V_VS3_term": v_vs3_term, "V_VS1": v_vs1, "I_VS3": i_vs3,
+        "vs_gain": vs_gain, "tdiv": tdiv,
         "diverted": int(bool(diverted)), "hmode": int(bool(hmode)),
         "qmin": qmin, "zeff": zeff, "ne0_m3": ne0, "confined": int(bool(confined)),
     }
@@ -208,7 +211,8 @@ def _unit_check(em, sc) -> dict:
 def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         out_dir: str | Path = "runs/iter_dina_py", scenario: str = SCENARIO,
         machine: str = MACHINE, impurity: str = IMPURITY, nR: int = 49, nZ: int = 97,
-        history_dt: float = 0.0, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter") -> dict:
+        history_dt: float = 0.0, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter",
+        checkpoint_at: float | None = None, restart: str | None = None) -> dict:
     out = Path(out_dir)
     sc = load_scenario(scenario)
     print("building conductor response...", flush=True)
@@ -262,26 +266,42 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             return
         rows.append(_row(
             t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
-            z_cur=z_cur, v_vs3=z_state["v"], i_vs3=z_state["i"],
+            z_cur=z_cur, v_vs3=z_state["v"], i_vs3=z_state["i"], dzdt=z_state["dz"],
+            v_vs1=z_state.get("v1", float("nan")), v_vs3_term=z_state.get("v3t", float("nan")),
+            vs_gain=z_state["gain"], tdiv=z_state.get("tdiv", float("nan")),
         ))
         next_rec = t + history_dt
 
-    def drive(t, dt, Ip_now, kappa, Rmin, Rmax, gap4, z_cur, dzdt):
-        cmd = kmc.step(t + dt, dt, Ip_now, I, kappa, Rmin, Rmax, gap4, z_cur, dzdt)
+    def drive(t, dt, Ip_now, kappa, Rmin, Rmax, gap4, z_cur):
+        cmd = kmc.step(t + dt, dt, Ip_now, I, kappa, Rmin, Rmax, gap4, z_cur)
         z_state["v"] = float(cmd[11])
         z_state["i"] = float(I[11])
-        z_state["dz"] = float(dzdt)
+        z_state["dz"] = float(kmc.vs.last_dzdt)
         z_state["gain"] = float(kmc.last_gain)
+        z_state["v1"] = float(kmc.vs_out.v_vs1) if kmc.vs_out is not None else float("nan")
+        z_state["v3t"] = float(kmc.vs_out.v_vs3) if kmc.vs_out is not None else float("nan")
+        z_state["tdiv"] = float("nan") if kmc.vs.tdiv is None else float(kmc.vs.tdiv)
         V = np.zeros(em.n_cond, dtype=np.float64)
         V[:12] = cmd
         return V
 
     t = 0.0
-    record(0.0, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
+    restart_blob = None
+    if restart:
+        import pickle
+        with open(restart, "rb") as fh:
+            restart_blob = pickle.load(fh)
+        t = float(restart_blob["t"])
+        I = restart_blob["I"]
+        print(f"restart {t:.3f}s from {restart}", flush=True)
+    else:
+        record(0.0, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
+    checkpoint_saved = restart_blob is not None
     try:
-        while t < t_vac - 1e-12:
+        if restart_blob is None:
+          while t < t_vac - 1e-12:
             dt = min(dt_early, t_vac - t)
-            V = drive(t, dt, 0.0, 1.0, 4.0, 8.0, np.zeros(4), 0.0, 0.0)
+            V = drive(t, dt, 0.0, 1.0, 4.0, 8.0, np.zeros(4), 0.0)
             I = step_conductors(em.M, _resistances(em, sc, t + dt), I, V, dt)
             t += dt
             record(t, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
@@ -317,10 +337,32 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         hmode = False
         W_prev = 0.0
         last_saw = -1.0
-        z_prev = float(geo.z_cur)
         n_outer_all = []
         flux_max = 0.0
         print(f"plasma in {t:.3f}s  R={geo.R_geo:.3f} a={geo.a:.3f} z={geo.z_cur:.3f}", flush=True)
+        if restart_blob is not None:
+            t = float(restart_blob["t"])
+            I = restart_blob["I"]
+            Ip = restart_blob["Ip"]
+            psi = restart_blob["psi"]
+            psi_pl = restart_blob["psi_pl"]
+            geo = restart_blob["geo"]
+            psi_c = restart_blob["psi_c"]
+            psi_p = restart_blob["psi_p"]
+            enc = restart_blob["enc"]
+            te = restart_blob["te"]
+            ti = restart_blob["ti"]
+            nD = restart_blob["nD"]
+            nT = restart_blob["nT"]
+            nHe = restart_blob["nHe"]
+            rho = restart_blob["rho"]
+            hmode = restart_blob["hmode"]
+            W_prev = restart_blob["W_prev"]
+            last_saw = restart_blob["last_saw"]
+            kmc = restart_blob["kmc"]
+            z_state.clear()
+            z_state.update(restart_blob["z_state"])
+            print(f"restored checkpoint at {t:.3f}s  Ip={Ip/1e6:.3f} MA", flush=True)
 
         while t < t_end_s - 1e-12:
             if t < t_2d - 1e-12:
@@ -400,8 +442,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             _lp0, rp, ibs = lp_rp(R0, a0, kappa, li, enc, te, charge.ne, charge.zeff, q, rho)
             jprof = j_of_ienc(rho, enc, a0, kappa)
             gap4 = np.nan_to_num(gaps(em, geo), nan=0.1)
-            dzdt = (float(geo.z_cur) - z_prev) / max(dt, 1.0e-6)
-            V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur), dzdt)
+            V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
             if t + dt < 1.2 or not geo.diverted and geo.a <= 0.55 and t < 1.5:
                 lp = _lp(geo.R_geo, geo.a, li)
@@ -434,13 +475,36 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 enc *= Ip / enc[-1]
             enc[0] = 0.0
             enc[-1] = Ip
-            z_prev = float(geo.z_cur)
-            z_state["z"] = z_prev
+            z_state["z"] = float(geo.z_cur)
             z_state["n"] = n_outer
             z_state["resid"] = resid
             n_outer_all.append(n_outer)
             flux_max = max(flux_max, resid)
             t += dt
+            if checkpoint_at is not None and not checkpoint_saved and t + 1.0e-9 >= float(checkpoint_at):
+                import pickle
+                v_main = np.array(V, copy=True)
+                if kmc.vs_out is not None:
+                    v_main[:11] = v_main[:11] - np.asarray(kmc.vs_out.v_pf_per_turn, dtype=np.float64)
+                v_main[11] = 0.0
+                blob = {
+                    "t": t, "I": np.array(I, copy=True), "Ip": float(Ip),
+                    "psi": np.array(psi, copy=True), "psi_pl": np.array(psi_pl, copy=True),
+                    "geo": geo, "psi_c": np.array(psi_c, copy=True), "psi_p": float(psi_p),
+                    "enc": np.array(enc, copy=True), "te": np.array(te, copy=True),
+                    "ti": np.array(ti, copy=True), "nD": np.array(nD, copy=True),
+                    "nT": np.array(nT, copy=True), "nHe": np.array(nHe, copy=True),
+                    "rho": np.array(rho, copy=True), "hmode": bool(hmode),
+                    "W_prev": float(W_prev), "last_saw": float(last_saw), "kmc": kmc,
+                    "z_state": dict(z_state), "V": np.array(V, copy=True), "V_main": v_main,
+                    "jprof": np.array(jprof, copy=True), "li": float(li),
+                    "rp": float(rp), "ibs": float(ibs),
+                }
+                ck = out / f"checkpoint_{float(checkpoint_at):.2f}.pkl"
+                with ck.open("wb") as fh:
+                    pickle.dump(blob, fh)
+                checkpoint_saved = True
+                print(f"checkpoint {ck}", flush=True)
             record(
                 t, phase, Ip, geo.Rmin, geo.Rmax, float(te[0]), float(te[-1]), geo.Z_axis, geo.a, geo.kappa,
                 geo.diverted, hmode, float(np.min(q)), float(np.mean(charge.zeff)), float(charge.ne[0]), True,

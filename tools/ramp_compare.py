@@ -48,11 +48,81 @@ def compare(history: str | Path, scenario: str = SCENARIO) -> dict:
     return out
 
 
+def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png_path: str | None = None) -> None:
+    """Overlay several rounds. ``paths`` is a list of (label, history.csv)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager as fm
+    font = "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
+    if __import__("pathlib").Path(font).is_file():
+        fm.fontManager.addfont(font)
+        plt.rcParams["font.family"] = "WenQuanYi Micro Hei"
+    plt.rcParams["svg.fonttype"] = "path"
+    sc = load_scenario(scenario)
+    fig, axes = plt.subplots(3, 2, figsize=(11, 9), sharex=True)
+    panels = (
+        (axes[0, 0], "Ip", "Ip_A", 1.0e-6, "MA"),
+        (axes[0, 1], "z", "z_cur", 1.0, "m"),
+        (axes[1, 0], "Rmin", "Rmin_m", 1.0, "m"),
+        (axes[1, 1], "Rmax", "Rmax_m", 1.0, "m"),
+        (axes[2, 0], "Te0", "Te0_eV", 1.0e-3, "keV"),
+        (axes[2, 1], "I_VS3", "I_VS3", 1.0e-6, "MA·匝"),
+    )
+    for label, path in paths:
+        h = np.genfromtxt(path, delimiter=",", names=True)
+        t = np.asarray(h["t_s"], dtype=float)
+        for ax, _name, col, scale, _unit in panels:
+            if col == "z_cur" and col not in h.dtype.names and "Z_m" in h.dtype.names:
+                y = np.asarray(h["Z_m"], dtype=float)
+            elif col not in h.dtype.names:
+                continue
+            else:
+                y = np.asarray(h[col], dtype=float) * scale
+            ax.plot(t, y, label=label, lw=1.2)
+    t_ref = np.linspace(0.0, 75.0, 400)
+    axes[0, 0].plot(t_ref, [sc.ip_A(float(x)) / 1.0e6 for x in t_ref], "k--", lw=1.0, label="scr_data")
+    axes[1, 0].plot(t_ref, [sc.waveforms["g6"].at(float(x)) / 100.0 for x in t_ref], "k--", lw=1.0, label="g6")
+    axes[1, 1].plot(t_ref, [sc.waveforms["g3"].at(float(x)) / 100.0 for x in t_ref], "k--", lw=1.0, label="g3")
+    axes[2, 1].axhline(0.24, color="k", ls=":", lw=0.8)
+    axes[2, 1].axhline(-0.24, color="k", ls=":", lw=0.8)
+    titles = {
+        axes[0, 0]: "Ip",
+        axes[0, 1]: "z_cur（r1 为磁轴 Z）",
+        axes[1, 0]: "Rmin",
+        axes[1, 1]: "Rmax",
+        axes[2, 0]: "Te0",
+        axes[2, 1]: "I_VS3",
+    }
+    for ax, title in titles.items():
+        ax.set_title(title)
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8, loc="best")
+    axes[2, 0].set_xlabel("t (s)")
+    axes[2, 1].set_xlabel("t (s)")
+    fig.tight_layout()
+    fig.savefig(svg_path)
+    if png_path:
+        fig.savefig(png_path, dpi=120)
+    plt.close(fig)
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("history")
+    p.add_argument("history", nargs="?")
     p.add_argument("--scenario", default=SCENARIO)
+    p.add_argument("--overlay", nargs="*", default=None, help="label=csv pairs")
+    p.add_argument("--svg", default=None)
+    p.add_argument("--png", default=None)
     args = p.parse_args(argv)
+    if args.overlay:
+        pairs = []
+        for item in args.overlay:
+            label, path = item.split("=", 1)
+            pairs.append((label, path))
+        plot_overlay(pairs, args.scenario, args.svg, args.png)
+        print(args.svg)
+        return
     stats = compare(args.history, args.scenario)
     for key, value in stats.items():
         print(f"{key}: {value}")
