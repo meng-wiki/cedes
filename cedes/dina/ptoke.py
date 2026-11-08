@@ -31,6 +31,8 @@ class EqResult:
     psi_a: float
     confined: bool
     j: np.ndarray
+    r_cur: float = float("nan")
+    z_cur: float = float("nan")
 
 
 def _bilinear(em: EMModel, psi: np.ndarray, r, z):
@@ -86,11 +88,85 @@ def _xpoints(em: EMModel, psi: np.ndarray, psi_axis: float, psi_wall: float) -> 
     return found
 
 
-def _axis(em: EMModel, psi: np.ndarray) -> tuple[int, int]:
-    masked = np.where(em.inside, psi, -1e30)
+def magnetic_axis(em: EMModel, psi: np.ndarray) -> tuple[float, float, float]:
+    """Sub-grid magnetic axis. A 3×3 quadratic fit, then one Newton step.
+
+    The step is limited to one grid diagonal, the same bound ``spoint`` uses.
+    Leaving the computational grid is an error.
+    """
+    masked = np.where(em.inside, psi, -1.0e30)
     k = int(np.argmax(masked))
     i, j = np.unravel_index(k, psi.shape)
-    return int(i), int(j)
+    i, j = int(i), int(j)
+    if i < 1 or j < 1 or i > em.nR - 2 or j > em.nZ - 2:
+        raise RuntimeError("magnetic axis sits on the computational boundary")
+    xs, ys, zs = [], [], []
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            xs.append(di * em.dR)
+            ys.append(dj * em.dZ)
+            zs.append(float(psi[i + di, j + dj]))
+    x = np.asarray(xs)
+    y = np.asarray(ys)
+    design = np.column_stack([np.ones(9), x, y, x * x, x * y, y * y])
+    coef, *_ = np.linalg.lstsq(design, np.asarray(zs), rcond=None)
+    _a, b, c, d, e, f = [float(v) for v in coef]
+    hess = np.array([[2.0 * d, e], [e, 2.0 * f]], dtype=np.float64)
+    try:
+        sol = np.linalg.solve(hess, np.array([-b, -c]))
+    except np.linalg.LinAlgError:
+        sol = np.zeros(2)
+    diag = float(np.hypot(em.dR, em.dZ))
+    step = float(np.hypot(sol[0], sol[1]))
+    if step > diag and step > 0.0:
+        sol *= diag / step
+    ra = float(em.R[i] + sol[0])
+    za = float(em.Z[j] + sol[1])
+    if ra < em.R[0] or ra > em.R[-1] or za < em.Z[0] or za > em.Z[-1]:
+        raise RuntimeError("magnetic axis left the grid")
+    psi_a = float(
+        coef[0] + coef[1] * sol[0] + coef[2] * sol[1]
+        + coef[3] * sol[0] ** 2 + coef[4] * sol[0] * sol[1] + coef[5] * sol[1] ** 2
+    )
+    return ra, za, max(psi_a, float(psi[i, j]))
+
+
+def current_center(em: EMModel, j: np.ndarray) -> tuple[float, float]:
+    """Current-weighted centre, DINA ``z_cur = Σ j Z / Σ j``."""
+    w = np.asarray(j, dtype=np.float64) * (em.dR * em.dZ)
+    total = float(np.sum(w))
+    if total <= 0.0:
+        return float("nan"), float("nan")
+    return float(np.sum(w * em.RR) / total), float(np.sum(w * em.ZZ) / total)
+
+
+def _contour_points(em: EMModel, psi: np.ndarray, level: float) -> list[tuple[float, float]]:
+    """Boundary of the region ψ ≥ level inside the limiter. R extrema are xleft, xright."""
+    inside = em.inside & (psi >= level)
+
+    def cross(i0, j0, i1, j1, horizontal: bool):
+        a = float(psi[i0, j0])
+        b = float(psi[i1, j1])
+        if (a - level) * (b - level) < 0.0 and b != a:
+            t = (level - a) / (b - a)
+        else:
+            t = 0.0 if inside[i0, j0] else 1.0
+        if horizontal:
+            return float(em.R[i0] + t * em.dR), float(em.Z[j0])
+        return float(em.R[i0]), float(em.Z[j0] + t * em.dZ)
+
+    pts = []
+    for i in range(em.nR - 1):
+        for j in range(em.nZ):
+            if bool(inside[i, j]) == bool(inside[i + 1, j]):
+                continue
+            pts.append(cross(i, j, i + 1, j, True))
+    for i in range(em.nR):
+        for j in range(em.nZ - 1):
+            if bool(inside[i, j]) == bool(inside[i, j + 1]):
+                continue
+            pts.append(cross(i, j, i, j + 1, False))
+    return pts
 
 
 def _crossings(coord, values, level) -> list[float]:
@@ -107,50 +183,45 @@ def _crossings(coord, values, level) -> list[float]:
 
 
 def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
-    i0, j0 = _axis(em, psi)
+    try:
+        Ra, Za, psi_a = magnetic_axis(em, psi)
+    except RuntimeError:
+        return None
+    # The axis must lie inside the limiter. Nearest grid point is the test.
+    i0 = int(np.argmin(np.abs(em.R - Ra)))
+    j0 = int(np.argmin(np.abs(em.Z - Za)))
     if not em.inside[i0, j0]:
         return None
-    psi_a = float(psi[i0, j0])
     psi_wall, _pw = _wall_psi(em, psi)
     xs = _xpoints(em, psi, psi_a, psi_wall)
     diverted = False
     psi_b = psi_wall
     if xs:
-        rx, zx, px = max(xs, key=lambda t: t[2])
+        _rx, _zx, px = max(xs, key=lambda t: t[2])
         if px > psi_wall and px < psi_a:
             psi_b = px
             diverted = True
-            del rx, zx
     if psi_a <= psi_b:
         return None
-    Ra = float(em.R[i0])
-    Za = float(em.Z[j0])
-    # Midplane through the axis.
-    j_line = int(np.argmin(np.abs(em.Z - Za)))
-    row = psi[:, j_line]
-    rs = _crossings(em.R, row, psi_b)
-    left = [r for r in rs if r < Ra]
-    right = [r for r in rs if r > Ra]
-    if not left or not right:
+    # Rmin, Rmax are the extreme R of the ψ=ψ_b contour, DINA xleft / xright.
+    pts = _contour_points(em, psi, psi_b)
+    if len(pts) < 4:
         return None
-    rmin = max(left)
-    rmax = min(right)
-    col = psi[i0, :]
-    zs = _crossings(em.Z, col, psi_b)
-    below = [z for z in zs if z < Za]
-    above = [z for z in zs if z > Za]
-    if below and above:
-        b = 0.5 * (min(above) - max(below))
-    else:
-        b = 0.5 * (rmax - rmin)
+    rs = [p[0] for p in pts]
+    zs = [p[1] for p in pts]
+    rmin = float(min(rs))
+    rmax = float(max(rs))
+    zmin = float(min(zs))
+    zmax = float(max(zs))
     a = 0.5 * (rmax - rmin)
     if a < 0.05:
         return None
-    kappa = float(np.clip(b / a, 0.8, 2.6))
+    height = max(zmax - zmin, 1.0e-3)
+    kappa = float(height / (2.0 * a))
     return EqResult(
         psi=psi, R_axis=Ra, Z_axis=Za, Rmin=rmin, Rmax=rmax, a=a, kappa=kappa,
         R_geo=0.5 * (rmin + rmax), diverted=diverted, psi_b=psi_b, psi_a=psi_a,
-        confined=True, j=np.zeros_like(psi),
+        confined=True, j=np.zeros_like(psi), r_cur=float("nan"), z_cur=float("nan"),
     )
 
 
@@ -198,7 +269,10 @@ def ptoke1(em: EMModel, I_cond: np.ndarray, j_profile, rho, Ip: float,
         geo = new
     geo.j = j
     geo.psi = psi
-    geo.confined = bool(geo.a > 0.1 and np.isfinite(geo.Rmin) and geo.Rmax > geo.Rmin)
+    geo.r_cur, geo.z_cur = current_center(em, j)
+    # A failed boundary stays unconfined. Do not promote the seed ellipse.
+    if geo.confined:
+        geo.confined = bool(geo.a > 0.1 and np.isfinite(geo.Rmin) and geo.Rmax > geo.Rmin)
     return geo
 
 

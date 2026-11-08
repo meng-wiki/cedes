@@ -27,6 +27,7 @@ import numpy as np
 
 from cedes.constants import E_CHARGE
 from cedes.dina.circuit import step_conductors, step_with_plasma
+from cedes.dina.kmc import VSControl
 from cedes.dina.machine import build_em, mutual_plasma
 from cedes.dina.ptoke import limited_position, operator_check, ptoke1
 from cedes.dina.transport import (
@@ -73,42 +74,44 @@ def _target_density(sc, t_s: float, name: str) -> float:
     return max(float(sc.waveforms[name].at(t_s)), 0.0) * 1.0e19
 
 
+def pfres_hold(sc, t_s: float) -> np.ndarray:
+    """``pfres.dat`` held from the last node at or before ``t_s``.
+
+    DINA switches the whole row at a node (``shape_pfres``). Neighbouring
+    nodes such as 3.000 s and 3.002 s are a step, not a ramp. The file is
+    already the single-turn resistance, so it is not divided by N².
+    """
+    t = np.asarray(sc.t_pfres, dtype=np.float64)
+    idx = int(np.searchsorted(t, float(t_s), side="right") - 1)
+    idx = min(max(idx, 0), t.size - 1)
+    return np.asarray(sc.pfres[idx], dtype=np.float64).copy()
+
+
 def _resistances(em, sc, t_s: float) -> np.ndarray:
     R = np.zeros(em.n_cond, dtype=np.float64)
-    phys = sc.pfres_ohm(t_s)
-    n = em.turns
-    R[: phys.size] = phys / np.maximum(n[: phys.size], 1.0) ** 2
-    R[em.n_active:] = np.maximum(em.R_pass, 1.0e-8)
+    phys = pfres_hold(sc, t_s)
+    n = min(phys.size, em.n_active)
+    R[:n] = phys[:n]
+    R[em.n_active:] = np.maximum(em.R_pass, 1.0e-12)
     return R
 
 
 def _voltages(em, sc, I, t_s: float, v_vs: float, v_lag: np.ndarray, dt: float,
-              dI_ref: np.ndarray, integ: np.ndarray) -> np.ndarray:
-    """Per-turn volts from the circuit, not from a prescribed current.
+              dI_ref: np.ndarray, integ: np.ndarray, v_vs1_turn=None) -> np.ndarray:
+    """Per-turn coil voltage is ``volt.dat`` plus the KMC current controller.
 
-    ``volt.dat`` is the scenario feedforward, but M dI_scr/dt is several times
-    larger and not the same sign on every coil, so that file alone does not
-    realise the scenario currents with this inductance. The feedforward used
-    here is the inductive voltage M dI_ref/dt of the scenario waveform. A PI
-    on the ampere-turn error covers the vessel and the plasma back-emf. Both
-    are voltages. The supply limits in ``control_data.dat`` still apply.
+    The current is still an unknown of the circuit. The controller input is
+    the wire-current error; its output is volts per turn and is clipped to
+    the supply limit together with the feedforward. VS1 is added on PF2–PF5.
     """
-    v_ind = em.M[:11, :11] @ np.asarray(dI_ref, dtype=np.float64)
-    i_ref = sc.coils_Aturns(t_s)
-    err = i_ref - I[:11]
-    integ[:] += err * float(dt)
-    # About 1 V per 5e5 A·turns of error, integrated over ~0.2 s.
-    v_pi = 2.0e-6 * err + 1.0e-5 * integ
+    per = sc.voltage_per_turn(t_s)
     cmd = np.zeros(em.n_active, dtype=np.float64)
     vmax = sc.v_max
-    for k in range(11):
+    for k in range(min(11, per.size)):
         nturn = max(float(em.turns[k]), 1.0)
         limit = float(vmax[k + 2]) / nturn
-        vk = float(v_ind[k] + v_pi[k])
-        # The inductive feedforward is kept. Only the feedback is clipped, so a
-        # coil already at the supply ceiling can still follow M dI_ref/dt.
-        vk = float(np.clip(vk, v_ind[k] - limit, v_ind[k] + limit))
-        vk = float(np.clip(vk, -3.0 * limit, 3.0 * limit))
+        extra = 0.0 if v_vs1_turn is None else float(np.asarray(v_vs1_turn)[k])
+        vk = float(np.clip(float(per[k]) + extra, -limit, limit))
         iwire = float(I[k]) / nturn
         imax = float(sc.c_cur_max) * float(sc.i_max_kA[k]) * 1.0e3
         if abs(iwire) > imax and vk * np.sign(iwire) > 0.0:
@@ -123,11 +126,8 @@ def _voltages(em, sc, I, t_s: float, v_vs: float, v_lag: np.ndarray, dt: float,
     return V
 
 
-def _vs_voltage(Z: float, Z_prev: float, dt: float, kp: float, kd: float, sign: float, enabled: bool) -> float:
-    if not enabled:
-        return 0.0
-    zdot = (Z - Z_prev) / max(dt, 1.0e-4)
-    return float(np.clip(-sign * (kp * Z + kd * zdot), -575.0, 575.0))
+def _vs_voltage(*_args, **_kwargs) -> float:
+    raise RuntimeError("the axis PD was replaced by cedes.dina.kmc.VSControl")
 
 
 def _init_profiles(Ip: float, Te: float, Ti: float, n_d: float, n_t: float):
@@ -147,10 +147,12 @@ def _scale_densities(nD, nT, R, kappa, a, rho, n_d, n_t):
     return scale_to_average(nD, dV, n_d), scale_to_average(nT, dV, n_t)
 
 
-def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined):
+def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
+         z_cur=float("nan"), v_vs3=float("nan"), i_vs3=float("nan")):
     return {
         "t_s": t, "phase": phase, "Ip_A": Ip, "Rmin_m": Rmin, "Rmax_m": Rmax,
         "Te0_eV": Te0, "Te_edge_eV": Te_edge, "Z_m": Z, "a_m": a, "kappa": kappa,
+        "z_cur": z_cur, "V_VS3": v_vs3, "I_VS3": i_vs3,
         "diverted": int(bool(diverted)), "hmode": int(bool(hmode)),
         "qmin": qmin, "zeff": zeff, "ne0_m3": ne0, "confined": int(bool(confined)),
     }
@@ -189,11 +191,10 @@ def _unit_check(em, sc) -> dict:
     }
 
 
-def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
+def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         out_dir: str | Path = "runs/iter_dina_py", scenario: str = SCENARIO,
         machine: str = MACHINE, impurity: str = IMPURITY, nR: int = 49, nZ: int = 97,
-        vs_kp: float = 2500.0, vs_kd: float = 600.0, vs_sign: float = 1.0,
-        history_dt: float = 0.05) -> dict:
+        history_dt: float = 0.05, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter") -> dict:
     out = Path(out_dir)
     sc = load_scenario(scenario)
     print("building conductor response...", flush=True)
@@ -225,32 +226,56 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
         "dt_2d_s": dt_2d,
         "sigma_scale": 1.0,
         "eccd_current_A": 0.0,
-        "coil_drive": "inductive feedforward M dI_ref/dt plus PI voltage and VS3, clipped to control_data.dat",
+        "coil_drive": "volt.dat feedforward; VS3 and VS1 from KMC VS.contr",
         "unit_check": units,
         "gs_axis_error": err,
         "stopped": None,
     }
 
-    def record(t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined):
+    out.mkdir(parents=True, exist_ok=True)
+    from tools.dina_kmc_extract import check as kmc_check, extract as kmc_extract
+    kmc_mats = kmc_extract(dina_root)
+    kmc_check(kmc_mats)
+    np.savez(out / "kmc_vs.npz", **kmc_mats)
+    vs_ctl = VSControl(kmc_mats["VS_A"], kmc_mats["VS_B"], kmc_mats["VS_C"], kmc_mats["VS_D"], kmc_mats["wz1_Value"])
+    z_state = {"z": 0.0, "v": 0.0, "i": 0.0}
+    R_vs = _resistances(em, sc, 4.0)
+    meta["tau_VS3_s"] = float(em.M[11, 11] / R_vs[11]) if R_vs[11] else float("nan")
+    print(f"tau_VS3 = M22/R = {meta['tau_VS3_s']:.4f} s  (R from pfres.dat)", flush=True)
+
+    def record(t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
+               z_cur=float("nan")):
         nonlocal next_rec
         if t + 1e-9 < next_rec and rows:
             return
-        rows.append(_row(t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined))
+        rows.append(_row(
+            t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
+            z_cur=z_cur, v_vs3=z_state["v"], i_vs3=z_state["i"],
+        ))
         next_rec = t + history_dt
 
-    def voltages(t, dt, Z, Z_prev, vs_on):
-        v_vs = _vs_voltage(Z, Z_prev, dt, vs_kp, vs_kd, vs_sign, vs_on)
-        i_now = sc.coils_Aturns(t)
-        i_nxt = sc.coils_Aturns(t + dt)
-        d_ref = (i_nxt - i_now) / max(dt, 1.0e-6)
-        return _voltages(em, sc, I, t + dt, v_vs, v_lag, dt, d_ref, integ)
+    def voltages(t, dt, z_cur, vs_on, Ip_now):
+        if vs_on and np.isfinite(z_cur):
+            dzdt = (float(z_cur) - z_state["z"]) / max(dt, 1.0e-6)
+        else:
+            dzdt = 0.0
+        out = vs_ctl.step(
+            dzdt, float(I[11]) / 1.0e6, float(t + dt), float(Ip_now), enabled=bool(vs_on),
+        )
+        z_state["z"] = float(z_cur) if np.isfinite(z_cur) else z_state["z"]
+        z_state["v"] = float(out.v_vs3)
+        z_state["i"] = float(I[11])
+        return _voltages(
+            em, sc, I, t + dt, out.v_vs3, v_lag, dt,
+            sc.coils_Aturns(t), integ, out.v_pf_per_turn,
+        )
 
     t = 0.0
     record(0.0, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
     try:
         while t < t_vac - 1e-12:
             dt = min(dt_early, t_vac - t)
-            V = voltages(t, dt, 0.0, 0.0, False)
+            V = voltages(t, dt, float("nan"), False, 0.0)
             I = step_conductors(em.M, _resistances(em, sc, t + dt), I, V, dt)
             t += dt
             record(t, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
@@ -297,7 +322,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
             if tot > 0.0:
                 jg *= abs(Ip) / tot
             Mp = mutual_plasma(em, jg, Ip)
-            V = voltages(t, dt, Z0, Z_prev, False)
+            V = voltages(t, dt, Z0, False, Ip)
             I, Ip = step_with_plasma(
                 em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs,
             )
@@ -305,7 +330,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
             enc = parabolic_ienc(max(Ip, 1.0), rho) if Ip < 5.0e4 else enc * (Ip / max(enc[-1], 1.0))
             Z_prev = Z0
             t += dt
-            record(t, "break", Ip, R0 - a0, R0 + a0, float(te[0]), 25.0, Z0, a0, kappa, False, False, float(np.min(q)), float(charge.zeff[0]), float(charge.ne[0]), True)
+            record(t, "break", Ip, R0 - a0, R0 + a0, float(te[0]), 25.0, Z0, a0, kappa, False, False, float(np.min(q)), float(charge.zeff[0]), float(charge.ne[0]), True, z_cur=Z0)
             if abs(t / 0.5 - round(t / 0.5)) < dt * 1.1:
                 print(
                     f"break {t:.2f}s  Ip={Ip/1e6:.3f} MA  Te0={te[0]:.1f} eV  "
@@ -330,6 +355,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
             Rmin, Rmax, diverted = R0 - a0, R0 + a0, False
         Z_prev = Z0
         psi_prev = eq.psi
+        z_state["z"] = float(eq.z_cur) if np.isfinite(eq.z_cur) else float(eq.Z_axis)
         print(
             f"ptoke1 R={R0:.3f} Z={Z0:.3f} a={a0:.3f} κ={kappa:.2f} "
             f"Rmin={Rmin:.3f} Rmax={Rmax:.3f} confined={eq.confined}",
@@ -344,9 +370,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
             frac = _fractions(sc, t + dt, Ip)
             # Edge temperature is applied after the equilibrium says limiter or divertor.
             jprof = j_of_ienc(rho, enc, max(a0, 0.4), max(kappa, 1.0))
-            # Pull a drifting axis back toward the midplane before the next solve.
-            Zs = float(Z0) * (0.6 if abs(Z0) > 0.25 else 1.0)
-            eq = ptoke1(em, I, jprof, rho, max(Ip, 1.0), R0, Zs, a0, kappa, n_iter=4)
+            eq = ptoke1(em, I, jprof, rho, max(Ip, 1.0), R0, Z0, a0, kappa, n_iter=5)
             if eq.confined and eq.a >= 0.45:
                 R0, Z0, a0, kappa = eq.R_axis, eq.Z_axis, max(eq.a, 0.3), eq.kappa
                 Rmin, Rmax = eq.Rmin, eq.Rmax
@@ -409,7 +433,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
             else:
                 jg = _paint_safe(em, R0, Z0, a0, kappa, j_of_ienc(rho, enc, a0, kappa), rho, Ip)
                 Mp = mutual_plasma(em, jg, max(Ip, 1.0))
-            V = voltages(t, dt, Z0, Z_prev, True)
+            z_meas = float(eq.z_cur) if np.isfinite(eq.z_cur) else float(eq.Z_axis)
+            V = voltages(t, dt, z_meas, True, Ip)
             I, Ip_new = step_with_plasma(
                 em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs,
             )
@@ -425,13 +450,15 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
             record(
                 t, "equil2", Ip, Rmin, Rmax, float(te[0]), t_edge, Z0, a0, kappa,
                 diverted, hmode, float(np.min(q)), float(np.mean(charge.zeff)), float(charge.ne[0]), confined,
+                z_cur=z_meas,
             )
             if abs((t / 1.0) - round(t / 1.0)) < dt * 0.6:
                 iref = sc.coils_Aturns(t)
                 ierr = float(np.max(np.abs(I[:11] - iref)) / 1.0e6)
                 print(
                     f"equil2 {t:.2f}s  Ip={Ip/1e6:.3f} MA  Rmin={Rmin:.3f} Rmax={Rmax:.3f} "
-                    f"Te0={te[0]:.0f} eV  Z={Z0:.3f} κ={kappa:.2f} Ierr={ierr:.2f} "
+                    f"Te0={te[0]:.0f} eV  Z={Z0:.3f} z_cur={z_meas:.3f} κ={kappa:.2f} "
+                    f"Vvs={z_state['v']:.0f} Ierr={ierr:.2f} "
                     f"{'H' if hmode else 'L'}",
                     flush=True,
                 )
@@ -446,6 +473,17 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 2.0e-2,
         meta["Te0_final_eV"] = rows[-1]["Te0_eV"]
         meta["Rmin_final_m"] = rows[-1]["Rmin_m"]
         meta["Rmax_final_m"] = rows[-1]["Rmax_m"]
+        eqrows = [r for r in rows if r["phase"] == "equil2" and np.isfinite(r["V_VS3"])]
+        if eqrows:
+            sat = sum(abs(r["V_VS3"]) >= 574.5 for r in eqrows)
+            meta["vs3_sat_fraction"] = sat / len(eqrows)
+            zabs = [abs(r["z_cur"]) for r in eqrows if np.isfinite(r["z_cur"])]
+            meta["z_cur_max_abs_m"] = float(max(zabs)) if zabs else float("nan")
+            print(
+                f"VS3 at ±575 V for {100.0 * meta['vs3_sat_fraction']:.2f}% of equil2  "
+                f"|z_cur| max {meta['z_cur_max_abs_m']:.3f} m  Ip(end)={rows[-1]['Ip_A']/1e6:.3f} MA",
+                flush=True,
+            )
     _save(out, rows, meta)
     print(f"wrote {out}  t={t:.2f}s  rows={len(rows)}", flush=True)
     return meta
@@ -464,21 +502,19 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="Voltage-driven ITER 15MA_40ka ramp in pure Python.")
     p.add_argument("--end", type=float, default=75.0)
     p.add_argument("--dt-early", type=float, default=2.0e-3)
-    p.add_argument("--dt-2d", type=float, default=2.0e-2)
+    p.add_argument("--dt-2d", type=float, default=1.0e-2)
     p.add_argument("--out", type=str, default="runs/iter_dina_py")
     p.add_argument("--scenario", type=str, default=SCENARIO)
     p.add_argument("--machine", type=str, default=MACHINE)
     p.add_argument("--impurity", type=str, default=IMPURITY)
     p.add_argument("--nR", type=int, default=49)
     p.add_argument("--nZ", type=int, default=97)
-    p.add_argument("--vs-kp", type=float, default=2500.0)
-    p.add_argument("--vs-kd", type=float, default=600.0)
-    p.add_argument("--vs-sign", type=float, default=1.0)
+    p.add_argument("--dina", type=str, default="/home/nkuai/data/workarea/DINA-IMAS-iter")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
         scenario=args.scenario, machine=args.machine, impurity=args.impurity,
-        nR=args.nR, nZ=args.nZ, vs_kp=args.vs_kp, vs_kd=args.vs_kd, vs_sign=args.vs_sign,
+        nR=args.nR, nZ=args.nZ, dina_root=args.dina,
     )
 
 

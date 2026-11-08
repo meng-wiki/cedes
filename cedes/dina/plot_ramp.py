@@ -12,8 +12,12 @@ import numpy as np
 
 from cedes.io.adapters.dina_scenario import load_scenario
 
+import matplotlib.font_manager as fm
+_CJK = "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
+if __import__("pathlib").Path(_CJK).is_file():
+    fm.fontManager.addfont(_CJK)
+    plt.rcParams["font.family"] = "WenQuanYi Micro Hei"
 plt.rcParams["svg.fonttype"] = "path"
-plt.rcParams["font.family"] = "WenQuanYi Micro Hei"
 plt.rcParams["font.size"] = 11
 
 
