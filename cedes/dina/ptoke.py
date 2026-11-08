@@ -1,0 +1,375 @@
+"""Free-boundary equilibrium, the ``ptoke1`` step.
+
+The Grad–Shafranov operator is fixed on the grid and factored once. Each call
+paints the 1-D current profile onto the previous flux surfaces, solves
+Δ* ψ = -μ0 R j, and reads R_min, R_max from the midplane of the boundary.
+The boundary is the limiter contact or the dominant X-point, whichever lies
+closer to the magnetic axis.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from cedes.dina.machine import EMModel, plasma_boundary_psi, psi_conductors, solve_gs
+
+
+@dataclass
+class EqResult:
+    psi: np.ndarray
+    R_axis: float
+    Z_axis: float
+    Rmin: float
+    Rmax: float
+    a: float
+    kappa: float
+    R_geo: float
+    diverted: bool
+    psi_b: float
+    psi_a: float
+    confined: bool
+    j: np.ndarray
+
+
+def _bilinear(em: EMModel, psi: np.ndarray, r, z):
+    r = np.asarray(r, dtype=np.float64)
+    z = np.asarray(z, dtype=np.float64)
+    x = (r - em.R[0]) / em.dR
+    y = (z - em.Z[0]) / em.dZ
+    x = np.clip(x, 0.0, em.nR - 1.001)
+    y = np.clip(y, 0.0, em.nZ - 1.001)
+    i = np.minimum(x.astype(np.int32), em.nR - 2)
+    j = np.minimum(y.astype(np.int32), em.nZ - 2)
+    tx = x - i
+    ty = y - j
+    return (
+        (1 - tx) * (1 - ty) * psi[i, j]
+        + tx * (1 - ty) * psi[i + 1, j]
+        + (1 - tx) * ty * psi[i, j + 1]
+        + tx * ty * psi[i + 1, j + 1]
+    )
+
+
+def _wall_psi(em: EMModel, psi: np.ndarray) -> tuple[float, np.ndarray]:
+    n = 240
+    R = np.r_[em.limiter_R, em.limiter_R[0]]
+    Z = np.r_[em.limiter_Z, em.limiter_Z[0]]
+    seg = np.hypot(np.diff(R), np.diff(Z))
+    s = np.r_[0.0, np.cumsum(seg)]
+    su = np.linspace(0.0, s[-1], n, endpoint=False)
+    rw = np.interp(su, s, R)
+    zw = np.interp(su, s, Z)
+    pw = _bilinear(em, psi, rw, zw)
+    return float(np.max(pw)), pw
+
+
+def _xpoints(em: EMModel, psi: np.ndarray, psi_axis: float, psi_wall: float) -> list[tuple[float, float, float]]:
+    span = max(psi_axis - psi_wall, 1e-6)
+    found = []
+    for i in range(2, em.nR - 2):
+        for j in range(2, em.nZ - 2):
+            if not em.inside[i, j]:
+                continue
+            p = psi[i, j]
+            e, w = psi[i + 1, j], psi[i - 1, j]
+            n, s = psi[i, j + 1], psi[i, j - 1]
+            saddle = (p >= e and p >= w and p <= n and p <= s) or (p <= e and p <= w and p >= n and p >= s)
+            if not saddle:
+                continue
+            if abs(e - w) + abs(n - s) > 0.15 * span:
+                continue
+            if p <= psi_wall or p >= psi_axis:
+                continue
+            found.append((float(em.R[i]), float(em.Z[j]), float(p)))
+    return found
+
+
+def _axis(em: EMModel, psi: np.ndarray) -> tuple[int, int]:
+    masked = np.where(em.inside, psi, -1e30)
+    k = int(np.argmax(masked))
+    i, j = np.unravel_index(k, psi.shape)
+    return int(i), int(j)
+
+
+def _crossings(coord, values, level) -> list[float]:
+    d = values - level
+    out = []
+    for i in range(d.size - 1):
+        if d[i] == 0.0:
+            out.append(float(coord[i]))
+            continue
+        if d[i] * d[i + 1] < 0.0:
+            t = d[i] / (d[i] - d[i + 1])
+            out.append(float(coord[i] + t * (coord[i + 1] - coord[i])))
+    return out
+
+
+def boundary_geometry(em: EMModel, psi: np.ndarray) -> EqResult | None:
+    i0, j0 = _axis(em, psi)
+    if not em.inside[i0, j0]:
+        return None
+    psi_a = float(psi[i0, j0])
+    psi_wall, _pw = _wall_psi(em, psi)
+    xs = _xpoints(em, psi, psi_a, psi_wall)
+    diverted = False
+    psi_b = psi_wall
+    if xs:
+        rx, zx, px = max(xs, key=lambda t: t[2])
+        if px > psi_wall and px < psi_a:
+            psi_b = px
+            diverted = True
+            del rx, zx
+    if psi_a <= psi_b:
+        return None
+    Ra = float(em.R[i0])
+    Za = float(em.Z[j0])
+    # Midplane through the axis.
+    j_line = int(np.argmin(np.abs(em.Z - Za)))
+    row = psi[:, j_line]
+    rs = _crossings(em.R, row, psi_b)
+    left = [r for r in rs if r < Ra]
+    right = [r for r in rs if r > Ra]
+    if not left or not right:
+        return None
+    rmin = max(left)
+    rmax = min(right)
+    col = psi[i0, :]
+    zs = _crossings(em.Z, col, psi_b)
+    below = [z for z in zs if z < Za]
+    above = [z for z in zs if z > Za]
+    if below and above:
+        b = 0.5 * (min(above) - max(below))
+    else:
+        b = 0.5 * (rmax - rmin)
+    a = 0.5 * (rmax - rmin)
+    if a < 0.05:
+        return None
+    kappa = float(np.clip(b / a, 0.8, 2.6))
+    return EqResult(
+        psi=psi, R_axis=Ra, Z_axis=Za, Rmin=rmin, Rmax=rmax, a=a, kappa=kappa,
+        R_geo=0.5 * (rmin + rmax), diverted=diverted, psi_b=psi_b, psi_a=psi_a,
+        confined=True, j=np.zeros_like(psi),
+    )
+
+
+def _paint(em: EMModel, psi: np.ndarray, geo: EqResult, j_of_rho, rho) -> np.ndarray:
+    span = max(geo.psi_a - geo.psi_b, 1e-8)
+    rho_g = np.sqrt(np.clip((geo.psi_a - psi) / span, 0.0, 1.0))
+    inside = (psi >= geo.psi_b) & em.inside
+    j_prof = np.interp(rho_g, rho, j_of_rho)
+    j = np.where(inside, np.maximum(j_prof, 0.0), 0.0)
+    total = float(np.sum(j) * em.dR * em.dZ)
+    return j, total
+
+
+def _ellipse_psi_seed(em: EMModel, R0, Z0, a, kappa) -> np.ndarray:
+    rho2 = ((em.RR - R0) / max(a, 0.2)) ** 2 + ((em.ZZ - Z0) / max(kappa * a, 0.2)) ** 2
+    return np.where((rho2 <= 1.0) & em.inside, 1.0 - rho2, 0.0)
+
+
+def ptoke1(em: EMModel, I_cond: np.ndarray, j_profile, rho, Ip: float,
+           R0: float, Z0: float, a: float, kappa: float,
+           psi_prev: np.ndarray | None = None, n_iter: int = 3) -> EqResult:
+    """One free-boundary solve. ``j_profile`` is sampled on ``rho`` and scaled to ``Ip``."""
+    psi_ext = psi_conductors(em, I_cond)
+    j_raw = np.maximum(np.asarray(j_profile, dtype=np.float64), 0.0)
+    j = _paint_ellipse(em, R0, Z0, max(a, 0.3), max(kappa, 1.0), j_raw, rho)
+    total = float(np.sum(j) * em.dR * em.dZ)
+    if total > 0.0:
+        j *= abs(float(Ip)) / total
+    psi = _solve_painted(em, psi_ext, j)
+    geo = boundary_geometry(em, psi)
+    if geo is None:
+        geo = _fallback_geo(em, psi, R0, Z0, a, kappa)
+    for _ in range(max(int(n_iter) - 1, 0)):
+        painted, total = _paint(em, psi, geo, j_raw, rho)
+        if total <= 0.0:
+            painted = _paint_ellipse(em, geo.R_geo, geo.Z_axis, geo.a, geo.kappa, j_raw, rho)
+            total = float(np.sum(painted) * em.dR * em.dZ)
+        if total <= 0.0:
+            break
+        j = painted * (abs(float(Ip)) / total)
+        psi = _solve_painted(em, psi_ext, j)
+        new = boundary_geometry(em, psi)
+        if new is None:
+            break
+        geo = new
+    geo.j = j
+    geo.psi = psi
+    geo.confined = bool(geo.a > 0.1 and np.isfinite(geo.Rmin) and geo.Rmax > geo.Rmin)
+    return geo
+
+
+def _solve_painted(em: EMModel, psi_ext: np.ndarray, j: np.ndarray) -> np.ndarray:
+    psi_bnd = np.array(psi_ext, copy=True)
+    psi_bnd[em.bnd_i, em.bnd_j] = psi_ext[em.bnd_i, em.bnd_j] + plasma_boundary_psi(em, j)
+    return solve_gs(em, j, psi_bnd)
+
+
+def _fallback_geo(em, psi_ext, R0, Z0, a, kappa) -> EqResult:
+    return EqResult(
+        psi=psi_ext, R_axis=R0, Z_axis=Z0, Rmin=R0 - a, Rmax=R0 + a,
+        a=a, kappa=kappa, R_geo=R0, diverted=False, psi_b=0.0, psi_a=1.0,
+        confined=False, j=np.zeros_like(psi_ext),
+    )
+
+
+def _paint_ellipse(em, R0, Z0, a, kappa, j_raw, rho) -> np.ndarray:
+    rho_g = np.sqrt(
+        ((em.RR - R0) / max(a, 0.2)) ** 2 + ((em.ZZ - Z0) / max(kappa * a, 0.2)) ** 2
+    )
+    inside = (rho_g <= 1.0) & em.inside
+    return np.where(inside, np.interp(np.clip(rho_g, 0, 1), rho, j_raw), 0.0)
+
+
+def wall_midplane(em: EMModel) -> tuple[float, float]:
+    """Inboard and outboard limiter radius at Z = 0."""
+    R = np.r_[em.limiter_R, em.limiter_R[0]]
+    Z = np.r_[em.limiter_Z, em.limiter_Z[0]]
+    hits = []
+    for i in range(R.size - 1):
+        z1, z2 = float(Z[i]), float(Z[i + 1])
+        if (z1 - 0.0) * (z2 - 0.0) > 0.0 and z1 != 0.0:
+            continue
+        if z2 == z1:
+            if abs(z1) < 1e-6:
+                hits.extend((float(R[i]), float(R[i + 1])))
+            continue
+        t = (0.0 - z1) / (z2 - z1)
+        if 0.0 <= t <= 1.0:
+            hits.append(float(R[i] + t * (R[i + 1] - R[i])))
+    if len(hits) < 2:
+        return 4.05, 8.20
+    return float(min(hits)), float(max(hits))
+
+
+def limited_position(em: EMModel, I_cond: np.ndarray, Ip: float, li: float = 0.9,
+                     beta_p: float = 0.2) -> tuple[float, float, float, float]:
+    """Inboard- or outboard-limited (R, Z, a, kappa) from the Shafranov field.
+
+    The breakdown and early ramp do not have a midplane null. The plasma sits
+    where the coil B_Z balances the hoop force, and the limiter takes the rest.
+    Z stays on the midplane until the free-boundary solve is in charge.
+    """
+    from cedes.constants import MU0
+    from cedes.dina.machine import br_bz, psi_conductors
+
+    rin, rout = wall_midplane(em)
+    psi = psi_conductors(em, I_cond)
+    _br, bz = br_bz(em, psi)
+    j = int(np.argmin(np.abs(em.Z)))
+    bz_row = bz[:, j]
+
+    def bz_at(R: float) -> float:
+        return float(np.interp(R, em.R, bz_row))
+
+    def breq(R: float, a: float) -> float:
+        ln = np.log(8.0 * R / max(a, 0.15)) + float(beta_p) + 0.5 * float(li) - 1.5
+        return -(MU0 * max(float(Ip), 1.0)) / (4.0 * np.pi * R) * ln
+
+    a_hi = max(0.45 * (rout - rin), 0.5)
+    trials = []
+    for a in np.linspace(0.35, a_hi, 36):
+        for side, R in (("in", rin + a), ("out", rout - a)):
+            if R - a < rin - 0.05 or R + a > rout + 0.05:
+                continue
+            gap = bz_at(R) - breq(R, a)
+            trials.append((abs(gap), gap, side, float(R), float(a)))
+    if not trials:
+        return 0.5 * (rin + rout), 0.0, 1.0, 1.0
+    # Prefer a true root (gap changes sign) on the inboard family.
+    inboard = [t for t in trials if t[2] == "in"]
+    chosen = None
+    for u, v in zip(inboard, inboard[1:]):
+        if u[1] == 0.0 or u[1] * v[1] < 0.0:
+            w = abs(v[1]) / max(abs(u[1]) + abs(v[1]), 1e-12)
+            a = w * u[4] + (1.0 - w) * v[4]
+            R = rin + a
+            chosen = (R, a)
+            break
+    if chosen is None:
+        # No root: the vertical field is stronger than the hoop force on every
+        # inboard circle, so the plasma rests on the inner limiter at minimum a,
+        # unless every residual is outward, in which case it rests on the outer wall.
+        if inboard and max(t[1] for t in inboard) < 0.0:
+            a = 0.35
+            chosen = (rin + a, a)
+        elif inboard and min(t[1] for t in inboard) > 0.0:
+            a = min(1.6, 0.45 * (rout - rin))
+            chosen = (rout - a, a)
+        else:
+            _err, _gap, _side, R, a = min(trials, key=lambda t: t[0])
+            chosen = (R, a)
+    R, a = chosen
+    return float(R), 0.0, float(np.clip(a, 0.3, 2.4)), 1.05
+
+
+def field_null(em: EMModel, I_cond: np.ndarray) -> tuple[float, float, float]:
+    """(R, Z, minor radius to the wall) at the poloidal-field null inside the wall."""
+    from cedes.dina.machine import br_bz
+    psi = psi_conductors(em, I_cond)
+    br, bz = br_bz(em, psi)
+    b2 = br ** 2 + bz ** 2
+    region = em.inside & (em.RR > 4.2) & (em.RR < 8.2) & (np.abs(em.ZZ) < 3.5)
+    if not np.any(region):
+        region = em.inside
+    b2 = np.where(region, b2, 1e30)
+    k = int(np.argmin(b2))
+    i, j = np.unravel_index(k, b2.shape)
+    r0 = float(em.R[i])
+    z0 = float(em.Z[j])
+    a = _distance_to_wall(r0, z0, em.limiter_R, em.limiter_Z)
+    return r0, z0, float(np.clip(a, 0.3, 2.5))
+
+
+def _distance_to_wall(r0, z0, Rw, Zw) -> float:
+    r = np.r_[Rw, Rw[0]]
+    z = np.r_[Zw, Zw[0]]
+    dmin = 1e9
+    for i in range(r.size - 1):
+        dr = r[i + 1] - r[i]
+        dz = z[i + 1] - z[i]
+        L2 = dr * dr + dz * dz
+        if L2 <= 0.0:
+            continue
+        t = np.clip(((r0 - r[i]) * dr + (z0 - z[i]) * dz) / L2, 0.0, 1.0)
+        dmin = min(dmin, float(np.hypot(r0 - (r[i] + t * dr), z0 - (z[i] + t * dz))))
+    return dmin
+
+
+def operator_check(em: EMModel) -> float:
+    """Relative error of Δ* against the filament Green's function at the axis."""
+    from cedes.constants import MU0
+    R0, Z0, a = 6.2, 0.0, 1.2
+    rho2 = ((em.RR - R0) / a) ** 2 + (em.ZZ / a) ** 2
+    mask = (rho2 <= 1.0) & em.inside
+    j = np.where(mask, 1.0, 0.0)
+    total = float(np.sum(j) * em.dR * em.dZ)
+    Ip = 1.0e6
+    j *= Ip / max(total, 1.0)
+    psi_ext = np.zeros_like(j)
+    add = plasma_boundary_psi(em, j)
+    psi_ext[em.bnd_i, em.bnd_j] = add
+    psi = solve_gs(em, j, psi_ext)
+    i = int(np.argmin(np.abs(em.R - R0)))
+    j0 = int(np.argmin(np.abs(em.Z - Z0)))
+    # Direct sum of cell Green's functions at the axis.
+    dA = em.dR * em.dZ
+    from cedes.machine.greens import greens_psi
+    inside = np.argwhere(j > 0.0)
+    step = 400
+    acc = 0.0
+    Rc = em.R[inside[:, 0]]
+    Zc = em.Z[inside[:, 1]]
+    Ic = j[inside[:, 0], inside[:, 1]] * dA
+    for s in range(0, Rc.size, step):
+        e = min(s + step, Rc.size)
+        g = greens_psi(em.R[i], em.Z[j0], Rc[s:e], Zc[s:e])
+        acc += float(np.sum(g * Ic[s:e]))
+    gs = float(psi[i, j0])
+    del MU0
+    if abs(acc) < 1e-8:
+        return 1.0
+    return abs(gs - acc) / abs(acc)
