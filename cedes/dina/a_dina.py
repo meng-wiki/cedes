@@ -376,7 +376,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         machine: str = MACHINE, impurity: str = IMPURITY, nR: int = 49, nZ: int = 97,
         history_dt: float = 0.0, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter",
         checkpoint_at: float | None = None, restart: str | None = None,
-        div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False) -> dict:
+        div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False,
+        ptoke0_eu_m: float = 0.50) -> dict:
     out = Path(out_dir)
     sc = load_scenario(scenario)
     if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) != 0:
@@ -536,7 +537,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         from cedes.dina.ptoke import _paint_ellipse, _solve_painted, boundary_geometry, current_center
         from cedes.dina.ptoke import EqResult
         Ip = 1.0e3
-        R0, Z0, a0 = 5.88, 0.0, 0.50
+        # 上游 read_data_c 写 r0 = 588、eu = 160 cm（n_matlab_kav.f:2555, 2612），ptoke0 在半径 eu 的圆盘里放电流（neqm.f:53-73）；0.50 是原来的取值，15MA 仍用它。
+        R0, Z0, a0 = 5.88, 0.0, float(ptoke0_eu_m)
         rho, enc, te, ti, nD, nT, nHe = _init_profiles(Ip, 2.0, 2.0, _target_density(sc, t, "n_d"), 0.0)
         jg = _paint_ellipse(em, R0, Z0, a0, 1.0, j_of_ienc(rho, enc, a0, 1.0), rho)
         tot = float(np.sum(jg) * em.dR * em.dZ)
@@ -892,6 +894,7 @@ def main(argv=None) -> None:
     p.add_argument("--div-gap", choices=("clip", "upstream"), default="upstream")
     p.add_argument("--g5-sep", action="store_true")
     p.add_argument("--paint-frac", action="store_true")
+    p.add_argument("--ptoke0-eu", type=float, default=0.50)
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -899,6 +902,7 @@ def main(argv=None) -> None:
         nR=args.nR, nZ=args.nZ, dina_root=args.dina,
         checkpoint_at=args.checkpoint, restart=args.restart,
         div_gap=args.div_gap, g5_sep=args.g5_sep, paint_frac=args.paint_frac,
+        ptoke0_eu_m=args.ptoke0_eu,
     )
 
 
