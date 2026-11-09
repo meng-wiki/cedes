@@ -394,6 +394,17 @@ def _upstream_tpl_A(t_new: float) -> float | None:
     return None
 
 
+def _upstream_seed(em, I, trial, found, jg):
+    from cedes.dina.ptoke import current_center
+    if found is None:
+        return None
+    # 上游给定段每步 ptoke0 留下 psi = pspl + psext、psi_g = psi（neqm.f:227, 230），切换那次 ptoke1 从它起步（neq0_sep_lim_32.f:93, 96, 2733, 2736）。
+    found.j = jg
+    found.confined = True
+    found.r_cur, found.z_cur = current_center(em, jg)
+    return trial, trial - psi_conductors(em, I), found
+
+
 def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         out_dir: str | Path = "runs/iter_dina_py", scenario: str = SCENARIO,
         machine: str = MACHINE, impurity: str = IMPURITY, nR: int = 49, nZ: int = 97,
@@ -628,6 +639,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 held_g12[1] = float(saved_hold[1])
             print(f"restored checkpoint at {t:.3f}s  Ip={Ip/1e6:.3f} MA", flush=True)
 
+        seed_prev = None
         while t < t_end_s - 1e-12:
             if t < t_2d - 1e-12:
                 dt = min(dt_early, t_2d - t, t_end_s - t)
@@ -791,6 +803,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     jg *= abs(Ip) / tot
                 trial = _solve_painted(em, psi_conductors(em, I), jg)
                 found = boundary_geometry(em, trial)
+                if ip_given is not None and t + dt < 1.2:
+                    seed_prev = (trial, found, jg)
                 if found is not None and found.a > 0.3 and t + dt >= 1.2:
                     geo = found
                     geo.j = jg
@@ -805,6 +819,17 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     geo.r_cur, geo.z_cur = current_center(em, geo.j)
             else:
                 eq_mode = "free"
+                if ip_given is not None and seed_prev is not None:
+                    got = _upstream_seed(em, I, *seed_prev)
+                    seed_prev = None
+                    if got is not None:
+                        psi, psi_pl, geo = got
+                        print(
+                            f"seed {t + dt:.3f}s  a={geo.a:.3f} Rmin={geo.Rmin:.3f} Rmax={geo.Rmax:.3f} psi_b={geo.psi_b:.4f} diverted={geo.diverted}",
+                            flush=True,
+                        )
+                    else:
+                        print(f"seed {t + dt:.3f}s  none", flush=True)
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,

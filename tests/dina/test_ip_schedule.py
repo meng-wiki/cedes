@@ -62,3 +62,8 @@ def test_step_prescribed_ip_holds_current_and_conductor_residual():
         ip_new, 0.0, psi_c_old, 0.0,
     )
     assert float(np.max(np.abs(resid_c))) <= 1.0e-9 * float(np.max(np.abs(psi_c_old)))
+
+
+def test_upstream_seed_none_without_boundary():
+    # (e) found is None returns before em, I, trial, or jg are used.
+    assert a_dina._upstream_seed(None, None, None, None, None) is None
