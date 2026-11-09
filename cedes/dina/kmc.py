@@ -101,6 +101,10 @@ class KMC:
         self.vs_out = None
         self.output_sign = 1.0
         self.v_hold = np.zeros(11, dtype=np.float64)
+        self.last_ff = np.zeros(11, dtype=np.float64)
+        self.last_fb = np.zeros(11, dtype=np.float64)
+        self.last_terminal = np.zeros(11, dtype=np.float64)
+        self.ff_rail = np.zeros(11, dtype=bool)
         self.tdiv = None
         self.sat_count = np.zeros(11, dtype=np.float64)
         self.n_step = 0
@@ -179,6 +183,11 @@ class KMC:
         cmd = fb + volt
         cmd = self._current_limit(cmd, i_ma)
         terminal = self._slew(cmd * self.turns, dt)
+        # Write-only record of this step. Nothing below reads these four.
+        self.last_ff = np.array(volt, dtype=np.float64, copy=True)
+        self.last_fb = np.array(fb, dtype=np.float64, copy=True)
+        self.last_terminal = np.array(terminal, dtype=np.float64, copy=True)
+        self.ff_rail = np.abs(volt * self.turns) >= self.vmax * 0.999
         per = terminal / np.maximum(self.turns, 1.0)
         vs = self.vs.step(z_cur, float(I[11]) / 1.0e6, t, Ip, enabled=True)
         self.vs_out = vs

@@ -269,6 +269,19 @@ def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, q
     row["P_oh"] = float(d.get("P_oh", float("nan")))
     row["P_ech"] = float(d.get("P_ech", float("nan")))
     row["E_loop"] = float(d.get("E_loop", float("nan")))
+    # 55 columns after E_loop. Old names and order stay as they are.
+    ff = np.asarray(d.get("last_ff", np.zeros(11)), dtype=np.float64)
+    fb = np.asarray(d.get("last_fb", np.zeros(11)), dtype=np.float64)
+    term = np.asarray(d.get("last_terminal", np.zeros(11)), dtype=np.float64)
+    ffrail = np.asarray(d.get("ff_rail", np.zeros(11)))
+    ic = np.asarray(d.get("I_c", np.zeros(11)), dtype=np.float64)
+    nturn = np.asarray(d.get("turns11", np.ones(11)), dtype=np.float64)
+    for k in range(11):
+        row[f"I_c{k}"] = float(ic[k]) if k < ic.size else 0.0
+        row[f"Vff_{k}"] = float(nturn[k] * ff[k]) if k < ff.size and k < nturn.size else 0.0
+        row[f"Vfb_{k}"] = float(nturn[k] * fb[k]) if k < fb.size and k < nturn.size else 0.0
+        row[f"Vterm_{k}"] = float(term[k]) if k < term.size else 0.0
+        row[f"ffrail_{k}"] = int(bool(ffrail[k])) if k < ffrail.size else 0
     return row
 
 
@@ -392,6 +405,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         "unit_check": units,
         "gs_axis_error": err,
         "stopped": None,
+        "history_dt": float(history_dt),
     }
 
     out.mkdir(parents=True, exist_ok=True)
@@ -401,6 +415,12 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     np.savez(out / "kmc_vs.npz", **kmc_mats)
     kmc = KMC(kmc_mats, sc)
     z_state = {"z": 0.0, "v": 0.0, "i": 0.0, "dz": 0.0, "gain": 0.0, "n": 0, "resid": 0.0}
+    z_state["last_ff"] = np.zeros(11, dtype=np.float64)
+    z_state["last_fb"] = np.zeros(11, dtype=np.float64)
+    z_state["last_terminal"] = np.zeros(11, dtype=np.float64)
+    z_state["ff_rail"] = np.zeros(11, dtype=bool)
+    z_state["I_c"] = np.array(I[:11], copy=True)
+    z_state["turns11"] = np.array(kmc.turns, copy=True)
     held_g12 = [0.0, 0.0]
     R_vs = _resistances(em, sc, 4.0)
     meta["tau_VS3_s"] = float(em.M[11, 11] / R_vs[11]) if R_vs[11] else float("nan")
@@ -422,6 +442,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         nonlocal next_rec
         if t + 1e-9 < next_rec and rows:
             return
+        # The row is stamped after the circuit step, so I_c is the current at t_s.
+        z_state["I_c"] = np.array(I[:11], copy=True)
         z_state["eq_mode"] = eq_mode
         z_state["zhib"] = float(zhib)
         z_state["tau_e"] = float(tau_e)
@@ -457,6 +479,12 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         z_state["v1"] = float(kmc.vs_out.v_vs1) if kmc.vs_out is not None else float("nan")
         z_state["v3t"] = float(kmc.vs_out.v_vs3) if kmc.vs_out is not None else float("nan")
         z_state["tdiv"] = float("nan") if kmc.vs.tdiv is None else float(kmc.vs.tdiv)
+        z_state["last_ff"] = np.array(kmc.last_ff, copy=True)
+        z_state["last_fb"] = np.array(kmc.last_fb, copy=True)
+        z_state["last_terminal"] = np.array(kmc.last_terminal, copy=True)
+        z_state["ff_rail"] = np.array(kmc.ff_rail, copy=True)
+        z_state["I_c"] = np.array(I[:11], copy=True)
+        z_state["turns11"] = np.array(kmc.turns, copy=True)
         V = np.zeros(em.n_cond, dtype=np.float64)
         V[:12] = cmd
         return V
