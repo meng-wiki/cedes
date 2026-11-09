@@ -30,7 +30,7 @@ from cedes.constants import E_CHARGE, MU0
 from cedes.dina.circuit import flux_residual, step_conductors, step_prescribed_ip, step_with_plasma
 from cedes.dina.kmc import KMC
 from cedes.dina.machine import br_bz, build_em, mutual_plasma, psi_conductors
-from cedes.dina.ptoke import field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
+from cedes.dina.ptoke import core_mask, field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
 from cedes.dina.transport import (
     N_RHO,
     bohm_gyrobohm,
@@ -120,6 +120,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
     resid = 0.0
     psi_pl_prev = np.array(psi_pl, copy=True)
     n_outer = 0
+    mask_prev = None
     for k in range(200 if switch else 50):
         if k >= 10 and not switch:
             eps *= 1.5
@@ -144,12 +145,32 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             r_p = 0.0
             scale = max(float(np.max(np.abs(psi_c))), 1.0)
             resid = float(np.max(np.abs(rc))) / scale
+        if switch:
+            mask = core_mask(em, psi, geo.psi_b, geo.R_axis, geo.Z_axis, geo.z_lo, geo.z_hi)
+            if mask is None:
+                mask = (psi >= geo.psi_b) & em.inside
         psi, psi_pl, geo, _j = picard_update(
             em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze, frac,
         )
         span = np.abs(psi_pl) + 1.0e-3 * float(np.max(np.abs(psi_pl))) + 1.0e-12
         dpsi = float(np.max(np.abs(psi_pl - psi_pl_prev) / span))
         dI = float(np.max(np.abs(I_new - I)) / max(float(np.max(np.abs(I_new))), 1.0))
+        if switch:
+            from scipy.ndimage import binary_dilation
+            i_m, j_m = np.unravel_index(int(np.argmax(np.abs(psi_pl - psi_pl_prev) / span)), psi_pl.shape)
+            if mask_prev is None:
+                n_in = n_out = near = -1
+            else:
+                flip = mask ^ mask_prev
+                n_in = int(np.count_nonzero(mask & ~mask_prev))
+                n_out = int(np.count_nonzero(mask_prev & ~mask))
+                near = int(binary_dilation(flip, structure=np.ones((3, 3), dtype=bool))[i_m, j_m])
+            loc = (
+                f"swloc k={k + 1} R={float(em.R[i_m]):.4f} Z={float(em.Z[j_m]):.4f} i={i_m} j={j_m} "
+                f"in={int(mask[i_m, j_m])} near={near} ncell={int(np.count_nonzero(mask))} "
+                f"nin={n_in} nout={n_out} limR={float(geo.lim_R):.4f} limZ={float(geo.lim_Z):.4f}"
+            )
+            mask_prev = mask
         psi_pl_prev = np.array(psi_pl, copy=True)
         I = I_new
         Ip = float(Ip_new)
@@ -157,6 +178,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         if switch:
             # 上游切换那次 ptoke1 循环不改 eps2（1e-5），最多 200 次（n_matlab_kav.f:849, 872, 2529）；之后的时间步才放宽（:1601）。
             print(f"switch k={n_outer} dpsi={dpsi:.3e} dI={dI:.3e} eps={eps:.1e}", flush=True)
+            print(loc, flush=True)
         if k >= 1 and dpsi < eps and dI < eps:
             break
     else:
