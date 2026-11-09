@@ -38,6 +38,7 @@ from cedes.dina.transport import (
     chi_ohmic_scaled,
     coppi_tang,
     diffuse_current,
+    edge_conduction_power,
     energy_step,
     hmode_threshold_mw,
     internal_inductance,
@@ -49,6 +50,7 @@ from cedes.dina.transport import (
     rho_grid,
     scale_to_average,
     shell_dV,
+    tau_conductive,
     tau_goldston,
     tau_ohmic_neo,
     update_zhib,
@@ -288,6 +290,8 @@ def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, q
         row[f"Vfb_{k}"] = float(nturn[k] * fb[k]) if k < fb.size and k < nturn.size else 0.0
         row[f"Vterm_{k}"] = float(term[k]) if k < term.size else 0.0
         row[f"ffrail_{k}"] = int(bool(ffrail[k])) if k < ffrail.size else 0
+    row["P_cond"] = float(d.get("P_cond", float("nan")))
+    row["tau_cond"] = float(d.get("tau_cond", float("nan")))
     return row
 
 
@@ -434,6 +438,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     zhib = 0.45
     tau_e = float("nan")
     tau_oh = float("nan")
+    p_cond = float("nan")
+    tau_cond = float("nan")
     e_loop = float("nan")
     eq_mode = "vacuum"
     p_oh_step = float("nan")
@@ -454,6 +460,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         z_state["zhib"] = float(zhib)
         z_state["tau_e"] = float(tau_e)
         z_state["tau_oh"] = float(tau_oh)
+        z_state["P_cond"] = float(p_cond)
+        z_state["tau_cond"] = float(tau_cond)
         z_state["bt"] = float(bt)
         z_state["g1_ref"] = _gap_ref_m(sc, "g1", t)
         z_state["g2_ref"] = _gap_ref_m(sc, "g2", t)
@@ -680,9 +688,13 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     tau_e = thermal / p_oh
                 if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) == 0 and not hmode and np.isfinite(tau_oh_step):
                     tau_oh = float(tau_oh_step)
+                    p_ce = edge_conduction_power(rho, te, charge.ne, chi_e, R0, a0, kappa, t_edge)
+                    p_ci = edge_conduction_power(rho, ti, charge.ni, chi_i, R0, a0, kappa, t_edge)
+                    p_cond = p_ce + p_ci
+                    tau_cond = tau_conductive(thermal, p_ce, p_ci, tau_oh)
                     # Upstream updates zhib only for ntay > 1. W_prev stays 0 through break_new.
                     if W_prev > 0.0 and p_oh > 0.0 and tau_oh > 0.0:
-                        zhib = update_zhib(zhib, tau_e, tau_oh)
+                        zhib = update_zhib(zhib, tau_cond, tau_oh)
                 dW = (thermal - W_prev) / dt if W_prev > 0.0 else 0.0
                 W_prev = thermal
                 p_sep = p_oh + p_e + p_i - rad - dW

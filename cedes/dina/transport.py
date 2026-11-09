@@ -308,6 +308,43 @@ def update_zhib(zhib, tau_e, tau_oh) -> float:
     return float(0.5 * (z0 + updated))
 
 
+def edge_conduction_power(rho, T, n, chi, R, a, kappa, t_edge) -> float:
+    """Conductive power in W through the last face of ``_conduction_step``.
+
+    Same face conductance as ``_conduction_step`` on the nodal volumes of
+    ``energy_step``. Evaluated on the post-step ``T``, which is the flux of the
+    last implicit substep.
+    """
+    rho = np.asarray(rho, dtype=np.float64)
+    T = np.asarray(T, dtype=np.float64)
+    n = np.asarray(n, dtype=np.float64)
+    chi = np.asarray(chi, dtype=np.float64)
+    dV = shell_dV(R, kappa, a, rho)
+    vol = np.zeros_like(rho)
+    vol[0] = 0.5 * dV[0]
+    vol[-1] = 0.5 * dV[-1]
+    vol[1:-1] = 0.5 * (dV[:-1] + dV[1:])
+    i = int(rho.size - 2)
+    drho = float(rho[1] - rho[0])
+    surf = vol[i] / max(float(a) * drho, 1e-8)
+    n_f = 0.5 * (n[i] + n[i + 1])
+    chi_f = 0.5 * (chi[i] + chi[i + 1])
+    G = max(n_f, 1.0) * E_CHARGE * max(chi_f, 1e-5) * surf / max(float(a), 1e-3)
+    return float(G * (float(T[i]) - float(t_edge)))
+
+
+def tau_conductive(W, p_cond_e, p_cond_i, tau_oh) -> float:
+    """``tene = wen2 / (welt + wiot + 1e-8)``, ``tene <= 0 -> tepr``.
+
+    ``dop_imp_new.f:459, 688-691``. ``1e-8`` MW is 0.01 W. The 10 s cap stays
+    in ``update_zhib``.
+    """
+    tene = float(W) / (float(p_cond_e) + float(p_cond_i) + 0.01)
+    if tene <= 0.0:
+        return float(tau_oh)
+    return float(tene)
+
+
 def coppi_tang(rho, te, ne, q95, R, a, Bt, p_tot, zeff, h_mode: bool) -> tuple[np.ndarray, np.ndarray]:
     """Coppi–Tang χ, m²/s, with the H-mode pedestal factor and ``coef_kessel``.
 
