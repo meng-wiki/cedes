@@ -1,5 +1,7 @@
 """Plasma current follows the upstream table only when asked. The default is the circuit."""
 
+import inspect
+
 import numpy as np
 
 from cedes.dina import a_dina
@@ -67,3 +69,10 @@ def test_step_prescribed_ip_holds_current_and_conductor_residual():
 def test_upstream_seed_none_without_boundary():
     # (e) found is None returns before em, I, trial, or jg are used.
     assert a_dina._upstream_seed(None, None, None, None, None) is None
+
+
+def test_switch_parameter_defaults_false():
+    # (f) the 1.200 s handover keeps eps fixed only when the caller sets switch.
+    for fn in (a_dina._one_equil, a_dina.equil_step):
+        param = inspect.signature(fn).parameters["switch"]
+        assert param.default is False

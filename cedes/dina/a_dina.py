@@ -113,14 +113,15 @@ def _ellipse_zcur_live(t_next: float, dt_max: float, t_vs_on: float) -> bool:
 
 
 def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs, freeze, frac=False, ip_fixed=None):
+               psi_c, psi_p, li, rp, ibs, freeze, frac=False, ip_fixed=None,
+               switch=False):
     """One outer iteration with the topology decision held fixed."""
     eps = 1.0e-5
     resid = 0.0
     psi_pl_prev = np.array(psi_pl, copy=True)
     n_outer = 0
-    for k in range(50):
-        if k >= 10:
+    for k in range(200 if switch else 50):
+        if k >= 10 and not switch:
             eps *= 1.5
         lp = _lp(geo.R_geo, geo.a, li)
         Mp = mutual_plasma(em, geo.j, max(abs(float(Ip)), 1.0))
@@ -153,6 +154,9 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         I = I_new
         Ip = float(Ip_new)
         n_outer = k + 1
+        if switch:
+            # 上游切换那次 ptoke1 循环不改 eps2（1e-5），最多 200 次（n_matlab_kav.f:849, 872, 2529）；之后的时间步才放宽（:1601）。
+            print(f"switch k={n_outer} dpsi={dpsi:.3e} dI={dI:.3e} eps={eps:.1e}", flush=True)
         if k >= 1 and dpsi < eps and dI < eps:
             break
     else:
@@ -161,7 +165,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
 
 
 def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs, frac=False, ip_fixed=None):
+               psi_c, psi_p, li, rp, ibs, frac=False, ip_fixed=None, switch=False):
     """Circuit solve and one Picard update, repeated until the flux and the current settle.
 
     The topology (limited or diverted) is taken from the incoming flux and held
@@ -186,6 +190,7 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             I, Ip, psi, psi_pl, geo, n_outer, resid = _one_equil(
                 em, snap[0], snap[1], V, resistance, dt, snap[2], snap[3], snap[4],
                 j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze, frac, ip_fixed,
+                switch=switch,
             )
         except RuntimeError:
             if attempt == 1:
@@ -819,6 +824,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     geo.r_cur, geo.z_cur = current_center(em, geo.j)
             else:
                 eq_mode = "free"
+                switch = ip_given is not None and seed_prev is not None
                 if ip_given is not None and seed_prev is not None:
                     got = _upstream_seed(em, I, *seed_prev)
                     seed_prev = None
@@ -833,6 +839,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,
+                    switch=switch,
                 )
             if enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
