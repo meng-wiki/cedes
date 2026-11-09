@@ -105,6 +105,12 @@ def _lp(R, a, li) -> float:
     return float(MU0 * float(R) * (np.log(8.0 * float(R) / max(float(a), 1.0e-3)) - 2.0 + 0.5 * float(li)))
 
 
+def _ellipse_zcur_live(t_next: float, dt_max: float, t_vs_on: float) -> bool:
+    # VS reads z and its unit-delayed z_ud, so a value stamped at t_next
+    # can enter an open VS input within two steps.
+    return t_next + 2.0 * dt_max > t_vs_on
+
+
 def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                psi_c, psi_p, li, rp, ibs, freeze, frac=False):
     """One outer iteration with the topology decision held fixed."""
@@ -751,6 +757,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     n_outer, resid = 1, 0.0
                 if found is not None and found.a > 0.3 and t + dt >= 1.2:
                     n_outer, resid = 1, 0.0
+                if _ellipse_zcur_live(t + dt, max(dt_early, dt_2d), kmc.vs.t_2d):
+                    geo.r_cur, geo.z_cur = current_center(em, geo.j)
             else:
                 eq_mode = "free"
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
