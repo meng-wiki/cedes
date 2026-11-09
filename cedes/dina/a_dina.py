@@ -51,7 +51,6 @@ from cedes.dina.transport import (
     scale_to_average,
     shell_dV,
     tau_conductive,
-    tau_goldston,
     tau_ohmic_neo,
     update_zhib,
     volume_average,
@@ -655,11 +654,9 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 elif int(sc.bohm_gbohm) == 0 and int(sc.key_t11) == 0:
                     dV_go = shell_dV(R0, kappa, a0, rho)
                     ne_bar_go = volume_average(charge.ne, dV_go)
-                    pair = charge.ne * te + charge.ni * ti
-                    w_go = 1.5 * E_CHARGE * float(np.sum(0.5 * (pair[:-1] + pair[1:]) * dV_go))
-                    tau_go = tau_goldston(Ip, R0, a0, kappa, w_go)
-                    chi_e, chi_i = chi_ohmic_scaled(rho, a0, zhib, tau_go)
                     tau_oh_step = tau_ohmic_neo(ne_bar_go / 1.0e20, Ip, R0, a0, kappa, bt)
+                    # ENIT reads tego from /en25/, which DOPP_c fills with teoh (dop_imp_new.f:149, 581-582).
+                    chi_e, chi_i = chi_ohmic_scaled(rho, a0, zhib, tau_oh_step)
                 else:
                     raise NotImplementedError(
                         f"bohm_gbohm={sc.bohm_gbohm} key_t11={sc.key_t11} is not implemented"
