@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from cedes.constants import E_CHARGE, MU0
-from cedes.dina.circuit import flux_residual, step_conductors, step_with_plasma
+from cedes.dina.circuit import flux_residual, step_conductors, step_prescribed_ip, step_with_plasma
 from cedes.dina.kmc import KMC
 from cedes.dina.machine import br_bz, build_em, mutual_plasma, psi_conductors
 from cedes.dina.ptoke import field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
@@ -113,7 +113,7 @@ def _ellipse_zcur_live(t_next: float, dt_max: float, t_vs_on: float) -> bool:
 
 
 def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs, freeze, frac=False):
+               psi_c, psi_p, li, rp, ibs, freeze, frac=False, ip_fixed=None):
     """One outer iteration with the topology decision held fixed."""
     eps = 1.0e-5
     resid = 0.0
@@ -124,14 +124,25 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             eps *= 1.5
         lp = _lp(geo.R_geo, geo.a, li)
         Mp = mutual_plasma(em, geo.j, max(abs(float(Ip)), 1.0))
-        I_new, Ip_new, _pc, _pp = step_with_plasma(
-            em.M, resistance, I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
-        )
-        rc, r_p = flux_residual(
-            em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
-        )
-        scale = max(float(np.max(np.abs(psi_c))), 1.0)
-        resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
+        if ip_fixed is None:
+            I_new, Ip_new, _pc, _pp = step_with_plasma(
+                em.M, resistance, I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
+            )
+            rc, r_p = flux_residual(
+                em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
+            )
+            scale = max(float(np.max(np.abs(psi_c))), 1.0)
+            resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
+        else:
+            I_new, Ip_new, _pc, _pp = step_prescribed_ip(
+                em.M, resistance, I, V, dt, Mp, lp, float(ip_fixed), psi_c,
+            )
+            rc, _rp = flux_residual(
+                em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
+            )
+            r_p = 0.0
+            scale = max(float(np.max(np.abs(psi_c))), 1.0)
+            resid = float(np.max(np.abs(rc))) / scale
         psi, psi_pl, geo, _j = picard_update(
             em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze, frac,
         )
@@ -150,7 +161,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
 
 
 def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs, frac=False):
+               psi_c, psi_p, li, rp, ibs, frac=False, ip_fixed=None):
     """Circuit solve and one Picard update, repeated until the flux and the current settle.
 
     The topology (limited or diverted) is taken from the incoming flux and held
@@ -174,7 +185,7 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         try:
             I, Ip, psi, psi_pl, geo, n_outer, resid = _one_equil(
                 em, snap[0], snap[1], V, resistance, dt, snap[2], snap[3], snap[4],
-                j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze, frac,
+                j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze, frac, ip_fixed,
             )
         except RuntimeError:
             if attempt == 1:
@@ -371,13 +382,29 @@ def _unit_check(em, sc) -> dict:
     }
 
 
+# read_data_c 的 tpl = 1、tay = 2（n_matlab_kav.f:2610, 2431），t_end = 1200、tt_br = 101.99（:265, 267），tpl_imp = tpl + 100、nsteps = tt_br/tay（:293, 414-416），每步加 d_tpl（:507-514），切换那一步 :690-692，next = 1 时 tpl_cal 再保持一步（ndop1_new2_400.f:434）。
+def _upstream_tpl_A(t_new: float) -> float | None:
+    k = round((float(t_new) - 1.100) / 0.002) + 1
+    if abs(float(t_new) - (1.100 + 0.002 * (k - 1))) >= 1.0e-9:
+        return None
+    if 1 <= k <= 50:
+        return 1000.0 + 2000.0 * (k - 1)
+    if k == 51 or k == 52:
+        return 101000.0
+    return None
+
+
 def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         out_dir: str | Path = "runs/iter_dina_py", scenario: str = SCENARIO,
         machine: str = MACHINE, impurity: str = IMPURITY, nR: int = 49, nZ: int = 97,
         history_dt: float = 0.0, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter",
         checkpoint_at: float | None = None, restart: str | None = None,
         div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False,
-        ptoke0_eu_m: float = 0.50) -> dict:
+        ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit") -> dict:
+    if ip_schedule not in ("circuit", "upstream"):
+        raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
+    if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
+        raise ValueError("ip_schedule upstream requires dt_early of 2 ms")
     out = Path(out_dir)
     sc = load_scenario(scenario)
     if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) != 0:
@@ -744,14 +771,20 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             z_state["gap_hold"] = held_now
             z_state["sep_n"] = int(getattr(geo, "sep_n", 0))
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
+            ip_given = _upstream_tpl_A(t + dt) if ip_schedule == "upstream" else None
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
             if t + dt < 1.2 or not geo.diverted and geo.a <= 0.55 and t < 1.5:
                 eq_mode = "ellipse"
                 lp = _lp(geo.R_geo, geo.a, li)
                 Mp = mutual_plasma(em, geo.j, max(abs(Ip), 1.0))
-                I, Ip, psi_c, psi_p = step_with_plasma(
-                    em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
-                )[:4]
+                if ip_given is None:
+                    I, Ip, psi_c, psi_p = step_with_plasma(
+                        em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
+                    )[:4]
+                else:
+                    I, Ip, psi_c, psi_p = step_prescribed_ip(
+                        em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, ip_given, psi_c,
+                    )
                 jg = _paint_ellipse(em, geo.R_geo, geo.Z_axis, geo.a, max(geo.kappa, 1.0), np.maximum(jprof, 0.0), rho)
                 tot = float(np.sum(jg) * em.dR * em.dZ)
                 if tot > 0.0:
@@ -774,7 +807,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 eq_mode = "free"
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
-                    jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac,
+                    jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,
                 )
             if enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
@@ -895,6 +928,7 @@ def main(argv=None) -> None:
     p.add_argument("--g5-sep", action="store_true")
     p.add_argument("--paint-frac", action="store_true")
     p.add_argument("--ptoke0-eu", type=float, default=0.50)
+    p.add_argument("--ip-schedule", choices=("circuit", "upstream"), default="circuit")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -902,7 +936,7 @@ def main(argv=None) -> None:
         nR=args.nR, nZ=args.nZ, dina_root=args.dina,
         checkpoint_at=args.checkpoint, restart=args.restart,
         div_gap=args.div_gap, g5_sep=args.g5_sep, paint_frac=args.paint_frac,
-        ptoke0_eu_m=args.ptoke0_eu,
+        ptoke0_eu_m=args.ptoke0_eu, ip_schedule=args.ip_schedule,
     )
 
 

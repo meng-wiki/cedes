@@ -51,6 +51,21 @@ def step_with_plasma(M: np.ndarray, resistance: np.ndarray, I: np.ndarray,
     return i_new, ip_new, psi_c, psi_p
 
 
+def step_prescribed_ip(M: np.ndarray, resistance: np.ndarray, I: np.ndarray,
+                       voltage: np.ndarray, dt: float, mutual: np.ndarray,
+                       inductance: float, Ip_new: float,
+                       psi_c_old: np.ndarray) -> tuple[np.ndarray, float, np.ndarray, float]:
+    """上游 1.100–1.202 s 的 ``tpl`` 是给定的（``n_matlab_kav.f:514, 692``），线圈照样由电路解。"""
+    mutual = np.asarray(mutual, dtype=np.float64)
+    ip_new = float(Ip_new)
+    A = M + float(dt) * np.diag(resistance)
+    rhs = np.asarray(psi_c_old, dtype=np.float64) + float(dt) * voltage - mutual * ip_new
+    i_new = np.linalg.solve(A, rhs)
+    psi_c = M @ i_new + mutual * ip_new
+    psi_p = float(inductance) * ip_new + float(mutual @ i_new)
+    return i_new, ip_new, psi_c, psi_p
+
+
 def flux_residual(M, resistance, I, voltage, dt, mutual, inductance, resistance_p,
                   Ip, I_bootstrap, psi_c_old, psi_p_old):
     """How far the discrete circuit misses the stored flux. Zero when the step is exact."""
