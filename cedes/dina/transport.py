@@ -62,7 +62,7 @@ class Charge:
     q_line: np.ndarray
 
 
-def quasineutral(n_d, n_t, n_he, te, fractions: dict[str, float], imp_dir: str) -> Charge:
+def quasineutral(n_d, n_t, n_he, te, fractions: dict[str, float], imp_dir: str, z4: int = 10) -> Charge:
     """n_e = Σ Z n. Fractions multiply n_D + n_T, as in ``eni_imp_H.f``."""
     fuel = np.maximum(n_d + n_t, 0.0)
     rows = []
@@ -70,7 +70,7 @@ def quasineutral(n_d, n_t, n_he, te, fractions: dict[str, float], imp_dir: str) 
         ("Be", 4, fractions.get("Be", 0.0), False),
         ("W", 74, fractions.get("W", 0.0), False),
         ("Ar", 18, fractions.get("Ar", 0.0), False),
-        ("Ne", 10, fractions.get("Ne", 0.0), False),
+        ("Ne" if z4 == 10 else f"Z{z4}", int(z4), fractions.get("Ne", 0.0), False),
         ("He", 2, 0.0, True),
     )
     for name, znum, frac, is_he in species:

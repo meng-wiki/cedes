@@ -105,6 +105,7 @@ class DinaScenario:
     t_tran2d_s: float
     ics1_eob_A: float
     time_stop_s: float
+    z_imp4: int = 10
     waveforms: dict[str, Waveform] = field(default_factory=dict)
     gamma: dict[str, Waveform] = field(default_factory=dict)
     gap_points_m: np.ndarray | None = None
@@ -186,6 +187,28 @@ def _read_for002_kav(path: Path) -> tuple[float, float, int, float]:
         raise ValueError(f"for002_kav needs four numbers on the first numeric row: {path}")
     tay_ms, rs0_cm, key_t11, bt0_kG = rows[0][:4]
     return float(tay_ms), float(rs0_cm), int(key_t11), float(bt0_kG)
+
+
+_GAMMA_Z_FIXED = {
+    "gamma_z": 4,
+    "gamma_z1": 4,
+    "gamma_z2": 74,
+    "gamma_z3": 18,
+}
+
+
+def _gamma_z_charge(path: Path) -> int:
+    """Second line of ``gamma_z*.dat``: point count, then nuclear charge.
+
+    Same record as ``params_dat.f`` ``read (49,*) n_t, nz_imp``.
+    """
+    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    if len(lines) < 2:
+        raise ValueError(f"{path}: second line needs a point count and a charge")
+    nums = _floats(lines[1])
+    if len(nums) < 2:
+        raise ValueError(f"{path}: second line needs a point count and a charge")
+    return int(round(nums[1]))
 
 
 def _param(code: dict, kmc: dict, name: str):
@@ -312,9 +335,17 @@ def load_scenario(root: str | Path) -> DinaScenario:
             waves[name] = next(iter(got.values())) if name != "emo_e" else next(iter(got.values()))
 
     gamma = {}
+    z_imp4 = 10
     for name in ("gamma_z", "gamma_z1", "gamma_z2", "gamma_z3", "gamma_z4"):
         path = dat / f"{name}.dat"
         if path.is_file():
+            charge = _gamma_z_charge(path)
+            if name == "gamma_z4":
+                z_imp4 = charge
+            else:
+                expect = _GAMMA_Z_FIXED[name]
+                if charge != expect:
+                    raise ValueError(f"{path}: charge {charge} is not the fixed value {expect}")
             got = _as_waves(path, t_scale=1.0)  # file time stays in ms; caller passes ms
             if got:
                 # _as_waves multiplied nothing; time column is already ms
@@ -382,6 +413,7 @@ def load_scenario(root: str | Path) -> DinaScenario:
         t_tran2d_s=controls["t_tran2d_s"],
         ics1_eob_A=controls["ics1_eob_A"],
         time_stop_s=controls["time_stop_s"],
+        z_imp4=z_imp4,
         waveforms=waves,
         gamma=gamma,
         gap_points_m=gap_pts,

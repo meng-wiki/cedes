@@ -613,7 +613,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             )
             frac = _fractions(sc, t + dt, Ip)
             if phase == "break":
-                charge = quasineutral(nD, nT, nHe, te, frac, impurity)
+                charge = quasineutral(nD, nT, nHe, te, frac, impurity, z4=sc.z_imp4)
                 q = q_profile(rho, enc, Ip, R0, a0, kappa, bt)
                 dV = shell_dV(R0, kappa, a0, rho)
                 vol = float(np.sum(dV))
@@ -642,7 +642,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     t_edge = 25.0
                 te[-1] = t_edge
                 ti[-1] = t_edge
-                charge = quasineutral(nD, nT, nHe, te, frac, impurity)
+                charge = quasineutral(nD, nT, nHe, te, frac, impurity, z4=sc.z_imp4)
                 q = q_profile(rho, enc, Ip, R0, a0, kappa, bt)
                 p_e = float(sc.waveforms["p_e_mw"].at(t + dt)) * 1.0e6 if "p_e_mw" in sc.waveforms else 0.0
                 p_i = float(sc.waveforms["p_i_mw"].at(t + dt)) * 1.0e6 if "p_i_mw" in sc.waveforms else 0.0
@@ -699,7 +699,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 p_hl = hmode_threshold_mw(ne_bar, surf) * 1.0e6
                 if (not hmode) and t > t_ramp + 1.1 and p_hl > 0.0 and p_sep > p_hl:
                     hmode = True
-            charge = quasineutral(nD, nT, nHe, te, frac, impurity)
+            charge = quasineutral(nD, nT, nHe, te, frac, impurity, z4=sc.z_imp4)
             q = q_profile(rho, enc, Ip, R0, a0, kappa, bt)
             li = internal_inductance(rho, enc, Ip)
             _lp0, rp, ibs = lp_rp(R0, a0, kappa, li, enc, te, charge.ne, charge.zeff, q, rho)

@@ -25,6 +25,7 @@ _CASES = {
         "dens_ext": 1,
         "g1": (4.223, -3.792),
         "g2": (5.565, -4.404),
+        "z_imp4": 10,
     },
     "7.5MA_30ka_ohmic": {
         "bt0_T": 2.65,
@@ -43,6 +44,7 @@ _CASES = {
         "dens_ext": 0,
         "g1": (4.245, -3.747),
         "g2": (5.565, -4.254),
+        "z_imp4": 2,
     },
 }
 
@@ -76,3 +78,4 @@ def test_scenario_table(name):
     assert gaps is not None
     assert (gaps[0, 0], gaps[0, 1]) == expect["g1"]
     assert (gaps[1, 0], gaps[1, 1]) == expect["g2"]
+    assert sc.z_imp4 == expect["z_imp4"]
