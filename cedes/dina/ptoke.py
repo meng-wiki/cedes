@@ -46,6 +46,7 @@ class EqResult:
     # plasma is still limited, unlike ``psi_x`` which is the boundary value.
     psi_sep: float = float("nan")
     sep_n: int = 0
+    z_top: float = float("nan")
 
 
 def _bilinear(em: EMModel, psi: np.ndarray, r, z):
@@ -347,17 +348,51 @@ def boundary_geometry(em: EMModel, psi: np.ndarray, prev: EqResult | None = None
         x_r=float(x_lo[0]) if x_lo is not None else float("nan"),
         x_z=float(x_lo[1]) if x_lo is not None else float("nan"),
         psi_sep=float(x_lo[2]) if x_lo is not None else float("nan"),
+        z_top=zmax,
     )
 
 
-def _paint(em: EMModel, psi: np.ndarray, geo: EqResult, j_of_rho, rho) -> np.ndarray:
+def _area_fraction(em: EMModel, psi: np.ndarray, band: np.ndarray, psi_b: float,
+                   z_lo: float, z_hi: float) -> np.ndarray:
+    """Fraction of each boundary cell that lies inside the plasma."""
+    frac = np.zeros(psi.shape, dtype=np.float64)
+    ii, jj = np.nonzero(band)
+    if ii.size == 0:
+        return frac
+    n = 8
+    s = (np.arange(n) + 0.5) / n - 0.5
+    rr = np.broadcast_to(em.R[ii] + s[:, None, None] * em.dR, (n, n, ii.size))
+    zz = np.broadcast_to(em.Z[jj] + s[None, :, None] * em.dZ, (n, n, ii.size))
+    val = _bilinear(em, psi, np.asarray(rr).ravel(), np.asarray(zz).ravel()).reshape(n, n, ii.size)
+    ir = np.clip(np.rint((rr - em.R[0]) / em.dR).astype(np.int32), 0, em.nR - 1)
+    iz = np.clip(np.rint((zz - em.Z[0]) / em.dZ).astype(np.int32), 0, em.nZ - 1)
+    ok = (val >= psi_b) & em.inside[ir, iz]
+    if np.isfinite(z_lo):
+        ok = ok & (zz > z_lo)
+    if np.isfinite(z_hi):
+        ok = ok & (zz < z_hi)
+    frac[ii, jj] = ok.mean(axis=(0, 1))
+    return frac
+
+
+def _paint(em: EMModel, psi: np.ndarray, geo: EqResult, j_of_rho, rho, frac: bool = False):
     span = max(geo.psi_a - geo.psi_b, 1e-8)
     rho_g = np.sqrt(np.clip((geo.psi_a - psi) / span, 0.0, 1.0))
     inside = core_mask(em, psi, geo.psi_b, geo.R_axis, geo.Z_axis, geo.z_lo, geo.z_hi)
     if inside is None:
         inside = (psi >= geo.psi_b) & em.inside
     j_prof = np.interp(rho_g, rho, j_of_rho)
-    j = np.where(inside, np.maximum(j_prof, 0.0), 0.0)
+    if not frac:
+        j = np.where(inside, np.maximum(j_prof, 0.0), 0.0)
+    else:
+        from scipy.ndimage import binary_dilation
+        kernel = np.ones((3, 3), dtype=bool)
+        ring = binary_dilation(inside, structure=kernel) & ~inside
+        touch = binary_dilation(ring, structure=kernel) & inside
+        band = ring | touch
+        weight = _area_fraction(em, psi, band, geo.psi_b, geo.z_lo, geo.z_hi)
+        weight = np.where(inside & ~touch, 1.0, weight)
+        j = weight * np.maximum(j_prof, 0.0)
     total = float(np.sum(j) * em.dR * em.dZ)
     return j, total
 
@@ -369,7 +404,7 @@ def _ellipse_psi_seed(em: EMModel, R0, Z0, a, kappa) -> np.ndarray:
 
 def ptoke1(em: EMModel, I_cond: np.ndarray, j_profile, rho, Ip: float,
            R0: float, Z0: float, a: float, kappa: float,
-           psi_prev: np.ndarray | None = None, n_iter: int = 3) -> EqResult:
+           psi_prev: np.ndarray | None = None, n_iter: int = 3, frac: bool = False) -> EqResult:
     """One free-boundary solve. ``j_profile`` is sampled on ``rho`` and scaled to ``Ip``."""
     psi_ext = psi_conductors(em, I_cond)
     j_raw = np.maximum(np.asarray(j_profile, dtype=np.float64), 0.0)
@@ -382,7 +417,7 @@ def ptoke1(em: EMModel, I_cond: np.ndarray, j_profile, rho, Ip: float,
     if geo is None:
         geo = _fallback_geo(em, psi, R0, Z0, a, kappa)
     for _ in range(max(int(n_iter) - 1, 0)):
-        painted, total = _paint(em, psi, geo, j_raw, rho)
+        painted, total = _paint(em, psi, geo, j_raw, rho, frac=frac)
         if total <= 0.0:
             painted = _paint_ellipse(em, geo.R_geo, geo.Z_axis, geo.a, geo.kappa, j_raw, rho)
             total = float(np.sum(painted) * em.dR * em.dZ)
@@ -419,10 +454,10 @@ def _fallback_geo(em, psi_ext, R0, Z0, a, kappa) -> EqResult:
 
 def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
                   psi: np.ndarray, psi_pl: np.ndarray, geo: EqResult,
-                  freeze: dict | None = None):
+                  freeze: dict | None = None, frac: bool = False):
     """One free-boundary update. Plasma flux is mixed 0.5, then the total flux is under-relaxed."""
     psi_ext = psi_conductors(em, I_cond)
-    painted, total = _paint(em, psi, geo, j_of_rho, rho)
+    painted, total = _paint(em, psi, geo, j_of_rho, rho, frac=frac)
     if total <= 0.0:
         raise RuntimeError("no plasma current on the previous surfaces")
     j = painted * (abs(float(Ip)) / total)
@@ -508,7 +543,7 @@ def separatrix_polylines(em: EMModel, psi: np.ndarray, psi_x: float,
     return kept
 
 
-def _signed_div_gap(polys, rg, zg, r_axis, z_axis, k, delta0) -> float:
+def _signed_div_gap(polys, rg, zg, r_axis, z_axis, k, delta0, first: int = 0) -> float:
     """Signed divertor gap, ``k`` starting at 1. Lengths are metres.
 
     This is ``g_gaps_rus.f:82-232`` for k = 1, 2. A segment longer than
@@ -524,7 +559,7 @@ def _signed_div_gap(polys, rg, zg, r_axis, z_axis, k, delta0) -> float:
     best_uv = None
     for poly in polys:
         arr = np.asarray(poly, dtype=np.float64)
-        for p in arr:
+        for p in arr[int(first):]:
             dist = float(np.hypot(p[0] - rg, p[1] - zg))
             if dist <= best:
                 best = dist
@@ -565,35 +600,172 @@ def _signed_div_gap(polys, rg, zg, r_axis, z_axis, k, delta0) -> float:
     return float(gap * znak)
 
 
-def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None, signed: bool = True) -> np.ndarray:
+def separatrix_points_upstream(em: EMModel, psi: np.ndarray, level: float, z_up: float) -> np.ndarray:
+    """ψ = level on the whole grid, curves joined, points above z_up dropped.
+
+    This is ``neq0_sep_lim_32.f`` ``separ_coor``: no limiter clip and no
+    requirement that the line pass the X-point.
+    """
+    import contourpy
+    gen = contourpy.contour_generator(
+        x=np.asarray(em.R, dtype=np.float64),
+        y=np.asarray(em.Z, dtype=np.float64),
+        z=np.asarray(psi, dtype=np.float64).T,
+        line_type="Separate",
+    )
+    cut = float(z_up) + 0.99 * float(em.dZ)
+    parts = []
+    for line in gen.lines(float(level)):
+        line = np.asarray(line, dtype=np.float64)
+        if line.ndim != 2 or line.shape[0] <= 2:
+            continue
+        keep = line[line[:, 1] <= cut]
+        if keep.shape[0] == 0:
+            continue
+        parts.append(keep)
+    if not parts:
+        return np.zeros((0, 2), dtype=np.float64)
+    return np.vstack(parts)
+
+
+def signed_div_pair(em: EMModel, eq: EqResult, points, mode: str):
+    """Signed g1, g2 and a small info dict. Does not write ``eq.sep_n``."""
+    if points is None:
+        points = np.column_stack([_GAP_R, _GAP_Z])
+    else:
+        points = np.asarray(points, dtype=np.float64)
+    nan = float("nan")
+    info = {"n_pts": 0, "sp_out": (nan, nan), "sp_in": (nan, nan)}
+    delta0 = float(np.hypot(em.dR, em.dZ))
+    if mode == "clip":
+        level = getattr(eq, "psi_sep", nan)
+        if not (
+            getattr(eq, "x_low", False) and np.isfinite(level)
+            and np.isfinite(getattr(eq, "x_r", nan)) and np.isfinite(getattr(eq, "x_z", nan))
+        ):
+            return nan, nan, info
+        polys = separatrix_polylines(em, eq.psi, float(level), float(eq.x_r), float(eq.x_z))
+        info["n_pts"] = int(sum(np.asarray(p).shape[0] for p in polys))
+        ends = []
+        for poly in polys:
+            arr = np.asarray(poly, dtype=np.float64)
+            if arr.shape[0] == 0:
+                continue
+            for pt in (arr[0], arr[-1]):
+                if float(pt[1]) < float(eq.x_z) - 0.05:
+                    ends.append(pt)
+        if ends:
+            outer = max(ends, key=lambda p: float(p[0]))
+            inner = min(ends, key=lambda p: float(p[0]))
+            info["sp_out"] = (float(outer[0]), float(outer[1]))
+            info["sp_in"] = (float(inner[0]), float(inner[1]))
+        if not polys:
+            return nan, nan, info
+        g1 = _signed_div_gap(polys, points[0, 0], points[0, 1], eq.R_axis, eq.Z_axis, 1, delta0)
+        g2 = _signed_div_gap(polys, points[1, 0], points[1, 1], eq.R_axis, eq.Z_axis, 2, delta0)
+        return g1, g2, info
+    if mode != "upstream":
+        raise ValueError(mode)
+    if (
+        getattr(eq, "x_low", False) and np.isfinite(getattr(eq, "psi_sep", nan))
+        and np.isfinite(getattr(eq, "x_z", nan))
+    ):
+        level = float(eq.psi_sep)
+        z_top = float(getattr(eq, "z_top", nan))
+        z_up = max(float(eq.x_z), z_top) if np.isfinite(z_top) else float(eq.x_z)
+    else:
+        level = float(getattr(eq, "psi_b", nan))
+        z_up = float(getattr(eq, "z_top", nan))
+    if not (np.isfinite(level) and np.isfinite(z_up)):
+        return nan, nan, info
+    arr = separatrix_points_upstream(em, eq.psi, level, z_up)
+    info["n_pts"] = int(arr.shape[0])
+    if arr.shape[0] < 2:
+        return nan, nan, info
+    g1 = _signed_div_gap([arr], points[0, 0], points[0, 1], eq.R_axis, eq.Z_axis, 1, delta0, first=1)
+    g2 = _signed_div_gap([arr], points[1, 0], points[1, 1], eq.R_axis, eq.Z_axis, 2, delta0, first=1)
+    return g1, g2, info
+
+
+def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None, signed: bool = True,
+         mode: str = "clip", g5_sep: bool = False) -> np.ndarray:
     """Four gaps in metres. g1 and g2 are signed once the divertor channel is on.
 
     Points are ``codeparam_dina.xml`` gaps_r, gaps_z. g4 and g5 stay the
-    unsigned distance toward the axis.
+    unsigned distance toward the axis unless ``g5_sep`` is set.
     """
     if points is None:
         points = np.column_stack([_GAP_R, _GAP_Z])
     out = _unsigned_gaps(em, eq, points)
-    if not signed:
-        return out
-    level = getattr(eq, "psi_sep", float("nan"))
-    if not (eq.x_low and np.isfinite(level) and np.isfinite(eq.x_r) and np.isfinite(eq.x_z)):
-        out[0] = float("nan")
-        out[1] = float("nan")
-        eq.sep_n = 0
-        return out
-    polys = separatrix_polylines(em, eq.psi, float(level), float(eq.x_r), float(eq.x_z))
-    eq.sep_n = int(sum(np.asarray(p).shape[0] for p in polys))
-    if not polys:
-        out[0] = float("nan")
-        out[1] = float("nan")
-        return out
-    delta0 = float(np.hypot(em.dR, em.dZ))
-    for i, k in enumerate((1, 2)):
-        out[i] = _signed_div_gap(
-            polys, points[i, 0], points[i, 1], eq.R_axis, eq.Z_axis, k, delta0,
-        )
+    if signed:
+        g1, g2, info = signed_div_pair(em, eq, points, mode)
+        out[0] = g1
+        out[1] = g2
+        eq.sep_n = int(info["n_pts"])
+    if g5_sep:
+        out[3] = _g5_on_separatrix(em, eq, points[3])
     return out
+
+
+def _g5_on_separatrix(em: EMModel, eq: EqResult, point) -> float:
+    """g5 toward the axis, measured on the unclipped separatrix.
+
+    ``g_gaps_rus.f:556-569`` keeps a vertex only when it lies toward the
+    magnetic axis. The foot in ``:609-708`` uses the same test.
+    """
+    nan = float("nan")
+    if (
+        getattr(eq, "x_low", False) and np.isfinite(getattr(eq, "psi_sep", nan))
+        and np.isfinite(getattr(eq, "x_z", nan))
+    ):
+        level = float(eq.psi_sep)
+        z_top = float(getattr(eq, "z_top", nan))
+        z_up = max(float(eq.x_z), z_top) if np.isfinite(z_top) else float(eq.x_z)
+    else:
+        level = float(getattr(eq, "psi_b", nan))
+        z_up = float(getattr(eq, "z_top", nan))
+    if not (np.isfinite(level) and np.isfinite(z_up)):
+        return nan
+    arr = separatrix_points_upstream(em, eq.psi, level, z_up)
+    if arr.shape[0] < 2:
+        return nan
+    rg, zg = float(point[0]), float(point[1])
+    ra, za = float(eq.R_axis), float(eq.Z_axis)
+    best = 1.0e5
+    # j starts at 2 in the Fortran loop.
+    for p in arr[1:]:
+        scal = (float(p[0]) - rg) * (ra - rg) + (float(p[1]) - zg) * (za - zg)
+        if scal < 0.0:
+            continue
+        dist = float(np.hypot(float(p[0]) - rg, float(p[1]) - zg))
+        if dist < best:
+            best = dist
+    delta0 = float(np.hypot(em.dR, em.dZ))
+    gap = best
+    for j in range(1, arr.shape[0]):
+        x1, y1 = float(arr[j - 1, 0]), float(arr[j - 1, 1])
+        x2, y2 = float(arr[j, 0]), float(arr[j, 1])
+        dist = float(np.hypot(x2 - x1, y2 - y1))
+        if dist > 2.0 * delta0 or dist < 1.0e-3:
+            continue
+        delta = -(dist * dist)
+        f1 = rg * (x2 - x1) + zg * (y2 - y1)
+        f2 = -y1 * (x2 - x1) + x1 * (y2 - y1)
+        urr = (-f1 * (x2 - x1) - f2 * (y2 - y1)) / delta
+        vrr = (f2 * (x2 - x1) - f1 * (y2 - y1)) / delta
+        d1 = float(np.hypot(urr - x1, vrr - y1))
+        d2 = float(np.hypot(urr - x2, vrr - y2))
+        if abs(dist - d1 - d2) >= 1.0e-3:
+            continue
+        scal = (urr - rg) * (ra - rg) + (vrr - zg) * (za - zg)
+        if scal < 0.0:
+            continue
+        dis = float(np.hypot(urr - rg, vrr - zg))
+        if dis < gap:
+            gap = dis
+    if gap >= 1.0e5:
+        return nan
+    return float(gap)
 
 
 def _paint_ellipse(em, R0, Z0, a, kappa, j_raw, rho) -> np.ndarray:

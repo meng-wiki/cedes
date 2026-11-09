@@ -92,3 +92,33 @@ def test_topology_frozen_in_step():
         assert got is not None
         flags.append(bool(got.diverted))
     assert flags == [True] * 20
+
+
+def test_zcur_continuous():
+    """Fractional cells follow a 1 mm shift; the cell mask can jump by a centimetre."""
+    from cedes.dina.ptoke import _paint, boundary_geometry, current_center
+    em = _em()
+    rho = np.linspace(0.0, 1.0, 21)
+
+    def shift_scan(a_r, a_z, power):
+        rho2 = ((em.RR - 6.2) / a_r) ** 2 + (em.ZZ / a_z) ** 2
+        psi0 = np.where(em.inside, 1.2 - rho2, -rho2)
+        jprof = np.ones_like(rho) if power == 0 else rho ** power
+        old, new = [], []
+        for n in range(51):
+            psi = np.empty_like(psi0)
+            for i in range(em.nR):
+                psi[i] = np.interp(em.Z - 0.001 * n, em.Z, psi0[i])
+            geo = boundary_geometry(em, psi)
+            assert geo is not None
+            jo, _t = _paint(em, psi, geo, jprof, rho, frac=False)
+            jn, _t = _paint(em, psi, geo, jprof, rho, frac=True)
+            old.append(current_center(em, jo)[1])
+            new.append(current_center(em, jn)[1])
+        return np.diff(old), np.diff(new)
+
+    _broad_old, broad_new = shift_scan(1.5, 1.4 * 1.5, 0)
+    # 8×8 subcells quantize a boundary cell at about 2 mm on this ellipse.
+    assert np.max(np.abs(broad_new - 0.001)) <= 3.0e-3
+    edge_old, _edge_new = shift_scan(1.8, 0.8, 4)
+    assert np.max(np.abs(edge_old)) > 0.01

@@ -57,6 +57,26 @@ def test_vs3_upstream_chain():
     assert abs(float(cur[0]) - target) / target <= 0.01
 
 
+def test_prelatch_ignores_g12():
+    """Before the divertor latch, g1 and g2 are not controller inputs."""
+    from cedes.dina.kmc import KMC
+    from cedes.io.adapters.dina_scenario import load_scenario
+    from tools.dina_kmc_extract import extract
+    sc = load_scenario("/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka")
+    mats = extract("/home/nkuai/data/workarea/DINA-IMAS-iter")
+    I = np.zeros(12)
+    outs = []
+    for pair in ((0.0, 0.0), (0.7, -0.9)):
+        kmc = KMC(mats, sc)
+        assert kmc.tdiv is None
+        acc = []
+        for _ in range(20):
+            gap = np.array([pair[0], pair[1], 0.1, 0.1])
+            acc.append(kmc.step(3.0, 0.01, 3.0e6, I, 1.6, 4.2, 8.0, gap, 0.2).copy())
+        outs.append(np.vstack(acc))
+    assert np.array_equal(outs[0], outs[1])
+
+
 def test_dzdt_unit_delay():
     vs = _dummy_vs()
     times = np.arange(3.6, 4.0 + 1.0e-12, 0.01)

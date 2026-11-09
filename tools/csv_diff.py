@@ -17,14 +17,25 @@ import sys
 from pathlib import Path
 
 
-def _load(path: Path) -> tuple[list[str], dict[str, dict[str, str]]]:
+def _load(path: Path, key: str = "t_ms", tmax: float | None = None,
+          tmin: float | None = None) -> tuple[list[str], dict[str, dict[str, str]]]:
     with path.open(newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         fields = list(reader.fieldnames or [])
         rows = {}
         for row in reader:
-            key = row["t_ms"]
-            rows[key] = row
+            raw = row[key]
+            if key == "t_ms":
+                label = raw
+                value = float(raw)
+            else:
+                value = float(raw)
+                label = f"{round(value, 6):.6f}"
+            if tmax is not None and value > float(tmax) + 1.0e-12:
+                continue
+            if tmin is not None and value < float(tmin) - 1.0e-12:
+                continue
+            rows[label] = row
         return fields, rows
 
 
@@ -56,12 +67,13 @@ def _same(a: str, b: str) -> tuple[bool, float]:
     return diff == 0.0, diff
 
 
-def compare(left: Path, right: Path, ignore: set[str]) -> tuple[list[dict], list[str]]:
-    lf, lrows = _load(left)
-    rf, rrows = _load(right)
+def compare(left: Path, right: Path, ignore: set[str], key: str = "t_ms",
+             tmax: float | None = None, tmin: float | None = None) -> tuple[list[dict], list[str]]:
+    lf, lrows = _load(left, key, tmax, tmin)
+    rf, rrows = _load(right, key, tmax, tmin)
     only_l = [c for c in lf if c not in rf and c not in ignore]
     only_r = [c for c in rf if c not in lf and c not in ignore]
-    columns = [c for c in lf if c in rf and c not in ignore and c != "t_ms"]
+    columns = [c for c in lf if c in rf and c not in ignore and c != key]
     times = sorted(set(lrows) | set(rrows), key=lambda s: float(s))
     reports = []
     for col in columns:
@@ -120,9 +132,12 @@ def main(argv=None) -> int:
     ap.add_argument("--exact", action="store_true", help="exit 1 when any compared value differs")
     ap.add_argument("--strict-columns", action="store_true",
                     help="treat columns present on only one side as a difference")
+    ap.add_argument("--key", default="t_ms")
+    ap.add_argument("--tmax", type=float, default=None)
+    ap.add_argument("--tmin", type=float, default=None)
     args = ap.parse_args(argv)
     ignore = {s.strip() for s in args.ignore.split(",") if s.strip()}
-    reports, notes = compare(Path(args.left), Path(args.right), ignore)
+    reports, notes = compare(Path(args.left), Path(args.right), ignore, args.key, args.tmax, args.tmin)
     bad = False
     for note in notes:
         print(note)

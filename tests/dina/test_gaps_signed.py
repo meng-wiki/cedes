@@ -2,7 +2,10 @@
 
 import numpy as np
 
-from cedes.dina.ptoke import EqResult, _signed_div_gap, gaps, separatrix_polylines
+from cedes.dina.ptoke import (
+    EqResult, _signed_div_gap, gaps, separatrix_points_upstream, separatrix_polylines,
+    signed_div_pair,
+)
 from tests.dina.test_ptoke_topology import _em
 
 _AXIS = (6.2, 0.5)
@@ -80,6 +83,88 @@ def _field_gaps(em, core, rx, zx):
         confined=True, j=np.zeros_like(psi), x_low=True, x_r=rx, x_z=zx, psi_sep=level,
     )
     return gaps(em, geo)
+
+
+def test_signed_pair_no_side_effect():
+    em = _em()
+    psi = 5.0 * np.exp(-((em.RR - 6.2) ** 2 + em.ZZ ** 2) / 1.5)
+    i = int(np.argmin(np.abs(em.R - 5.6)))
+    j = int(np.argmin(np.abs(em.Z + 2.6)))
+    psi[i, j] = 0.50
+    psi[i + 1, j] = 0.51
+    psi[i - 1, j] = 0.51
+    psi[i, j + 1] = 0.49
+    psi[i, j - 1] = 0.49
+    from cedes.dina.ptoke import boundary_geometry
+    geo = boundary_geometry(em, psi)
+    assert geo is not None and geo.x_low
+    before = geo.sep_n
+    g1, g2, _info = signed_div_pair(em, geo, None, "clip")
+    assert geo.sep_n == before
+    assert np.isfinite(g1) and np.isfinite(g2)
+    out = gaps(em, geo, signed=True, mode="clip")
+    assert out[0] == g1 and out[1] == g2
+
+
+def test_upstream_first_vertex_skipped():
+    poly = np.array([[0.0, 0.0], [5.0, 0.0]])
+    near = _signed_div_gap([poly], 0.1, 0.2, 6.0, 1.0, 1, 0.1, first=0)
+    far = _signed_div_gap([poly], 0.1, 0.2, 6.0, 1.0, 1, 0.1, first=1)
+    assert abs(abs(near) - float(np.hypot(0.1, 0.2))) <= 1.0e-9
+    assert abs(near) != abs(far)
+
+
+def test_sep_cut_above_zup():
+    em = _em()
+    from matplotlib.path import Path
+    arr = separatrix_points_upstream(em, np.array(em.RR), 4.5, 0.0)
+    assert arr.shape[0] > 2
+    assert np.all(arr[:, 1] <= 0.99 * em.dZ)
+    verts = np.column_stack([em.limiter_R, em.limiter_Z])
+    if not np.allclose(verts[0], verts[-1]):
+        verts = np.vstack([verts, verts[0]])
+    wall = Path(verts)
+    assert not np.all(wall.contains_points(arr))
+
+
+def test_upstream_no_clip_continuous():
+    """An unclipped 15° leg moves smoothly; cutting it at a wall makes one jump."""
+    rg, zg = 5.565, -4.404
+    ang = np.deg2rad(15.0)
+    direction = np.array([np.cos(ang), np.sin(ang)])
+    normal = np.array([-direction[1], direction[0]])
+    centre = np.array([rg, zg])
+    smooth = []
+    for n in range(21):
+        offset = 0.01 * n
+        mid = centre + offset * normal
+        seg = np.vstack([mid - 2.0 * direction, mid + 2.0 * direction])
+        smooth.append(_signed_div_gap([seg], rg, zg, 6.2, 0.5, 2, 5.0))
+    assert np.all(np.abs(np.diff(smooth)) <= 0.03)
+    clipped = []
+    for n in range(21):
+        offset = -0.10 + 0.01 * n
+        mid = centre + offset * normal
+        if offset <= 0.0:
+            seg = np.vstack([mid - 2.0 * direction, mid])
+        else:
+            # The foot lies outside the wall, so the kept end is 20 cm away.
+            seg = np.vstack([mid - 2.0 * direction, centre + 0.20 * normal])
+        clipped.append(_signed_div_gap([seg], rg, zg, 6.2, 0.5, 2, 5.0))
+    assert np.max(np.abs(np.diff(clipped))) > 0.03
+
+
+def test_g5_on_separatrix():
+    em = _em()
+    rho2 = ((em.RR - 6.2) / 1.6) ** 2 + (em.ZZ / 2.2) ** 2
+    psi = np.where(em.inside, 1.2 - rho2, -rho2)
+    from cedes.dina.ptoke import boundary_geometry, gaps as gap_fn
+    geo = boundary_geometry(em, psi)
+    assert geo is not None and not geo.diverted
+    plain = gap_fn(em, geo, signed=False)
+    on_sep = gap_fn(em, geo, signed=False, g5_sep=True)
+    assert np.isfinite(on_sep[3])
+    assert on_sep[3] < plain[3]
 
 
 def test_gap_continuous():

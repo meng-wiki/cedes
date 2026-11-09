@@ -29,7 +29,7 @@ from cedes.constants import E_CHARGE, MU0
 from cedes.dina.circuit import flux_residual, step_conductors, step_with_plasma
 from cedes.dina.kmc import KMC
 from cedes.dina.machine import build_em, mutual_plasma, psi_conductors
-from cedes.dina.ptoke import gaps, operator_check, picard_update, ptoke1
+from cedes.dina.ptoke import gaps, operator_check, picard_update, ptoke1, signed_div_pair
 from cedes.dina.transport import (
     N_RHO,
     bohm_gyrobohm,
@@ -101,7 +101,7 @@ def _lp(R, a, li) -> float:
 
 
 def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs, freeze):
+               psi_c, psi_p, li, rp, ibs, freeze, frac=False):
     """One outer iteration with the topology decision held fixed."""
     eps = 1.0e-5
     resid = 0.0
@@ -121,7 +121,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         scale = max(float(np.max(np.abs(psi_c))), 1.0)
         resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
         psi, psi_pl, geo, _j = picard_update(
-            em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze,
+            em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze, frac,
         )
         span = np.abs(psi_pl) + 1.0e-3 * float(np.max(np.abs(psi_pl))) + 1.0e-12
         dpsi = float(np.max(np.abs(psi_pl - psi_pl_prev) / span))
@@ -138,7 +138,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
 
 
 def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs):
+               psi_c, psi_p, li, rp, ibs, frac=False):
     """Circuit solve and one Picard update, repeated until the flux and the current settle.
 
     The topology (limited or diverted) is taken from the incoming flux and held
@@ -162,7 +162,7 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         try:
             I, Ip, psi, psi_pl, geo, n_outer, resid = _one_equil(
                 em, snap[0], snap[1], V, resistance, dt, snap[2], snap[3], snap[4],
-                j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze,
+                j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze, frac,
             )
         except RuntimeError:
             if attempt == 1:
@@ -227,6 +227,21 @@ def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, q
         "gap_hold": int(d.get("gap_hold", 0)),
         "sep_n": int(d.get("sep_n", 0)),
     }
+    gsep = d.get("g_sep", (float("nan"), float("nan")))
+    gup = d.get("g_up", (float("nan"), float("nan")))
+    spout = d.get("sp_out", (float("nan"), float("nan")))
+    spin = d.get("sp_in", (float("nan"), float("nan")))
+    row["g1_sep"] = float(gsep[0])
+    row["g2_sep"] = float(gsep[1])
+    row["g1_up"] = float(gup[0])
+    row["g2_up"] = float(gup[1])
+    row["x_r"] = float(d.get("x_r", float("nan")))
+    row["x_z"] = float(d.get("x_z", float("nan")))
+    row["dpsi_sep"] = float(d.get("dpsi_sep", float("nan")))
+    row["sp_out_R"] = float(spout[0])
+    row["sp_out_Z"] = float(spout[1])
+    row["sp_in_R"] = float(spin[0])
+    row["sp_in_Z"] = float(spin[1])
     shape = np.asarray(d.get("u_shape", np.zeros(6)), dtype=np.float64)
     for i in range(6):
         row[f"u_shape{i}"] = float(shape[i]) if i < shape.size else 0.0
@@ -278,7 +293,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         out_dir: str | Path = "runs/iter_dina_py", scenario: str = SCENARIO,
         machine: str = MACHINE, impurity: str = IMPURITY, nR: int = 49, nZ: int = 97,
         history_dt: float = 0.0, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter",
-        checkpoint_at: float | None = None, restart: str | None = None) -> dict:
+        checkpoint_at: float | None = None, restart: str | None = None,
+        div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False) -> dict:
     out = Path(out_dir)
     sc = load_scenario(scenario)
     print("building conductor response...", flush=True)
@@ -441,6 +457,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             kmc = restart_blob["kmc"]
             z_state.clear()
             z_state.update(restart_blob["z_state"])
+            saved_hold = restart_blob.get("held_g12")
+            if saved_hold is not None:
+                held_g12[0] = float(saved_hold[0])
+                held_g12[1] = float(saved_hold[1])
             print(f"restored checkpoint at {t:.3f}s  Ip={Ip/1e6:.3f} MA", flush=True)
 
         while t < t_end_s - 1e-12:
@@ -524,7 +544,11 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             # opens, so 0–11.2 s matches the previous round. After that they
             # are the signed separatrix gaps; a missing value keeps the last one.
             use_signed = kmc.tdiv is not None or float(Ip) > 3.3e6
-            raw = gaps(em, geo, signed=use_signed)
+            raw = gaps(
+                em, geo, signed=use_signed,
+                mode=div_gap if use_signed else "clip",
+                g5_sep=g5_sep,
+            )
             gap4 = np.array(raw, dtype=np.float64, copy=True)
             held_now = 0
             for i in range(2):
@@ -536,6 +560,20 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             for i in range(2, 4):
                 if not np.isfinite(gap4[i]):
                     gap4[i] = 0.1
+            nan2 = (float("nan"), float("nan"))
+            if t >= t_2d - 1e-12:
+                s1, s2, sinfo = signed_div_pair(em, geo, None, "clip")
+                u1, u2, _uinfo = signed_div_pair(em, geo, None, "upstream")
+            else:
+                s1 = s2 = u1 = u2 = float("nan")
+                sinfo = {"sp_out": nan2, "sp_in": nan2}
+            z_state["g_sep"] = (s1, s2)
+            z_state["g_up"] = (u1, u2)
+            z_state["x_r"] = float(getattr(geo, "x_r", float("nan")))
+            z_state["x_z"] = float(getattr(geo, "x_z", float("nan")))
+            z_state["dpsi_sep"] = float(getattr(geo, "psi_sep", float("nan")) - getattr(geo, "psi_b", float("nan")))
+            z_state["sp_out"] = sinfo["sp_out"]
+            z_state["sp_in"] = sinfo["sp_in"]
             z_state["gap_hold"] = held_now
             z_state["sep_n"] = int(getattr(geo, "sep_n", 0))
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
@@ -565,7 +603,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             else:
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
-                    jprof, rho, psi_c, psi_p, li, rp, ibs,
+                    jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac,
                 )
             if enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
@@ -600,6 +638,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     "z_state": dict(z_state), "V": np.array(V, copy=True), "V_main": v_main,
                     "jprof": np.array(jprof, copy=True), "li": float(li),
                     "rp": float(rp), "ibs": float(ibs),
+                    "held_g12": [float(held_g12[0]), float(held_g12[1])],
                 }
                 for c in due:
                     ck = out / f"checkpoint_{c:.2f}.pkl"
@@ -663,11 +702,18 @@ def main(argv=None) -> None:
     p.add_argument("--nR", type=int, default=49)
     p.add_argument("--nZ", type=int, default=97)
     p.add_argument("--dina", type=str, default="/home/nkuai/data/workarea/DINA-IMAS-iter")
+    p.add_argument("--checkpoint", type=float, nargs="*", default=None)
+    p.add_argument("--restart", type=str, default=None)
+    p.add_argument("--div-gap", choices=("clip", "upstream"), default="upstream")
+    p.add_argument("--g5-sep", action="store_true")
+    p.add_argument("--paint-frac", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
         scenario=args.scenario, machine=args.machine, impurity=args.impurity,
         nR=args.nR, nZ=args.nZ, dina_root=args.dina,
+        checkpoint_at=args.checkpoint, restart=args.restart,
+        div_gap=args.div_gap, g5_sep=args.g5_sep, paint_frac=args.paint_frac,
     )
 
 
