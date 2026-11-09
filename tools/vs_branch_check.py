@@ -64,7 +64,7 @@ def _roll(blob, em, sc, seconds, dt, gain_cap, output_sign, dz, use_controller):
     main_rail = np.zeros(11)
     for _k in range(n):
         if use_controller:
-            gap = np.nan_to_num(gaps(em, geo), nan=0.0)
+            gap = np.nan_to_num(gaps(em, geo, sc.codeparam_gaps_m), nan=0.0)
             before = np.array(kmc.sat_count, copy=True)
             cmd = kmc.step(t + dt, dt, Ip, I, geo.kappa, geo.Rmin, geo.Rmax, gap, geo.z_cur)
             V = np.zeros(em.n_cond)
@@ -126,8 +126,8 @@ def _cases(blob, em, sc, tag):
 _SHAPE_KEYS = ("g1", "g2", "g3", "g4", "g5", "g6")
 
 
-def _measure(em, geo):
-    g = gaps(em, geo, signed=True)
+def _measure(em, geo, points):
+    g = gaps(em, geo, points, signed=True)
     return np.array([g[0], g[1], geo.Rmax, g[2], g[3], geo.Rmin], dtype=np.float64)
 
 
@@ -159,7 +159,7 @@ def _shape_step(blob, em, sc, k, dref=0.02, seconds=0.5, dt=0.01):
 
         kmc._refs = patched
     z0 = float(geo.z_cur)
-    m0 = _measure(em, geo)
+    m0 = _measure(em, geo, sc.codeparam_gaps_m)
     held = np.array([m0[0], m0[1]], dtype=np.float64)
     held = np.where(np.isfinite(held), held, 0.0)
     t = float(st["t"])
@@ -167,7 +167,7 @@ def _shape_step(blob, em, sc, k, dref=0.02, seconds=0.5, dt=0.01):
     consec = np.zeros(11)
     max_c = np.zeros(11)
     for _i in range(n):
-        raw = gaps(em, geo, signed=True)
+        raw = gaps(em, geo, sc.codeparam_gaps_m, signed=True)
         gap = np.array(raw, dtype=np.float64, copy=True)
         for i in range(2):
             if np.isfinite(gap[i]):
@@ -189,7 +189,7 @@ def _shape_step(blob, em, sc, k, dref=0.02, seconds=0.5, dt=0.01):
             st["jprof"], st["rho"], psi_c, psi_p, st["li"], st["rp"], st["ibs"],
         )
         t += dt
-    m1 = _measure(em, geo)
+    m1 = _measure(em, geo, sc.codeparam_gaps_m)
     return {
         "dm": m1 - m0,
         "z_dev": abs(float(geo.z_cur) - z0),

@@ -90,6 +90,21 @@ class DinaScenario:
     i_max_kA: np.ndarray
     c_cur_max: float
     tu_s: float
+    bt0_T: float
+    key_t11: int
+    bohm_gbohm: int
+    transp_ext: tuple[int, int, int]
+    tt_kavin_s: float
+    tt_rampup_s: float
+    ip_div_A: float
+    ref_ramp_s: float
+    tcont2_s: float
+    dtcont2_s: float
+    max_vs_lim: float
+    c_a_tpl1: float
+    t_tran2d_s: float
+    ics1_eob_A: float
+    time_stop_s: float
     waveforms: dict[str, Waveform] = field(default_factory=dict)
     gamma: dict[str, Waveform] = field(default_factory=dict)
     gap_points_m: np.ndarray | None = None
@@ -162,6 +177,84 @@ def _gaps_xml(path: Path) -> np.ndarray | None:
     if not r or not z:
         return None
     return np.column_stack([r, z])
+
+
+def _read_for002_kav(path: Path) -> tuple[float, float, int, float]:
+    """First numeric row of ``for002_kav``: tay (ms), R0 (cm), key_t11, Bt (kG)."""
+    rows = read_numeric_rows(path)
+    if not rows or len(rows[0]) < 4:
+        raise ValueError(f"for002_kav needs four numbers on the first numeric row: {path}")
+    tay_ms, rs0_cm, key_t11, bt0_kG = rows[0][:4]
+    return float(tay_ms), float(rs0_cm), int(key_t11), float(bt0_kG)
+
+
+def _param(code: dict, kmc: dict, name: str):
+    """``codeparam_dina.xml`` first, then ``codeparam_kmc.xml``. No default."""
+    if name in code:
+        return code[name]
+    if name in kmc:
+        return kmc[name]
+    raise KeyError(name)
+
+
+def _ics1_eob_kA(path: Path) -> float:
+    """Kilampere value on the row after the ``Ics1_eob`` header in ``tt_kavin2.dat``."""
+    want = False
+    for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        body = raw.split("!")[0]
+        if "Ics1_eob" in body:
+            want = True
+            continue
+        if not want or not body.strip():
+            continue
+        try:
+            return float(body.split()[0])
+        except ValueError:
+            continue
+    raise ValueError(f"Ics1_eob row missing in {path}")
+
+
+def _scenario_controls(root: Path, code: dict, kmc: dict) -> dict:
+    """Scalars that used to be the 15MA literals, read from this scenario."""
+    dat = root / "dat"
+    _tay, _rs0, key_t11, bt0_kG = _read_for002_kav(dat / "for002_kav")
+    key_xml = int(_param(code, kmc, "key_t11"))
+    if key_xml != key_t11:
+        raise ValueError(f"key_t11 xml {key_xml} != for002_kav {key_t11}")
+    bohm_xml = int(_param(code, kmc, "bohm_gbohm"))
+    bohm_file = int(read_numeric_rows(dat / "bohm_gbohm.dat")[0][0])
+    if bohm_file != bohm_xml:
+        raise ValueError(f"bohm_gbohm dat {bohm_file} != xml {bohm_xml}")
+    ext_xml = (
+        int(_param(code, kmc, "ener_ext")),
+        int(_param(code, kmc, "dens_ext")),
+        int(_param(code, kmc, "ajb_ext")),
+    )
+    ext_row = read_numeric_rows(dat / "transp_ext.dat")[0]
+    ext_file = (int(ext_row[0]), int(ext_row[1]), int(ext_row[2]))
+    if ext_file != ext_xml:
+        raise ValueError(f"transp_ext dat {ext_file} != xml {ext_xml}")
+    ics1_eob_A = abs(float(_param(code, kmc, "Ics1_eob")))
+    ics1_kA = _ics1_eob_kA(dat / "tt_kavin2.dat")
+    if abs(abs(ics1_kA) * 1.0e3 - ics1_eob_A) > 1.0e-6:
+        raise ValueError(f"Ics1_eob xml {ics1_eob_A} A != tt_kavin2 {ics1_kA} kA")
+    return {
+        "bt0_T": abs(float(bt0_kG)) / 10.0,
+        "key_t11": key_t11,
+        "bohm_gbohm": bohm_xml,
+        "transp_ext": ext_xml,
+        "tt_kavin_s": float(_param(code, kmc, "tt_kavin")),
+        "tt_rampup_s": float(_param(code, kmc, "tt_rampup")),
+        "ip_div_A": abs(float(_param(code, kmc, "Ip_div"))),
+        "ref_ramp_s": float(_param(code, kmc, "ref_ramp")),
+        "tcont2_s": float(_param(code, kmc, "tcont2")),
+        "dtcont2_s": float(_param(code, kmc, "dtcont2")),
+        "max_vs_lim": float(_param(code, kmc, "max_VS_lim")),
+        "c_a_tpl1": float(_param(code, kmc, "c_a_tpl1")),
+        "t_tran2d_s": float(_param(code, kmc, "t_tran2D")),
+        "ics1_eob_A": ics1_eob_A,
+        "time_stop_s": float(_param(code, kmc, "time_stop")),
+    }
 
 
 def _param_map(path: Path) -> dict:
@@ -253,6 +346,9 @@ def load_scenario(root: str | Path) -> DinaScenario:
             if nums:
                 init.setdefault("values", []).append(nums[0])
     code["init_values"] = init.get("values", [])
+    if "n_d" not in waves or not any(abs(float(t) - 1.1) <= 1.0e-9 for t in waves["n_d"].t):
+        raise ValueError(f"n_d.dat has no 1.1 s node: {dat / 'n_d.dat'}")
+    controls = _scenario_controls(root, code, kmc)
 
     return DinaScenario(
         root=root,
@@ -271,6 +367,21 @@ def load_scenario(root: str | Path) -> DinaScenario:
         i_max_kA=np.asarray(irow[1:12], dtype=np.float64),
         c_cur_max=float(irow[0]),
         tu_s=float(vrow[13]) if len(vrow) > 13 else float(kmc.get("Tu", 0.04)),
+        bt0_T=controls["bt0_T"],
+        key_t11=controls["key_t11"],
+        bohm_gbohm=controls["bohm_gbohm"],
+        transp_ext=controls["transp_ext"],
+        tt_kavin_s=controls["tt_kavin_s"],
+        tt_rampup_s=controls["tt_rampup_s"],
+        ip_div_A=controls["ip_div_A"],
+        ref_ramp_s=controls["ref_ramp_s"],
+        tcont2_s=controls["tcont2_s"],
+        dtcont2_s=controls["dtcont2_s"],
+        max_vs_lim=controls["max_vs_lim"],
+        c_a_tpl1=controls["c_a_tpl1"],
+        t_tran2d_s=controls["t_tran2d_s"],
+        ics1_eob_A=controls["ics1_eob_A"],
+        time_stop_s=controls["time_stop_s"],
         waveforms=waves,
         gamma=gamma,
         gap_points_m=gap_pts,

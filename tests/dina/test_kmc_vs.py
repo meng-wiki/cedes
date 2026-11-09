@@ -77,6 +77,37 @@ def test_prelatch_ignores_g12():
     assert np.array_equal(outs[0], outs[1])
 
 
+def test_kmc_params_from_scenario():
+    """Ohmic KMC: latch at 3.2 MA, ref_ramp = 1 s, pre-latch VS cap 0.3."""
+    import os
+    from pathlib import Path
+
+    import pytest
+
+    from cedes.dina.kmc import KMC
+    from cedes.io.adapters.dina_scenario import load_scenario
+    from tools.dina_kmc_extract import extract
+
+    root = os.environ.get("DINA_ROOT")
+    if not root:
+        pytest.skip("DINA_ROOT is not set")
+    sc = load_scenario(Path(root) / "machines" / "iter" / "7.5MA_30ka_ohmic")
+    mats = extract(root)
+    I = np.zeros(12)
+    gap = np.zeros(4)
+    kmc = KMC(mats, sc)
+    kmc.step(4.0, 0.01, 3.25e6, I, 1.2, 4.2, 8.0, gap, 0.0)
+    assert kmc.tdiv == 4.0
+    kmc.step(4.5, 0.01, 3.25e6, I, 1.2, 4.2, 8.0, gap, 0.0)
+    assert abs((1.0 - kmc.w_div) - 0.5) <= 1.0e-12
+    kmc.step(5.0, 0.01, 3.25e6, I, 1.2, 4.2, 8.0, gap, 0.0)
+    assert abs((1.0 - kmc.w_div) - 1.0) <= 1.0e-12
+    fresh = KMC(mats, sc)
+    fresh.step(2.0, 0.01, 1.2e6, I, 1.1, 4.2, 8.0, gap, 0.0)
+    assert fresh.tdiv is None
+    assert abs(fresh.last_gain - 0.3) <= 1.0e-12
+
+
 def test_dzdt_unit_delay():
     vs = _dummy_vs()
     times = np.arange(3.6, 4.0 + 1.0e-12, 0.01)

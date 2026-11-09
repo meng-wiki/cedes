@@ -11,6 +11,13 @@ from tests.dina.test_ptoke_topology import _em
 _AXIS = (6.2, 0.5)
 _G1 = (4.223, -3.792)
 _G2 = (5.565, -4.404)
+# Former 15MA defaults. Callers pass the scenario points; these tests keep the same four.
+_POINTS = np.array([
+    [4.223, -3.792],
+    [5.565, -4.404],
+    [7.5095, 2.9971],
+    [5.3315, 4.5804],
+])
 
 
 def _fortran_znak(u, v, rg, zg, r_axis, z_axis, k):
@@ -82,7 +89,7 @@ def _field_gaps(em, core, rx, zx):
         R_geo=6.25, diverted=False, psi_b=0.0, psi_a=float(np.max(psi)),
         confined=True, j=np.zeros_like(psi), x_low=True, x_r=rx, x_z=zx, psi_sep=level,
     )
-    return gaps(em, geo)
+    return gaps(em, geo, _POINTS)
 
 
 def test_signed_pair_no_side_effect():
@@ -99,10 +106,10 @@ def test_signed_pair_no_side_effect():
     geo = boundary_geometry(em, psi)
     assert geo is not None and geo.x_low
     before = geo.sep_n
-    g1, g2, _info = signed_div_pair(em, geo, None, "clip")
+    g1, g2, _info = signed_div_pair(em, geo, _POINTS, "clip")
     assert geo.sep_n == before
     assert np.isfinite(g1) and np.isfinite(g2)
-    out = gaps(em, geo, signed=True, mode="clip")
+    out = gaps(em, geo, _POINTS, signed=True, mode="clip")
     assert out[0] == g1 and out[1] == g2
 
 
@@ -161,8 +168,8 @@ def test_g5_on_separatrix():
     from cedes.dina.ptoke import boundary_geometry, gaps as gap_fn
     geo = boundary_geometry(em, psi)
     assert geo is not None and not geo.diverted
-    plain = gap_fn(em, geo, signed=False)
-    on_sep = gap_fn(em, geo, signed=False, g5_sep=True)
+    plain = gap_fn(em, geo, _POINTS, signed=False)
+    on_sep = gap_fn(em, geo, _POINTS, signed=False, g5_sep=True)
     assert np.isfinite(on_sep[3])
     assert on_sep[3] < plain[3]
 

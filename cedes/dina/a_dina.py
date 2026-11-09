@@ -1,11 +1,12 @@
-"""DINA time loop for the ITER 15MA_40ka ramp, in NumPy.
+"""DINA time loop for one ITER scenario, in NumPy.
 
-Order, matching ``a_dina.f`` / ``n_matlab_kav2.f``:
+The default scenario is ``7.5MA_30ka_ohmic``. ``15MA_40ka`` is selected with
+``--scenario``. Order, matching ``a_dina.f`` / ``n_matlab_kav2.f``:
 
 1. Vacuum to 1.1 s: voltage on the coils, eddy currents in the vessel, no plasma.
-2. ``break_new`` from 1.1 s to ``tt_kavin`` (3.5 s): zero-dimensional energy,
+2. ``break_new`` from 1.1 s to ``tt_kavin``: zero-dimensional energy,
    programmed density, quasineutrality, plasma resistance in the circuit.
-3. ``equil2`` after 3.5 s, each step:
+3. ``equil2`` after ``tt_kavin``, each step:
    ``ptoke1``, gaps, impurity fractions, ``dens_prog``, edge temperature,
    ``ENERGY`` (Bohm/gyro-Bohm or Coppi–Tang), sawtooth, L–H test, then the
    voltage circuit.
@@ -28,12 +29,13 @@ import numpy as np
 from cedes.constants import E_CHARGE, MU0
 from cedes.dina.circuit import flux_residual, step_conductors, step_with_plasma
 from cedes.dina.kmc import KMC
-from cedes.dina.machine import build_em, mutual_plasma, psi_conductors
-from cedes.dina.ptoke import gaps, operator_check, picard_update, ptoke1, signed_div_pair
+from cedes.dina.machine import br_bz, build_em, mutual_plasma, psi_conductors
+from cedes.dina.ptoke import field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
 from cedes.dina.transport import (
     N_RHO,
     bohm_gyrobohm,
     break_new_energy,
+    chi_ohmic_scaled,
     coppi_tang,
     diffuse_current,
     energy_step,
@@ -47,11 +49,14 @@ from cedes.dina.transport import (
     rho_grid,
     scale_to_average,
     shell_dV,
+    tau_goldston,
+    tau_ohmic_neo,
+    update_zhib,
     volume_average,
 )
 from cedes.io.adapters.dina_scenario import load_scenario
 
-SCENARIO = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka"
+SCENARIO = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/7.5MA_30ka_ohmic"
 MACHINE = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/tokamak_config.dat"
 IMPURITY = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/imp"
 
@@ -253,7 +258,62 @@ def _row(t, phase, Ip, Rmin, Rmax, Te0, Te_edge, Z, a, kappa, diverted, hmode, q
     row["fb_div_10"] = float(fb_div[10]) if fb_div.size > 10 else 0.0
     for i in range(11):
         row[f"rail_{i}"] = int(rail[i]) if i < rail.size else 0
+    row["eq_mode"] = str(d.get("eq_mode", ""))
+    row["zhib"] = float(d.get("zhib", float("nan")))
+    row["tau_e"] = float(d.get("tau_e", float("nan")))
+    row["tau_oh"] = float(d.get("tau_oh", float("nan")))
+    row["bt"] = float(d.get("bt", float("nan")))
+    row["g1_ref"] = float(d.get("g1_ref", float("nan")))
+    row["g2_ref"] = float(d.get("g2_ref", float("nan")))
+    row["zeff_mean"] = float(d.get("zeff_mean", float("nan")))
+    row["P_oh"] = float(d.get("P_oh", float("nan")))
+    row["P_ech"] = float(d.get("P_ech", float("nan")))
+    row["E_loop"] = float(d.get("E_loop", float("nan")))
     return row
+
+
+def _gap_ref_m(sc, name: str, t_s: float) -> float:
+    if name not in sc.waveforms:
+        return float("nan")
+    return float(sc.waveforms[name].at(float(t_s))) / 100.0
+
+
+def _psi_at_loop(em, psi, r: float = 6.2, z: float = 0.0) -> float:
+    j = int(np.argmin(np.abs(em.Z - z)))
+    return float(np.interp(r, em.R, np.asarray(psi, dtype=np.float64)[:, j]))
+
+
+def _advance_eloop(em, psi, dt: float, prev):
+    """Toroidal electric field at R=6.2 m, Z=0 from Δψ/Δt. ψ = R A_φ."""
+    val = _psi_at_loop(em, psi)
+    if prev is None or dt <= 0.0:
+        return float("nan"), val
+    return -(val - float(prev)) / float(dt) / 6.2, val
+
+
+def _breakdown_sample(em, I) -> dict:
+    r, z, a_wall = field_null(em, I)
+    psi = psi_conductors(em, I)
+    br, bz = br_bz(em, psi)
+    i = int(np.argmin(np.abs(em.R - r)))
+    j = int(np.argmin(np.abs(em.Z - z)))
+    return {
+        "R_m": float(r),
+        "Z_m": float(z),
+        "a_wall_m": float(a_wall),
+        "Bp_T": float(np.hypot(br[i, j], bz[i, j])),
+    }
+
+
+def _capture_mark(t_prev: float, t_now: float, marks, bucket: dict, payload) -> None:
+    for mark in marks:
+        key = f"{mark:.1f}"
+        if key in bucket:
+            continue
+        if t_prev < mark <= t_now + 1.0e-8:
+            row = payload()
+            row["t_s"] = float(t_now)
+            bucket[key] = row
 
 
 def _save(path: Path, rows: list[dict], meta: dict) -> None:
@@ -297,6 +357,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False) -> dict:
     out = Path(out_dir)
     sc = load_scenario(scenario)
+    if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) != 0:
+        raise NotImplementedError(
+            f"key_t11={sc.key_t11} with bohm_gbohm=0 is not implemented"
+        )
     print("building conductor response...", flush=True)
     em = build_em(machine, sc.turns, nR=nR, nZ=nZ, cache_dir=out / "cache")
     units = _unit_check(em, sc)
@@ -308,9 +372,9 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     err = operator_check(em)
     print(f"Grad–Shafranov operator versus Green's function, axis error {err:.3e}", flush=True)
     t_vac = 1.098
-    t_2d = float(sc.codeparam.get("tt_kavin", 3.5))
-    t_ramp = float(sc.codeparam.get("tt_rampup", 75.0))
-    bt = abs(float(sc.wf.get("bt0", -5.3)))
+    t_2d = float(sc.tt_kavin_s)
+    t_ramp = float(sc.tt_rampup_s)
+    bt = float(sc.bt0_T)
     I = np.zeros(em.n_cond, dtype=np.float64)
     I[:11] = sc.coils_Aturns(0.0)
     rows: list[dict] = []
@@ -341,12 +405,34 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     R_vs = _resistances(em, sc, 4.0)
     meta["tau_VS3_s"] = float(em.M[11, 11] / R_vs[11]) if R_vs[11] else float("nan")
     print(f"tau_VS3 = M22/R = {meta['tau_VS3_s']:.4f} s  (R from pfres.dat)", flush=True)
+    zhib = 0.45
+    tau_e = float("nan")
+    tau_oh = float("nan")
+    e_loop = float("nan")
+    eq_mode = "vacuum"
+    p_oh_step = float("nan")
+    p_ech_step = float("nan")
+    zeff_mean = float("nan")
+    psi_probe = None
+    breakdown = {}
+    coil_snap = {}
 
     def record(t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
                z_cur=float("nan")):
         nonlocal next_rec
         if t + 1e-9 < next_rec and rows:
             return
+        z_state["eq_mode"] = eq_mode
+        z_state["zhib"] = float(zhib)
+        z_state["tau_e"] = float(tau_e)
+        z_state["tau_oh"] = float(tau_oh)
+        z_state["bt"] = float(bt)
+        z_state["g1_ref"] = _gap_ref_m(sc, "g1", t)
+        z_state["g2_ref"] = _gap_ref_m(sc, "g2", t)
+        z_state["zeff_mean"] = float(zeff_mean)
+        z_state["P_oh"] = float(p_oh_step)
+        z_state["P_ech"] = float(p_ech_step)
+        z_state["E_loop"] = float(e_loop)
         rows.append(_row(
             t, phase, Ip, Rmin, Rmax, Te0, Te_b, Z, a, kappa, diverted, hmode, qmin, zeff, ne0, confined,
             z_cur=z_cur, v_vs3=z_state["v"], i_vs3=z_state["i"], dzdt=z_state["dz"],
@@ -396,9 +482,13 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         if restart_blob is None:
           while t < t_vac - 1e-12:
             dt = min(dt_early, t_vac - t)
+            t_prev = t
             V = drive(t, dt, 0.0, 1.0, 4.0, 8.0, np.zeros(4), 0.0)
             I = step_conductors(em.M, _resistances(em, sc, t + dt), I, V, dt)
             t += dt
+            e_loop, psi_probe = _advance_eloop(em, psi_conductors(em, I), dt, psi_probe)
+            _capture_mark(t_prev, t, (1.0, 1.1), breakdown, lambda: _breakdown_sample(em, I))
+            _capture_mark(t_prev, t, (1.1, 1.3, 2.2, 4.0), coil_snap, lambda: {"I_Aturns": [float(x) for x in I[:11]]})
             record(t, "vacuum", 0.0, np.nan, np.nan, np.nan, np.nan, 0.0, np.nan, np.nan, False, False, np.nan, np.nan, np.nan, False)
         print(f"vacuum {t:.3f}s  max |I_vessel| {np.max(np.abs(I[12:])):.3e} A", flush=True)
 
@@ -435,6 +525,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         n_outer_all = []
         flux_max = 0.0
         print(f"plasma in {t:.3f}s  R={geo.R_geo:.3f} a={geo.a:.3f} z={geo.z_cur:.3f}", flush=True)
+        _nan_e, psi_probe = _advance_eloop(em, psi, 0.0, None)
+        e_loop = float("nan")
         if restart_blob is not None:
             t = float(restart_blob["t"])
             I = restart_blob["I"]
@@ -454,6 +546,9 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             hmode = restart_blob["hmode"]
             W_prev = restart_blob["W_prev"]
             last_saw = restart_blob["last_saw"]
+            zhib = float(restart_blob.get("zhib", 0.45))
+            if restart_blob.get("psi_probe") is not None:
+                psi_probe = float(restart_blob["psi_probe"])
             kmc = restart_blob["kmc"]
             z_state.clear()
             z_state.update(restart_blob["z_state"])
@@ -484,6 +579,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 li = internal_inductance(rho, enc, Ip)
                 _lp0, rp0, _ibs0 = lp_rp(R0, a0, kappa, li, enc, te, charge.ne, charge.zeff, q, rho)
                 pec = float(sc.waveforms["ech"].at(t + dt)) * 1.0e6 if "ech" in sc.waveforms else 0.0
+                p_oh_step = rp0 * max(Ip, 1.0) ** 2
+                p_ech_step = pec
                 te0, ti0, _tau = break_new_energy(
                     float(te[0]), float(ti[0]), float(volume_average(charge.ne, dV)),
                     float(volume_average(charge.ni, dV)), float(np.mean(charge.zeff)),
@@ -493,6 +590,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 te = 25.0 + (te0 - 25.0) * (1.0 - rho ** 2)
                 ti = 25.0 + (ti0 - 25.0) * (1.0 - rho ** 2)
                 t_edge = 25.0
+                tau_e = float(_tau)
+                tau_oh = float("nan")
             else:
                 if hmode:
                     t_edge = 190.0
@@ -506,10 +605,23 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 q = q_profile(rho, enc, Ip, R0, a0, kappa, bt)
                 p_e = float(sc.waveforms["p_e_mw"].at(t + dt)) * 1.0e6 if "p_e_mw" in sc.waveforms else 0.0
                 p_i = float(sc.waveforms["p_i_mw"].at(t + dt)) * 1.0e6 if "p_i_mw" in sc.waveforms else 0.0
+                tau_oh_step = float("nan")
                 if hmode:
                     chi_e, chi_i = coppi_tang(rho, te, charge.ne, float(q[-1]), R0, a0, bt, p_e + p_i, charge.zeff, True)
-                else:
+                elif int(sc.bohm_gbohm) == 1:
                     chi_e, chi_i = bohm_gyrobohm(rho, te, charge.ne, q, a0, bt)
+                elif int(sc.bohm_gbohm) == 0 and int(sc.key_t11) == 0:
+                    dV_go = shell_dV(R0, kappa, a0, rho)
+                    ne_bar_go = volume_average(charge.ne, dV_go)
+                    pair = charge.ne * te + charge.ni * ti
+                    w_go = 1.5 * E_CHARGE * float(np.sum(0.5 * (pair[:-1] + pair[1:]) * dV_go))
+                    tau_go = tau_goldston(Ip, R0, a0, kappa, w_go)
+                    chi_e, chi_i = chi_ohmic_scaled(rho, a0, zhib, tau_go)
+                    tau_oh_step = tau_ohmic_neo(ne_bar_go / 1.0e20, Ip, R0, a0, kappa, bt)
+                else:
+                    raise NotImplementedError(
+                        f"bohm_gbohm={sc.bohm_gbohm} key_t11={sc.key_t11} is not implemented"
+                    )
                 te, ti, p_oh = energy_step(
                     rho, te, ti, charge, chi_e, chi_i, enc, Ip, R0, a0, kappa, p_e, p_i, dt, t_edge, hmode, q,
                 )
@@ -528,6 +640,15 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 ne_bar = volume_average(charge.ne, dV)
                 thermal = 1.5 * E_CHARGE * float(np.sum(0.5 * ((charge.ne * te + charge.ni * ti)[:-1] + (charge.ne * te + charge.ni * ti)[1:]) * dV))
                 rad = float(np.sum(0.5 * (charge.q_line[:-1] + charge.q_line[1:]) * dV))
+                p_oh_step = float(p_oh)
+                p_ech_step = 0.0
+                if p_oh > 0.0:
+                    tau_e = thermal / p_oh
+                if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) == 0 and not hmode and np.isfinite(tau_oh_step):
+                    tau_oh = float(tau_oh_step)
+                    # Upstream updates zhib only for ntay > 1. W_prev stays 0 through break_new.
+                    if W_prev > 0.0 and p_oh > 0.0 and tau_oh > 0.0:
+                        zhib = update_zhib(zhib, tau_e, tau_oh)
                 dW = (thermal - W_prev) / dt if W_prev > 0.0 else 0.0
                 W_prev = thermal
                 p_sep = p_oh + p_e + p_i - rad - dW
@@ -543,9 +664,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             # g1, g2 stay on the unsigned contour until the divertor channel
             # opens, so 0–11.2 s matches the previous round. After that they
             # are the signed separatrix gaps; a missing value keeps the last one.
-            use_signed = kmc.tdiv is not None or float(Ip) > 3.3e6
+            use_signed = kmc.tdiv is not None or float(Ip) > sc.ip_div_A
+            pts = sc.codeparam_gaps_m
             raw = gaps(
-                em, geo, signed=use_signed,
+                em, geo, pts, signed=use_signed,
                 mode=div_gap if use_signed else "clip",
                 g5_sep=g5_sep,
             )
@@ -562,8 +684,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     gap4[i] = 0.1
             nan2 = (float("nan"), float("nan"))
             if t >= t_2d - 1e-12:
-                s1, s2, sinfo = signed_div_pair(em, geo, None, "clip")
-                u1, u2, _uinfo = signed_div_pair(em, geo, None, "upstream")
+                s1, s2, sinfo = signed_div_pair(em, geo, pts, "clip")
+                u1, u2, _uinfo = signed_div_pair(em, geo, pts, "upstream")
             else:
                 s1 = s2 = u1 = u2 = float("nan")
                 sinfo = {"sp_out": nan2, "sp_in": nan2}
@@ -579,6 +701,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
             if t + dt < 1.2 or not geo.diverted and geo.a <= 0.55 and t < 1.5:
+                eq_mode = "ellipse"
                 lp = _lp(geo.R_geo, geo.a, li)
                 Mp = mutual_plasma(em, geo.j, max(abs(Ip), 1.0))
                 I, Ip, psi_c, psi_p = step_with_plasma(
@@ -601,6 +724,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 if found is not None and found.a > 0.3 and t + dt >= 1.2:
                     n_outer, resid = 1, 0.0
             else:
+                eq_mode = "free"
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac,
@@ -618,7 +742,13 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             z_state["psi_x"] = float(getattr(geo, "psi_x", float("nan")))
             n_outer_all.append(n_outer)
             flux_max = max(flux_max, resid)
+            dV_z = shell_dV(float(geo.R_geo), max(float(geo.kappa), 0.8), max(float(geo.a), 0.05), rho)
+            zeff_mean = float(volume_average(charge.zeff, dV_z))
+            t_prev = t
             t += dt
+            e_loop, psi_probe = _advance_eloop(em, psi, dt, psi_probe)
+            _capture_mark(t_prev, t, (1.0, 1.1), breakdown, lambda: _breakdown_sample(em, I))
+            _capture_mark(t_prev, t, (1.1, 1.3, 2.2, 4.0), coil_snap, lambda: {"I_Aturns": [float(x) for x in I[:11]]})
             due = [c for c in pending_ck if t + 1.0e-9 >= c]
             if due:
                 import pickle
@@ -639,6 +769,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     "jprof": np.array(jprof, copy=True), "li": float(li),
                     "rp": float(rp), "ibs": float(ibs),
                     "held_g12": [float(held_g12[0]), float(held_g12[1])],
+                    "zhib": float(zhib),
+                    "psi_probe": None if psi_probe is None else float(psi_probe),
                 }
                 for c in due:
                     ck = out / f"checkpoint_{c:.2f}.pkl"
@@ -660,6 +792,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     flush=True,
                 )
         meta["stopped"] = "completed"
+        meta["breakdown"] = breakdown
+        meta["coils_Aturns"] = coil_snap
+        meta["bt_T"] = float(bt)
+        meta["zhib_final"] = float(zhib)
         meta["flux_resid_max"] = flux_max
         if n_outer_all:
             meta["n_outer_median"] = float(np.median(n_outer_all))
@@ -668,6 +804,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     except Exception as exc:
         meta["stopped"] = f"{type(exc).__name__}: {exc}"
         print("stopped:", meta["stopped"], flush=True)
+    meta["breakdown"] = breakdown
+    meta["coils_Aturns"] = coil_snap
+    meta["bt_T"] = float(bt)
+    meta["zhib_final"] = float(zhib)
     meta["t_reached_s"] = t
     if rows:
         meta["Ip_final_A"] = rows[-1]["Ip_A"]
@@ -691,7 +831,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
 
 
 def main(argv=None) -> None:
-    p = argparse.ArgumentParser(description="Voltage-driven ITER 15MA_40ka ramp in pure Python.")
+    p = argparse.ArgumentParser(description="ITER DINA scenario")
     p.add_argument("--end", type=float, default=75.0)
     p.add_argument("--dt-early", type=float, default=2.0e-3)
     p.add_argument("--dt-2d", type=float, default=1.0e-2)

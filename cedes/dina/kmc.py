@@ -3,9 +3,10 @@
 Nine states, two inputs (dZ/dt in m/s and the VS3 current in MA·turns) and
 two outputs (VS1 and VS3 voltage). The discrete update is one step of the
 2 ms matrices in ``t15_2.c``; the step size of the discharge is not used to
-rediscretize them. Before 3.5 s both inputs are zero. The gain is
-``sat(Ip[MA]·5/15, 0, 0.25)`` until Ip latches above 3.3 MA, then the ceiling
-is 1.
+rediscretize them. Before ``t_tran2D`` both inputs are zero. The gain is
+``sat(Ip[MA]·c_a_tpl1/15, 0, max_VS_lim)`` until Ip latches above ``Ip_div``,
+then the ceiling is 1. A ``VSControl`` built without a scenario keeps the
+15MA numbers (3.5 s, 3.3 MA, 0.25, 5).
 """
 
 from __future__ import annotations
@@ -80,7 +81,23 @@ class KMC:
         self.curr = _SS(mats["Curr_A"], mats["Curr_B"], mats["Curr_C"], mats["Curr_D"])
         self.lim = _SS(mats["Lim_A"], mats["Lim_B"], mats["Lim_C"], mats["Lim_D"])
         self.div = _SS(mats["Div_A"], mats["Div_B"], mats["Div_C"], mats["Div_D"])
-        self.vs = VSControl(mats["VS_A"], mats["VS_B"], mats["VS_C"], mats["VS_D"], mats["wz1_Value"], self.turns)
+        self.ics1_eob_A = abs(float(sc.ics1_eob_A))
+        self.ip_div_A = abs(float(sc.ip_div_A))
+        # Division, not ``* 1e-6``: ``3.3e6 * 1e-6`` is not the literal 3.3.
+        self.ip_div_ma = self.ip_div_A / 1.0e6
+        self.t_tran2d_s = float(sc.t_tran2d_s)
+        self.tcont2_s = float(sc.tcont2_s)
+        self.dtcont2_s = float(sc.dtcont2_s)
+        self.ref_ramp_s = float(sc.ref_ramp_s)
+        self.c_a_tpl1 = float(sc.c_a_tpl1)
+        self.max_vs_lim = float(sc.max_vs_lim)
+        self.w_div = 1.0
+        self.w_lim = 0.0
+        self.vs = VSControl(
+            mats["VS_A"], mats["VS_B"], mats["VS_C"], mats["VS_D"], mats["wz1_Value"], self.turns,
+            t_2d=self.t_tran2d_s, ip_div=self.ip_div_A,
+            cap_pre=self.max_vs_lim, c_a_tpl1=self.c_a_tpl1,
+        )
         self.vs_out = None
         self.output_sign = 1.0
         self.v_hold = np.zeros(11, dtype=np.float64)
@@ -105,12 +122,12 @@ class KMC:
 
     def step(self, t, dt, Ip, I, kappa, Rmin, Rmax, gap4, z_cur) -> np.ndarray:
         """Twelve per-turn voltages. Index 11 is VS3."""
-        if float(I[2]) < -44.0e3 * float(self.turns[2]):
-            raise NotImplementedError("EOB path is not in this ramp (CS1 below -44 kA)")
+        if float(I[2]) < -self.ics1_eob_A * float(self.turns[2]):
+            raise NotImplementedError("EOB path is not in this ramp (CS1 below -Ics1_eob)")
         ref = self._refs(t)
         ip_ma = float(Ip) / 1.0e6
         i_ma = np.asarray(I[:11], dtype=np.float64) / 1.0e6
-        if self.tdiv is None and ip_ma > 3.3:
+        if self.tdiv is None and ip_ma > self.ip_div_ma:
             self.tdiv = float(t)
         if ip_ma < 4.4 and self.tdiv is not None and t > self.tdiv + 3.0 and False:
             raise NotImplementedError("ramp-down controller")
@@ -127,7 +144,7 @@ class KMC:
             u[3] = shape[3]
             u[4] = shape[4]
         else:
-            if t < 3.5:
+            if t < self.t_tran2d_s:
                 shape[3] = 0.0
             u[:6] = shape
         self.last_shape = np.array(u[:6], copy=True)
@@ -135,24 +152,26 @@ class KMC:
         u[8:19] = i_ma - ref["coils"]
         # Curr.contr sees the wire-current error in amperes, measurement minus reference.
         y_curr = self.curr.step(1.0e6 * u[8:19] / np.maximum(self.turns, 1.0)) / self.turns
-        u_lim = u if t > 2.0 else np.zeros(20)
+        u_lim = u if t > self.tcont2_s else np.zeros(20)
         y_lim = self.lim.step(u_lim)
         u_div = u if self.tdiv is not None else np.zeros(20)
         y_div = self.div.step(u_div)
-        if t <= 2.0:
+        if t <= self.tcont2_s:
             fb = y_curr
             w_div = 1.0
             w_lim = 0.0
             part_lim = np.zeros_like(y_lim)
             part_div = np.zeros_like(y_div)
         else:
-            w_lim = float(np.clip((t - 2.0) / 0.3, 0.0, 1.0))
+            w_lim = float(np.clip((t - self.tcont2_s) / self.dtcont2_s, 0.0, 1.0))
             fb = w_lim * y_lim
-            w_div = 1.0 if self.tdiv is None else float(np.clip(1.0 + (self.tdiv - t) / 3.0, 0.0, 1.0))
+            w_div = 1.0 if self.tdiv is None else float(np.clip(1.0 + (self.tdiv - t) / self.ref_ramp_s, 0.0, 1.0))
             part_lim = w_div * w_lim * y_lim
-            gain_now = float(np.clip(ip_ma * 5.0 / 15.0, 0.0, 1.0))
+            gain_now = float(np.clip(ip_ma * self.c_a_tpl1 / 15.0, 0.0, 1.0))
             part_div = (1.0 - w_div) * gain_now * y_div
-        gain = float(np.clip(ip_ma * 5.0 / 15.0, 0.0, 1.0))
+        self.w_div = float(w_div)
+        self.w_lim = float(w_lim)
+        gain = float(np.clip(ip_ma * self.c_a_tpl1 / 15.0, 0.0, 1.0))
         fb = w_div * fb + (1.0 - w_div) * gain * y_div
         self.fb_lim = np.array(part_lim, copy=True)
         self.fb_div = np.array(part_div, copy=True)
@@ -203,7 +222,8 @@ class KMC:
 
 
 class VSControl:
-    def __init__(self, A, B, C, D, wz1=_WZ1, turns=_TURNS):
+    def __init__(self, A, B, C, D, wz1=_WZ1, turns=_TURNS, *,
+                 t_2d=3.5, ip_div=3.3e6, cap_pre=0.25, c_a_tpl1=5.0):
         self.A = np.asarray(A, dtype=np.float64)
         self.B = np.asarray(B, dtype=np.float64)
         self.C = np.asarray(C, dtype=np.float64)
@@ -212,8 +232,10 @@ class VSControl:
         self.wz1 = np.asarray(wz1, dtype=np.float64)
         self.turns = np.asarray(turns, dtype=np.float64)
         self.tdiv = None
-        self.t_2d = 3.5
-        self.ip_div = 3.3e6
+        self.t_2d = float(t_2d)
+        self.ip_div = float(ip_div)
+        self.cap_pre = float(cap_pre)
+        self.c_a_tpl1 = float(c_a_tpl1)
         # Simulink unit delays <S29>/UD and <S30>/UD, both initialised at 0.
         self.z_ud = 0.0
         self.t_ud = 0.0
@@ -253,10 +275,10 @@ class VSControl:
             u[1] = float(i_vs3_MA)
         y = self.C @ self.x + self.D @ u
         self.x = self.A @ self.x + self.B @ u
-        cap = 1.0 if self.tdiv is not None else 0.25
+        cap = 1.0 if self.tdiv is not None else self.cap_pre
         if self.gain_cap is not None:
             cap = float(self.gain_cap)
-        gain = float(np.clip(abs(float(ip_A)) / 1.0e6 * 5.0 / 15.0, 0.0, cap))
+        gain = float(np.clip(abs(float(ip_A)) / 1.0e6 * self.c_a_tpl1 / 15.0, 0.0, cap))
         if not enabled or float(t_s) <= self.t_2d:
             gain_out = 0.0
         else:

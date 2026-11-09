@@ -472,8 +472,11 @@ def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
     return psi_next, psi_next - psi_ext, geo_next, j
 
 
-_GAP_R = np.array([4.223, 5.565, 7.5095, 5.3315])
-_GAP_Z = np.array([-3.792, -4.404, 2.9971, 4.5804])
+def _as_gap_points(points) -> np.ndarray:
+    """Gap coordinates in metres. The caller passes the scenario points."""
+    if points is None:
+        raise ValueError("gap points are required")
+    return np.asarray(points, dtype=np.float64)
 
 
 def _unsigned_gaps(em: EMModel, eq: EqResult, points: np.ndarray) -> np.ndarray:
@@ -630,10 +633,7 @@ def separatrix_points_upstream(em: EMModel, psi: np.ndarray, level: float, z_up:
 
 def signed_div_pair(em: EMModel, eq: EqResult, points, mode: str):
     """Signed g1, g2 and a small info dict. Does not write ``eq.sep_n``."""
-    if points is None:
-        points = np.column_stack([_GAP_R, _GAP_Z])
-    else:
-        points = np.asarray(points, dtype=np.float64)
+    points = _as_gap_points(points)
     nan = float("nan")
     info = {"n_pts": 0, "sp_out": (nan, nan), "sp_in": (nan, nan)}
     delta0 = float(np.hypot(em.dR, em.dZ))
@@ -694,8 +694,7 @@ def gaps(em: EMModel, eq: EqResult, points: np.ndarray | None = None, signed: bo
     Points are ``codeparam_dina.xml`` gaps_r, gaps_z. g4 and g5 stay the
     unsigned distance toward the axis unless ``g5_sep`` is set.
     """
-    if points is None:
-        points = np.column_stack([_GAP_R, _GAP_Z])
+    points = _as_gap_points(points)
     out = _unsigned_gaps(em, eq, points)
     if signed:
         g1, g2, info = signed_div_pair(em, eq, points, mode)

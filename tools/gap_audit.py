@@ -15,17 +15,17 @@ SCENARIO = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka"
 MACHINE = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/tokamak_config.dat"
 
 
-def _gaps(em, geo):
-    g1, g2, _info = signed_div_pair(em, geo, None, "upstream")
+def _gaps(em, geo, points):
+    g1, g2, _info = signed_div_pair(em, geo, points, "upstream")
     return float(g1), float(g2)
 
 
-def _one(em, I, j):
+def _one(em, I, j, points):
     psi = _solve_painted(em, psi_conductors(em, I), j)
     geo = boundary_geometry(em, psi)
     if geo is None:
         return float("nan"), float("nan"), None
-    return (*_gaps(em, geo), geo)
+    return (*_gaps(em, geo, points), geo)
 
 
 def coil_jacobian(checkpoint: str, dI: float = 1.0e4):
@@ -34,13 +34,14 @@ def coil_jacobian(checkpoint: str, dI: float = 1.0e4):
     em = build_em(MACHINE, sc.turns, cache_dir="/tmp/cedes-em-cache")
     I0 = np.array(blob["I"], copy=True)
     j = np.array(blob["geo"].j, copy=True)
-    g0 = _one(em, I0, j)
+    points = sc.codeparam_gaps_m
+    g0 = _one(em, I0, j, points)
     scr = sc.coils_Aturns(11.2)
     rows = []
     for k in range(11):
         trial = np.array(I0, copy=True)
         trial[k] += dI
-        g1, g2, _geo = _one(em, trial, j)
+        g1, g2, _geo = _one(em, trial, j, points)
         rows.append({
             "k": k,
             "name": sc.names[k],
@@ -51,7 +52,7 @@ def coil_jacobian(checkpoint: str, dI: float = 1.0e4):
         rows[-1]["contrib_g2"] = rows[-1]["dg2"] * rows[-1]["dI_vs_scr"]
     I_scr = np.array(I0, copy=True)
     I_scr[:11] = scr
-    g_scr = _one(em, I_scr, j)
+    g_scr = _one(em, I_scr, j, points)
     return {"base": g0[:2], "scr": g_scr[:2], "rows": rows, "geo": g0[2]}
 
 

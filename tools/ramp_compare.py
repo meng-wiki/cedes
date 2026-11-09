@@ -1,4 +1,7 @@
-"""Compare a ramp history.csv with the 15MA_40ka scenario waveforms."""
+"""Compare a ramp history.csv with the DINA ITER scenario waveforms.
+
+The default scenario is the ohmic case in ``cedes.dina.a_dina.SCENARIO``.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from cedes.dina.a_dina import SCENARIO
 from cedes.io.adapters.dina_scenario import load_scenario
-
-SCENARIO = "/home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka"
 
 
 def _window(t, y, yref, t0, t1):
@@ -122,6 +124,92 @@ def plot_overlay(paths: list[tuple[str, str]], scenario: str, svg_path: str, png
     plt.close(fig)
 
 
+def plot_slice(history: str | Path, scenario: str, svg_path: str, png_path: str | None = None,
+               xmax: float = 4.0) -> None:
+    """One ohmic history against the scenario references.
+
+    Panels: Ip, Rmin/Rmax, κ, z_cur, Te, VS3. Vertical lines mark 1.1, 1.3,
+    1.9, 2.2 and 3.3 s.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager as fm
+    font = "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
+    if Path(font).is_file():
+        fm.fontManager.addfont(font)
+        plt.rcParams["font.family"] = "WenQuanYi Micro Hei"
+    plt.rcParams["svg.fonttype"] = "path"
+    sc = load_scenario(scenario)
+    h = np.genfromtxt(history, delimiter=",", names=True)
+    t = np.asarray(h["t_s"], dtype=float)
+    fig, axes = plt.subplots(3, 2, figsize=(11, 9), sharex=True)
+    t_ref = np.linspace(0.0, float(xmax), 400)
+
+    ax = axes[0, 0]
+    ax.plot(t, np.asarray(h["Ip_A"], dtype=float) / 1.0e6, lw=1.4, label="Ip")
+    ax.plot(t_ref, [sc.ip_A(float(x)) / 1.0e6 for x in t_ref], "k--", lw=1.0, label="scr_data")
+    ax.set_title("Ip")
+    ax.set_ylabel("MA")
+
+    ax = axes[0, 1]
+    ax.plot(t, np.asarray(h["Rmin_m"], dtype=float), lw=1.4, label="Rmin")
+    ax.plot(t, np.asarray(h["Rmax_m"], dtype=float), lw=1.4, label="Rmax")
+    ax.plot(t_ref, [sc.waveforms["g6"].at(float(x)) / 100.0 for x in t_ref], "k--", lw=1.0, label="g6")
+    ax.plot(t_ref, [sc.waveforms["g3"].at(float(x)) / 100.0 for x in t_ref], "k:", lw=1.0, label="g3")
+    ax.set_title("Rmin / Rmax")
+    ax.set_ylabel("m")
+
+    ax = axes[1, 0]
+    ax.plot(t, np.asarray(h["kappa"], dtype=float), lw=1.4, label="κ")
+    if "elong" in sc.waveforms:
+        ax.plot(t_ref, [float(sc.waveforms["elong"].at(float(x))) for x in t_ref], "k--", lw=1.0, label="elong_ref")
+    ax.set_title("κ")
+
+    ax = axes[1, 1]
+    ax.plot(t, np.asarray(h["z_cur"], dtype=float), lw=1.4, label="z_cur")
+    ax.axhline(0.20, color="k", ls=":", lw=0.8)
+    ax.axhline(-0.20, color="k", ls=":", lw=0.8)
+    ax.set_title("z_cur")
+    ax.set_ylabel("m")
+
+    ax = axes[2, 0]
+    ax.plot(t, np.asarray(h["Te0_eV"], dtype=float), lw=1.4, label="Te0")
+    ax.plot(t, np.asarray(h["Te_edge_eV"], dtype=float), lw=1.4, label="Te 边界")
+    ax.set_title("Te")
+    ax.set_ylabel("eV")
+    ax.set_xlabel("t (s)")
+
+    ax = axes[2, 1]
+    ax.plot(t, np.asarray(h["V_VS3"], dtype=float), lw=1.2, color="C0", label="V_VS3")
+    ax.axhline(575.0, color="C0", ls=":", lw=0.8)
+    ax.axhline(-575.0, color="C0", ls=":", lw=0.8)
+    ax.set_ylabel("V")
+    ax2 = ax.twinx()
+    ax2.plot(t, np.asarray(h["I_VS3"], dtype=float) / 1.0e6, lw=1.2, color="C1", label="I_VS3")
+    ax2.axhline(0.24, color="C1", ls=":", lw=0.8)
+    ax2.axhline(-0.24, color="C1", ls=":", lw=0.8)
+    ax2.set_ylabel("MA·匝")
+    ax.set_title("VS3")
+    ax.set_xlabel("t (s)")
+    lines, labels = ax.get_legend_handles_labels()
+    lines2, labels2 = ax2.get_legend_handles_labels()
+    ax.legend(lines + lines2, labels + labels2, fontsize=8, loc="best")
+
+    for ax in axes.ravel():
+        for mark in (1.1, 1.3, 1.9, 2.2, 3.3):
+            ax.axvline(mark, color="0.45", ls=":", lw=0.7)
+        ax.set_xlim(0.0, float(xmax))
+        ax.grid(True, alpha=0.3)
+        if ax is not axes[2, 1]:
+            ax.legend(fontsize=8, loc="best")
+    fig.tight_layout()
+    fig.savefig(svg_path)
+    if png_path:
+        fig.savefig(png_path, dpi=120)
+    plt.close(fig)
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser()
     p.add_argument("history", nargs="?")
@@ -132,6 +220,17 @@ def main(argv=None) -> None:
     p.add_argument("--xmax", type=float, default=75.0)
     p.add_argument("--main", default=None)
     args = p.parse_args(argv)
+    if args.svg and not args.overlay:
+        png = args.png
+        if png is None and str(args.svg).endswith(".svg"):
+            png = str(args.svg)[:-4] + ".png"
+        if args.history is None:
+            raise SystemExit("history.csv is required")
+        plot_slice(args.history, args.scenario, args.svg, png, xmax=args.xmax)
+        print(args.svg)
+        if png:
+            print(png)
+        return
     if args.overlay:
         pairs = []
         for item in args.overlay:

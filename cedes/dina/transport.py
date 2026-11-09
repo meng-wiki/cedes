@@ -238,6 +238,76 @@ def bohm_gyrobohm(rho, te, ne, q, a, Bt) -> tuple[np.ndarray, np.ndarray]:
     return chi_e, chi_i
 
 
+def tau_goldston(Ip, R, a, kappa, W, A=2.0) -> float:
+    """Goldston L-mode time in seconds. ``A`` is unused.
+
+    ``dop_imp_new.f:511-515`` writes ``tego = alfa4**2 / wen2`` with
+    ``pot = 0.5*(2+3)``. The unit factors inside ``duh4`` are:
+
+    | DINA | file unit | factor in ``duh4`` | SI |
+    | --- | --- | --- | --- |
+    | ``tpl`` | kA | ``* 0.001`` | MA |
+    | ``rs`` | cm | ``* 0.01`` inside ``**1.75`` | m |
+    | ``eu`` | cm | ``* 0.01`` inside ``**(-0.37)`` | m |
+    | ``alfa4`` | ms·kJ^0.5 | ``* 1e3`` | s·MJ^0.5 |
+    | ``wen2`` | kJ | — | MJ = J / 1e6 |
+    | ``tego`` | ms | ``alfa4**2 / wen2`` | s = alfa_s**2 / W_MJ |
+
+    So ``tau = alfa_s**2 / (W/1e6)`` with
+    ``alfa_s = 0.037 Ip[MA] R**1.75 a**(-0.37) κ**0.5 (pot/1.5)**0.5``.
+    """
+    _ = A
+    pot = 0.5 * (2.0 + 3.0)
+    ip_MA = abs(float(Ip)) / 1.0e6
+    alfa_s = (
+        0.037 * ip_MA
+        * max(float(R), 1.0e-6) ** 1.75
+        * max(float(a), 1.0e-6) ** (-0.37)
+        * max(float(kappa), 1.0e-6) ** 0.5
+        * (pot / 1.5) ** 0.5
+    )
+    w_MJ = float(W) / 1.0e6
+    if w_MJ <= 0.0 or alfa_s <= 0.0:
+        return float("inf")
+    return float(alfa_s ** 2 / w_MJ)
+
+
+def tau_ohmic_neo(nbar20, Ip, R, a, kappa, Bt) -> float:
+    """Neo-Alcator ohmic confinement time, seconds.
+
+    ``teoh = 0.14 κ (a R) Bt**1.1 γ / (1 + 0.64 Bt κ**2 γ**2)``,
+    ``γ = n̄_20 π a**2 / Ip[MA]``. ``dop_imp_new.f:580-583`` multiplies by
+    1000 because DINA time is milliseconds; this returns seconds.
+    """
+    ip_MA = max(abs(float(Ip)) / 1.0e6, 1.0e-12)
+    gamma = float(nbar20) * np.pi * float(a) ** 2 / ip_MA
+    bt = abs(float(Bt))
+    kap = float(kappa)
+    numer = 0.14 * kap * (float(a) * float(R)) * bt ** 1.1 * gamma
+    denom = 1.0 + 0.64 * bt * kap ** 2 * gamma ** 2
+    return float(numer / denom)
+
+
+def chi_ohmic_scaled(rho, a, zhib, tau_go):
+    """``χ_e = zhib a**2 (0.3+ρ**2) / τ_Go`` in m²/s, ``χ_i = 2 χ_e``.
+
+    Upstream ``higo`` is cm²/ms and ``x_e = 0.1 higo`` converts it. With
+    ``a`` in metres and ``τ_Go`` in seconds the 0.1 and the cm/ms factors cancel.
+    """
+    rho = np.asarray(rho, dtype=np.float64)
+    chi_e = float(zhib) * float(a) ** 2 * (0.3 + rho ** 2) / float(tau_go)
+    return chi_e, 2.0 * chi_e
+
+
+def update_zhib(zhib, tau_e, tau_oh) -> float:
+    """``zhib ← ½[zhib + zhib(½ + ½ τ_E/τ_oh)]``. ``τ_E`` is capped at 10 s."""
+    tene = min(float(tau_e), 10.0)
+    tepr = float(tau_oh)
+    z0 = float(zhib)
+    updated = z0 * (0.5 + 0.5 * tene / tepr)
+    return float(0.5 * (z0 + updated))
+
+
 def coppi_tang(rho, te, ne, q95, R, a, Bt, p_tot, zeff, h_mode: bool) -> tuple[np.ndarray, np.ndarray]:
     """Coppi–Tang χ, m²/s, with the H-mode pedestal factor and ``coef_kessel``.
 
