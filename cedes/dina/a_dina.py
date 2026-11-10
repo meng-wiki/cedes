@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from cedes.constants import E_CHARGE, MU0
+from cedes.dina.bdiag import bd_line
 from cedes.dina.circuit import flux_residual, step_conductors, step_prescribed_ip, step_with_plasma
 from cedes.dina.kmc import KMC
 from cedes.dina.machine import br_bz, build_em, mutual_plasma, psi_conductors
@@ -467,11 +468,14 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         history_dt: float = 0.0, dina_root: str = "/home/nkuai/data/workarea/DINA-IMAS-iter",
         checkpoint_at: float | None = None, restart: str | None = None,
         div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False,
-        ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit") -> dict:
+        ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit",
+        bnd_motion: bool = False) -> dict:
     if ip_schedule not in ("circuit", "upstream"):
         raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
     if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
         raise ValueError("ip_schedule upstream requires dt_early of 2 ms")
+    if bnd_motion and ip_schedule != "upstream":
+        raise ValueError("bnd_motion requires ip_schedule='upstream'")
     out = Path(out_dir)
     sc = load_scenario(scenario)
     if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) != 0:
@@ -841,6 +845,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
             ip_given = _upstream_tpl_A(t + dt) if ip_schedule == "upstream" else None
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
+            I_step0 = np.array(I, copy=True) if bnd_motion else None
             if t + dt < 1.2 or not geo.diverted and geo.a <= 0.55 and t < 1.5:
                 eq_mode = "ellipse"
                 lp = _lp(geo.R_geo, geo.a, li)
@@ -892,6 +897,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,
                     switch=switch,
                 )
+            if bnd_motion and 1.2 - 1e-9 <= t + dt <= 1.3 + 1e-9:
+                print(bd_line(em, t + dt, I, I_step0, Ip, psi, geo, None, eq_mode), flush=True)
             if enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
             enc[0] = 0.0
@@ -1012,6 +1019,7 @@ def main(argv=None) -> None:
     p.add_argument("--paint-frac", action="store_true")
     p.add_argument("--ptoke0-eu", type=float, default=0.50)
     p.add_argument("--ip-schedule", choices=("circuit", "upstream"), default="circuit")
+    p.add_argument("--bnd-motion", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1020,6 +1028,7 @@ def main(argv=None) -> None:
         checkpoint_at=args.checkpoint, restart=args.restart,
         div_gap=args.div_gap, g5_sep=args.g5_sep, paint_frac=args.paint_frac,
         ptoke0_eu_m=args.ptoke0_eu, ip_schedule=args.ip_schedule,
+        bnd_motion=args.bnd_motion,
     )
 
 
