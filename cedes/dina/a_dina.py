@@ -121,6 +121,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
     psi_pl_prev = np.array(psi_pl, copy=True)
     n_outer = 0
     mask_prev = None
+    I_hold = None
     for k in range(200 if switch else 50):
         if k >= 10 and not switch:
             eps *= 1.5
@@ -136,15 +137,21 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             scale = max(float(np.max(np.abs(psi_c))), 1.0)
             resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
         else:
-            I_new, Ip_new, _pc, _pp = step_prescribed_ip(
-                em.M, resistance, I, V, dt, Mp, lp, float(ip_fixed), psi_c,
-            )
+            if I_hold is None:
+                I_new, Ip_new, _pc, _pp = step_prescribed_ip(
+                    em.M, resistance, I, V, dt, Mp, lp, float(ip_fixed), psi_c,
+                )
+            else:
+                I_new, Ip_new = I_hold, float(ip_fixed)
             rc, _rp = flux_residual(
                 em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
             )
             r_p = 0.0
             scale = max(float(np.max(np.abs(psi_c))), 1.0)
             resid = float(np.max(np.abs(rc))) / scale
+            if switch and I_hold is None:
+                # 上游切换那次 ptoke1 循环里不调 gen，psi_tot 只读 pf、tcam（n_matlab_kav.f:611, 838-872；neq0_sep_lim_32.f:2691, 2697）。
+                I_hold = np.array(I_new, copy=True)
         if switch:
             mask = core_mask(em, psi, geo.psi_b, geo.R_axis, geo.Z_axis, geo.z_lo, geo.z_hi)
             if mask is None:

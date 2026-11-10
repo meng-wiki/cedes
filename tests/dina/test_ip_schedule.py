@@ -76,3 +76,121 @@ def test_switch_parameter_defaults_false():
     for fn in (a_dina._one_equil, a_dina.equil_step):
         param = inspect.signature(fn).parameters["switch"]
         assert param.default is False
+
+
+def test_switch_holds_conductor_currents(monkeypatch):
+    import types
+
+    step_calls = {"n": 0}
+    first_I = {}
+    received = []
+
+    def step_prescribed_ip(M, resistance, I, V, dt, Mp, lp, ip, psi_c):
+        step_calls["n"] += 1
+        i_new = np.asarray(I, dtype=np.float64) + 1.0
+        if "I" not in first_I:
+            first_I["I"] = np.array(i_new, copy=True)
+        return i_new, ip, None, None
+
+    def step_with_plasma(*_args, **_kwargs):
+        raise AssertionError("step_with_plasma is not used when ip_fixed is set")
+
+    def flux_residual(*_args, **_kwargs):
+        return np.zeros(4), 0.0
+
+    def mutual_plasma(_em, _j, _Ip):
+        return np.zeros(4)
+
+    def core_mask(_em, psi, _psi_b, _Ra, _Za, _z_lo, _z_hi):
+        return np.zeros(np.shape(psi), dtype=bool)
+
+    def picard(stable_after):
+        state = {"n": 0}
+
+        def picard_update(em, I_cond, j_of_rho, rho, Ip, psi, psi_pl, geo, freeze, frac=False):
+            state["n"] += 1
+            received.append(np.array(I_cond, copy=True))
+            if stable_after is None or state["n"] <= stable_after:
+                value = float(state["n"])
+            else:
+                value = float(stable_after)
+            if stable_after is None:
+                out = np.zeros_like(psi_pl, dtype=np.float64)
+                if state["n"] % 2:
+                    out[0, 0] = 1.0
+                else:
+                    out[1, 1] = 1.0
+            else:
+                out = np.full_like(psi_pl, value, dtype=np.float64)
+            return psi, out, geo, None
+
+        picard_update.calls = state
+        return picard_update
+
+    monkeypatch.setattr(a_dina, "step_prescribed_ip", step_prescribed_ip)
+    monkeypatch.setattr(a_dina, "step_with_plasma", step_with_plasma)
+    monkeypatch.setattr(a_dina, "flux_residual", flux_residual)
+    monkeypatch.setattr(a_dina, "mutual_plasma", mutual_plasma)
+    monkeypatch.setattr(a_dina, "core_mask", core_mask)
+    held = picard(5)
+    monkeypatch.setattr(a_dina, "picard_update", held)
+
+    def call(switch):
+        em = types.SimpleNamespace(
+            M=np.eye(4),
+            R=np.array([6.0, 7.0]),
+            Z=np.array([-0.5, 0.5]),
+            inside=np.ones((2, 2), dtype=bool),
+        )
+        geo = types.SimpleNamespace(
+            psi_b=0.0,
+            R_axis=6.2,
+            Z_axis=0.0,
+            z_lo=-1.0,
+            z_hi=1.0,
+            lim_R=8.0,
+            lim_Z=0.2,
+            R_geo=6.2,
+            a=1.0,
+            j=np.zeros((2, 2)),
+        )
+        psi = np.zeros((2, 2))
+        psi_pl = np.zeros((2, 2))
+        return a_dina._one_equil(
+            em, np.zeros(4), 0.0, np.zeros(4), np.ones(4), 2.0e-3,
+            psi, psi_pl, geo, None, None, np.zeros(4), 0.0, 1.0, 0.0, 0.0, None,
+            ip_fixed=1.0e5, switch=switch,
+        )
+
+    out = call(True)
+    assert step_calls["n"] == 1
+    assert received
+    assert all(np.array_equal(item, received[0]) for item in received)
+    assert np.array_equal(out[0], first_I["I"])
+    assert np.array_equal(out[0], received[0])
+
+    step_calls["n"] = 0
+    first_I.clear()
+    received.clear()
+    monkeypatch.setattr(a_dina, "picard_update", picard(None))
+    try:
+        call(False)
+    except RuntimeError as exc:
+        assert "did not converge" in str(exc)
+    else:
+        raise AssertionError("switch=False must raise RuntimeError")
+    assert step_calls["n"] == 50
+
+    step_calls["n"] = 0
+    first_I.clear()
+    received.clear()
+    moving = picard(10**9)
+    monkeypatch.setattr(a_dina, "picard_update", moving)
+    try:
+        call(True)
+    except RuntimeError as exc:
+        assert "did not converge" in str(exc)
+    else:
+        raise AssertionError("unsettled switch must raise RuntimeError")
+    assert moving.calls["n"] == 200
+    assert step_calls["n"] == 1
