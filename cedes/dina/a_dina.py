@@ -30,7 +30,7 @@ from cedes.constants import E_CHARGE, MU0
 from cedes.dina.circuit import flux_residual, step_conductors, step_prescribed_ip, step_with_plasma
 from cedes.dina.kmc import KMC
 from cedes.dina.machine import br_bz, build_em, mutual_plasma, psi_conductors
-from cedes.dina.ptoke import core_mask, field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
+from cedes.dina.ptoke import VirtualField, boundary_geometry, core_mask, field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
 from cedes.dina.transport import (
     N_RHO,
     bohm_gyrobohm,
@@ -122,6 +122,8 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
     n_outer = 0
     mask_prev = None
     I_hold = None
+    # 上游切换循环入口 kzref=1、krref=1，参考点是 read_data_c 的 r0、z0（n_matlab_kav.f:798-799, 2555-2556, 2561-2562, 2689-2692）。
+    vfield = VirtualField(em, 5.88, 0.0) if switch else None
     for k in range(200 if switch else 50):
         if k >= 10 and not switch:
             eps *= 1.5
@@ -158,6 +160,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                 mask = (psi >= geo.psi_b) & em.inside
         psi, psi_pl, geo, _j = picard_update(
             em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze, frac,
+            vfield=vfield,
         )
         span = np.abs(psi_pl) + 1.0e-3 * float(np.max(np.abs(psi_pl))) + 1.0e-12
         dpsi = float(np.max(np.abs(psi_pl - psi_pl_prev) / span))
@@ -186,10 +189,29 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             # 上游切换那次 ptoke1 循环不改 eps2（1e-5），最多 200 次（n_matlab_kav.f:849, 872, 2529）；之后的时间步才放宽（:1601）。
             print(f"switch k={n_outer} dpsi={dpsi:.3e} dI={dI:.3e} eps={eps:.1e}", flush=True)
             print(loc, flush=True)
+            print(
+                f"swvf k={n_outer} brad={vfield.brad:.6e} bvert={vfield.bvert:.6e} "
+                f"g0={vfield.g0:.3e} g4={vfield.g4:.3e} Raxis={float(geo.R_axis):.4f} Zaxis={float(geo.Z_axis):.4f} gb={vfield.gb:.6e}",
+                flush=True,
+            )
         if k >= 1 and dpsi < eps and dI < eps:
             break
     else:
         raise RuntimeError(f"equilibrium outer iteration did not converge (last eps {eps:.3e})")
+    if vfield is not None:
+        # 只在切换这一步加；交给下一步的 ψ 只含等离子体和导体。
+        geo_v = geo
+        psi = psi - vfield.psi
+        geo = boundary_geometry(em, psi, prev=geo_v, freeze=freeze)
+        if geo is None or not geo.confined:
+            raise RuntimeError("free-boundary equilibrium left the vessel without the virtual field")
+        geo.j = geo_v.j
+        geo.r_cur, geo.z_cur = geo_v.r_cur, geo_v.z_cur
+        print(
+            f"swvf end Raxis={float(geo_v.R_axis):.4f}->{float(geo.R_axis):.4f} "
+            f"Zaxis={float(geo_v.Z_axis):.4f}->{float(geo.Z_axis):.4f} a={float(geo_v.a):.3f}->{float(geo.a):.3f}",
+            flush=True,
+        )
     return I, float(Ip), psi, psi_pl, geo, n_outer, resid
 
 

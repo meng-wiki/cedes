@@ -84,6 +84,23 @@ def test_switch_holds_conductor_currents(monkeypatch):
     step_calls = {"n": 0}
     first_I = {}
     received = []
+    vfields = []
+    constructed = []
+
+    class VirtualField:
+        def __init__(self, em, r, z):
+            self.r = float(r)
+            self.z = float(z)
+            self.psi = 0.0
+            self.brad = 0.0
+            self.bvert = 0.0
+            self.g0 = 0.0
+            self.g4 = 0.0
+            self.gb = 0.0
+            constructed.append(self)
+
+    def boundary_geometry(*_args, **_kwargs):
+        return types.SimpleNamespace(confined=True, R_axis=6.2, Z_axis=0.0, a=1.0)
 
     def step_prescribed_ip(M, resistance, I, V, dt, Mp, lp, ip, psi_c):
         step_calls["n"] += 1
@@ -107,9 +124,10 @@ def test_switch_holds_conductor_currents(monkeypatch):
     def picard(stable_after):
         state = {"n": 0}
 
-        def picard_update(em, I_cond, j_of_rho, rho, Ip, psi, psi_pl, geo, freeze, frac=False):
+        def picard_update(em, I_cond, j_of_rho, rho, Ip, psi, psi_pl, geo, freeze, frac=False, vfield=None):
             state["n"] += 1
             received.append(np.array(I_cond, copy=True))
+            vfields.append(vfield)
             if stable_after is None or state["n"] <= stable_after:
                 value = float(state["n"])
             else:
@@ -132,6 +150,8 @@ def test_switch_holds_conductor_currents(monkeypatch):
     monkeypatch.setattr(a_dina, "flux_residual", flux_residual)
     monkeypatch.setattr(a_dina, "mutual_plasma", mutual_plasma)
     monkeypatch.setattr(a_dina, "core_mask", core_mask)
+    monkeypatch.setattr(a_dina, "VirtualField", VirtualField)
+    monkeypatch.setattr(a_dina, "boundary_geometry", boundary_geometry)
     held = picard(5)
     monkeypatch.setattr(a_dina, "picard_update", held)
 
@@ -153,6 +173,8 @@ def test_switch_holds_conductor_currents(monkeypatch):
             R_geo=6.2,
             a=1.0,
             j=np.zeros((2, 2)),
+            r_cur=6.2,
+            z_cur=0.0,
         )
         psi = np.zeros((2, 2))
         psi_pl = np.zeros((2, 2))
@@ -168,10 +190,14 @@ def test_switch_holds_conductor_currents(monkeypatch):
     assert all(np.array_equal(item, received[0]) for item in received)
     assert np.array_equal(out[0], first_I["I"])
     assert np.array_equal(out[0], received[0])
+    assert vfields
+    assert all(item is vfields[0] for item in vfields)
+    assert (vfields[0].r, vfields[0].z) == (5.88, 0.0)
 
     step_calls["n"] = 0
     first_I.clear()
     received.clear()
+    vfields.clear()
     monkeypatch.setattr(a_dina, "picard_update", picard(None))
     try:
         call(False)
@@ -180,10 +206,13 @@ def test_switch_holds_conductor_currents(monkeypatch):
     else:
         raise AssertionError("switch=False must raise RuntimeError")
     assert step_calls["n"] == 50
+    assert vfields
+    assert all(item is None for item in vfields)
 
     step_calls["n"] = 0
     first_I.clear()
     received.clear()
+    vfields.clear()
     moving = picard(10**9)
     monkeypatch.setattr(a_dina, "picard_update", moving)
     try:
@@ -194,3 +223,93 @@ def test_switch_holds_conductor_currents(monkeypatch):
         raise AssertionError("unsettled switch must raise RuntimeError")
     assert moving.calls["n"] == 200
     assert step_calls["n"] == 1
+    assert vfields
+    assert all(item is vfields[0] for item in vfields)
+    assert (vfields[0].r, vfields[0].z) == (5.88, 0.0)
+
+
+def test_virtual_field_nulls_gradient():
+    from types import SimpleNamespace
+
+    from cedes.dina.ptoke import VirtualField
+
+    R = np.linspace(4.0, 8.0, 41)
+    Z = np.linspace(-2.0, 2.0, 41)
+    RR, ZZ = np.meshgrid(R, Z, indexing="ij")
+    em = SimpleNamespace(R=R, Z=Z, RR=RR, ZZ=ZZ)
+    psi = -((RR - 5.5) ** 2 + 0.3 * (ZZ - 0.2) ** 2)
+    vf = VirtualField(em, 5.88, 0.0)
+    dv = vf.null_at_ref(em, psi)
+    assert vf.g0 > 0
+    assert vf.gb > 0 and abs(vf.gb - vf.g0) <= 1e-12 * vf.gb
+    assert vf.g4 <= 1e-8 * vf.gb
+    assert abs(vf.gb - np.hypot(vf.brad, vf.bvert)) <= 1e-8 * vf.gb
+    assert np.hypot(*vf._grad(em, psi)) / vf.gb > 1e-8
+    gb1 = vf.gb
+    vf.null_at_ref(em, psi + dv)
+    assert vf.g0 <= 1e-10 * gb1
+    assert abs(vf.gb - gb1) <= 1e-8 * gb1
+    assert vf.g4 <= 1e-8 * vf.gb
+    assert np.allclose(vf.psi, dv, rtol=0, atol=1e-12)
+    assert np.allclose(
+        vf.brad * (ZZ - 0.0) + vf.bvert * RR ** 2 / (2 * 5.88),
+        dv,
+        rtol=0,
+        atol=1e-10,
+    )
+
+
+def test_picard_update_vfield_keeps_plasma_flux(monkeypatch):
+    from types import SimpleNamespace
+
+    import cedes.dina.ptoke as ptoke
+    from cedes.dina.ptoke import VirtualField, picard_update
+
+    R = np.linspace(4.0, 8.0, 41)
+    Z = np.linspace(-2.0, 2.0, 41)
+    RR, ZZ = np.meshgrid(R, Z, indexing="ij")
+    em = SimpleNamespace(R=R, Z=Z, RR=RR, ZZ=ZZ)
+    rng = np.random.default_rng(1)
+    C = rng.normal(size=RR.shape)
+    P_raw = rng.normal(size=RR.shape)
+    psi = rng.normal(size=RR.shape)
+    psi_pl = rng.normal(size=RR.shape)
+    Ip = 101000.0
+    I_cond = np.zeros(4)
+    geo = SimpleNamespace()
+
+    monkeypatch.setattr(ptoke, "psi_conductors", lambda _em, _I: C)
+    monkeypatch.setattr(
+        ptoke, "_paint",
+        lambda _em, psi, _geo, _j_of_rho, _rho, frac=False: (np.ones_like(psi), 1.0),
+    )
+    monkeypatch.setattr(ptoke, "_solve_painted", lambda _em, _psi_ext, _j: C + P_raw)
+    monkeypatch.setattr(
+        ptoke, "boundary_geometry",
+        lambda *_args, **_kwargs: SimpleNamespace(confined=True),
+    )
+    monkeypatch.setattr(ptoke, "current_center", lambda _em, _j: (0.0, 0.0))
+
+    psi_next_out, psi_pl_out, _geo_out, _j_out = picard_update(
+        em, I_cond, None, None, Ip, psi, psi_pl, geo, None, False, vfield=None,
+    )
+    psi_raw = C + P_raw
+    mix = 0.5 * (psi_raw - C) + 0.5 * psi_pl
+    psi_next = (1.0 - 0.33) * psi + 0.33 * (C + mix)
+    psi_pl_exp = psi_next - C
+    assert np.array_equal(psi_next_out, psi_next)
+    assert np.array_equal(psi_pl_out, psi_pl_exp)
+
+    vf = VirtualField(em, 5.88, 0.0)
+    vf.null_at_ref(em, -((RR - 5.5) ** 2 + 0.3 * (ZZ - 0.2) ** 2))
+    P_prev = rng.normal(size=RR.shape)
+    psi_pl_b = rng.normal(size=RR.shape)
+    psi_b = P_prev + C + vf.psi
+    out_psi, out_pl, _geo_b, _j_b = picard_update(
+        em, I_cond, None, None, Ip, psi_b, psi_pl_b, geo, None, False, vfield=vf,
+    )
+    mix_b = 0.5 * (psi_raw - C) + 0.5 * psi_pl_b
+    expected_pl = 0.67 * P_prev + 0.33 * mix_b
+    atol = 1e-12 * float(np.max(np.abs(psi_b)))
+    assert np.allclose(out_pl, expected_pl, rtol=0, atol=atol)
+    assert np.allclose(out_psi - out_pl - C, vf.psi, rtol=0, atol=atol)

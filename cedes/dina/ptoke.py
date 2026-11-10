@@ -452,24 +452,64 @@ def _fallback_geo(em, psi_ext, R0, Z0, a, kappa) -> EqResult:
     )
 
 
+class VirtualField:
+    """ψ term brad·(Z − z_ref) + bvert·R²/(2 r_ref); each update cancels ∇ψ at (r_ref, z_ref), four passes."""
+
+    def __init__(self, em: EMModel, r_ref: float, z_ref: float):
+        self.r_ref = float(r_ref)
+        self.z_ref = float(z_ref)
+        self.brad = 0.0
+        self.bvert = 0.0
+        self.psi = np.zeros_like(em.RR, dtype=np.float64)
+        self.g0 = 0.0
+        self.g4 = 0.0
+        self.gb = 0.0
+
+    def _grad(self, em: EMModel, psi: np.ndarray) -> tuple[float, float]:
+        from scipy.interpolate import RectBivariateSpline
+        spl = RectBivariateSpline(em.R, em.Z, psi, kx=3, ky=3)
+        d_r = float(spl(self.r_ref, self.z_ref, dx=1)[0, 0])
+        d_z = float(spl(self.r_ref, self.z_ref, dy=1)[0, 0])
+        return d_r, d_z
+
+    def null_at_ref(self, em: EMModel, psi: np.ndarray) -> np.ndarray:
+        self.gb = float(np.hypot(*self._grad(em, psi - self.psi)))
+        dv = np.zeros_like(psi)
+        for n in range(4):
+            d_r, d_z = self._grad(em, psi + dv)
+            if n == 0:
+                self.g0 = float(np.hypot(d_r, d_z))
+            self.brad -= d_z
+            self.bvert -= d_r
+            dv = dv - d_z * (em.ZZ - self.z_ref) - d_r * em.RR ** 2 / (2.0 * self.r_ref)
+        self.g4 = float(np.hypot(*self._grad(em, psi + dv)))
+        self.psi = self.psi + dv
+        return dv
+
+
 def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
                   psi: np.ndarray, psi_pl: np.ndarray, geo: EqResult,
-                  freeze: dict | None = None, frac: bool = False):
+                  freeze: dict | None = None, frac: bool = False,
+                  vfield: VirtualField | None = None):
     """One free-boundary update. Plasma flux is mixed 0.5, then the total flux is under-relaxed."""
-    psi_ext = psi_conductors(em, I_cond)
+    psi_cond = psi_conductors(em, I_cond)
+    psi_ext = psi_cond if vfield is None else psi_cond + vfield.psi
     painted, total = _paint(em, psi, geo, j_of_rho, rho, frac=frac)
     if total <= 0.0:
         raise RuntimeError("no plasma current on the previous surfaces")
     j = painted * (abs(float(Ip)) / total)
-    psi_raw = _solve_painted(em, psi_ext, j)
-    psi_pl_mix = 0.5 * (psi_raw - psi_ext) + 0.5 * psi_pl
+    psi_raw = _solve_painted(em, psi_cond, j)
+    psi_pl_mix = 0.5 * (psi_raw - psi_cond) + 0.5 * psi_pl
     psi_next = (1.0 - 0.33) * psi + 0.33 * (psi_ext + psi_pl_mix)
+    psi_pl_next = psi_next - psi_ext
+    if vfield is not None:
+        psi_next = psi_next + vfield.null_at_ref(em, psi_next)
     geo_next = boundary_geometry(em, psi_next, prev=geo, freeze=freeze)
     if geo_next is None or not geo_next.confined:
         raise RuntimeError("free-boundary equilibrium left the vessel")
     geo_next.j = j
     geo_next.r_cur, geo_next.z_cur = current_center(em, j)
-    return psi_next, psi_next - psi_ext, geo_next, j
+    return psi_next, psi_pl_next, geo_next, j
 
 
 def _as_gap_points(points) -> np.ndarray:
