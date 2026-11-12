@@ -101,7 +101,7 @@ def test_step_conductors_prescribed_holds_active_current():
     [
         {"ip_schedule": "upstream"},
         {"bnd_motion": True},
-        {"ptoke0_eu_m": 1.60},
+        {"ptoke0_eu_m": 1.00},
         {"checkpoint_at": [1.21, 1.30]},
         {"restart": "runs/missing.pkl"},
     ],
@@ -109,6 +109,12 @@ def test_step_conductors_prescribed_holds_active_current():
 def test_scr_rejects_each_forbidden_flag(kwargs):
     with pytest.raises(ValueError):
         run(coil_drive="scr", scenario="/no/such/scenario", t_end_s=0.0, **kwargs)
+
+
+def test_scr_accepts_upstream_disk():
+    with pytest.raises(Exception) as exc:
+        run(coil_drive="scr", ptoke0_eu_m=1.60, scenario="/no/such/scenario", t_end_s=0.0)
+    assert "ptoke0-eu" not in str(exc.value)
 
 
 def test_main_parses_coil_drive_kmc(monkeypatch):

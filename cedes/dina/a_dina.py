@@ -497,8 +497,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             raise ValueError("coil_drive scr cannot be combined with --ip-schedule upstream")
         if bnd_motion:
             raise ValueError("coil_drive scr cannot be combined with --bnd-motion")
-        if float(ptoke0_eu_m) != 0.50:
-            raise ValueError("coil_drive scr cannot be combined with a non-default --ptoke0-eu")
+        if float(ptoke0_eu_m) not in (0.50, 1.60):
+            raise ValueError("coil_drive scr accepts --ptoke0-eu 0.50 or the upstream 1.60 only")
         if checkpoint_at is not None:
             raise ValueError("coil_drive scr cannot be combined with --checkpoint")
         if restart:
