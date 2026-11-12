@@ -3,7 +3,9 @@
 import numpy as np
 
 from cedes.dina import a_dina
-from cedes.dina.bdiag import N_THETA, beta_parts, bp_line, field_at, surface_points, theta_mean
+from cedes.dina.bdiag import (
+    N_THETA, beta_parts, bp_line, ext_lines, field_at, field_grad_at, surface_points, theta_mean,
+)
 
 
 def _grid():
@@ -92,3 +94,104 @@ def test_bp_line_parabolic():
     assert flipped["beta_p"] == got["beta_p"]
     for before, after in zip(saved, (rho, te, ne, ni, ti)):
         assert np.array_equal(before, after)
+
+
+def test_field_grad_vacuum_polynomial():
+    em, RR, ZZ = _grid()
+    psi = RR ** 4 - 4.0 * RR ** 2 * ZZ ** 2
+    r, z = 6.2, 0.2
+    got = field_grad_at(em, psi, r, z)
+    expect = {
+        "BZ": 4.0 * r ** 2 - 8.0 * z ** 2,
+        "BR": 8.0 * r * z,
+        "dBZdR": 8.0 * r,
+        "dBZdZ": -16.0 * z,
+        "dBRdR": 8.0 * z,
+        "dBRdZ": 8.0 * r,
+    }
+    for key, value in expect.items():
+        scale = max(abs(value), 1.0)
+        assert abs(got[key] - value) / scale <= 1.0e-4
+    deriv = max(abs(got[k]) for k in ("dBZdR", "dBZdZ", "dBRdR", "dBRdZ"))
+    assert abs(got["curl"]) <= 1.0e-4 * deriv
+    assert abs(got["div"]) <= 1.0e-4 * deriv
+
+
+def test_field_grad_uniform():
+    em, RR, _ZZ = _grid()
+    b0 = 0.35
+    psi = 0.5 * b0 * RR ** 2
+    got = field_grad_at(em, psi, 6.0, 0.4)
+    assert abs(got["BZ"] - b0) < 1.0e-9
+    assert abs(got["BR"]) < 1.0e-9
+    for key in ("dBZdR", "dBZdZ", "dBRdR", "dBRdZ"):
+        assert abs(got[key]) < 1.0e-9
+    assert abs(got["n"]) < 1.0e-9
+
+
+def test_field_grad_matches_field_at():
+    em, RR, ZZ = _grid()
+    psi = 0.2 * RR ** 2 + 0.15 * ZZ * RR
+    got = field_grad_at(em, psi, 5.88, 0.0)
+    bz, br = field_at(em, psi, 5.88, 0.0)
+    assert got["BZ"] == bz
+    assert got["BR"] == br
+
+
+def test_field_grad_nan_outside():
+    em, RR, _ZZ = _grid()
+    psi = RR ** 2
+    for r, z in ((float("nan"), 0.0), (20.0, 0.0)):
+        got = field_grad_at(em, psi, r, z)
+        assert all(np.isnan(value) for value in got.values())
+
+
+def test_ext_lines_split_linear():
+    from types import SimpleNamespace
+
+    rng = np.random.default_rng(7)
+    nR, nZ, n_act, n = 12, 12, 3, 5
+    R = np.linspace(4.0, 8.0, nR)
+    Z = np.linspace(-2.0, 2.0, nZ)
+    G = rng.normal(size=(n, nR, nZ))
+    em = SimpleNamespace(R=R, Z=Z, n_active=n_act, G=G)
+    current = rng.normal(size=n)
+    geo = SimpleNamespace(r_cur=5.5, z_cur=0.1, R_axis=6.0, Z_axis=0.0, R_geo=5.9)
+    lines = ext_lines(em, 1.2, current, geo, 5.6, 0.2)
+    assert len(lines) == 4
+    assert lines[0].startswith("exc t=1.200")
+    assert lines[1].startswith("ex t=1.200 part=tot")
+    assert lines[2].startswith("ex t=1.200 part=act")
+    assert lines[3].startswith("ex t=1.200 part=ves")
+
+    def nums(line):
+        out = {}
+        for tok in line.split():
+            if "=" not in tok:
+                continue
+            key, value = tok.split("=", 1)
+            try:
+                out[key] = float(value)
+            except ValueError:
+                continue
+        return out
+
+    tot, act, ves = nums(lines[1]), nums(lines[2]), nums(lines[3])
+    from cedes.dina.machine import psi_conductors
+
+    active = np.zeros(n)
+    active[:n_act] = current[:n_act]
+    vessel = np.zeros(n)
+    vessel[n_act:] = current[n_act:]
+    raw = {
+        "tot": field_grad_at(em, psi_conductors(em, current), 5.6, 0.2),
+        "act": field_grad_at(em, psi_conductors(em, active), 5.6, 0.2),
+        "ves": field_grad_at(em, psi_conductors(em, vessel), 5.6, 0.2),
+    }
+    printed = {"tot": tot, "act": act, "ves": ves}
+    for key in ("BZ", "BR", "dBZdR", "dBZdZ", "dBRdR", "dBRdZ"):
+        total = raw["act"][key] + raw["ves"][key]
+        scale = max(abs(raw["tot"][key]), abs(total), 1.0)
+        assert abs(raw["tot"][key] - total) / scale <= 1.0e-10
+        for name in ("tot", "act", "ves"):
+            assert printed[name][key] == float(f"{raw[name][key]:.9e}")

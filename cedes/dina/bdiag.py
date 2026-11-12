@@ -104,6 +104,82 @@ def bd_line(em: EMModel, t: float, I: np.ndarray, I_start: np.ndarray, Ip: float
     )
 
 
+_GRAD_KEYS = ("BZ", "BR", "dBZdR", "dBZdZ", "dBRdR", "dBRdZ", "n", "curl", "div")
+
+
+def field_grad_at(em, psi, r, z) -> dict[str, float]:
+    """(B_Z, B_R) and first derivatives at one point. Reads ``psi`` and does not write it."""
+    nan = float("nan")
+    out = {key: nan for key in _GRAD_KEYS}
+    try:
+        rr = float(r)
+        zz = float(z)
+    except (TypeError, ValueError):
+        return out
+    if not (np.isfinite(rr) and np.isfinite(zz)):
+        return out
+    r0 = float(em.R[0])
+    r1 = float(em.R[-1])
+    z0 = float(em.Z[0])
+    z1 = float(em.Z[-1])
+    if rr < r0 or rr > r1 or zz < z0 or zz > z1:
+        return out
+    spl = RectBivariateSpline(em.R, em.Z, np.asarray(psi, dtype=np.float64), kx=3, ky=3)
+    psi_r = float(spl(rr, zz, dx=1, dy=0)[0, 0])
+    psi_z = float(spl(rr, zz, dx=0, dy=1)[0, 0])
+    psi_rr = float(spl(rr, zz, dx=2, dy=0)[0, 0])
+    psi_rz = float(spl(rr, zz, dx=1, dy=1)[0, 0])
+    psi_zz = float(spl(rr, zz, dx=0, dy=2)[0, 0])
+    bz = psi_r / rr
+    br = -psi_z / rr
+    dbzdr = psi_rr / rr - psi_r / rr ** 2
+    dbzdz = psi_rz / rr
+    dbrdr = -psi_rz / rr + psi_z / rr ** 2
+    dbrdz = -psi_zz / rr
+    decay = nan if bz == 0.0 else -(rr / bz) * dbzdr
+    out.update({
+        "BZ": bz,
+        "BR": br,
+        "dBZdR": dbzdr,
+        "dBZdZ": dbzdz,
+        "dBRdR": dbrdr,
+        "dBRdZ": dbrdz,
+        "n": decay,
+        "curl": dbrdz - dbzdr,
+        "div": dbrdr + br / rr + dbzdz,
+    })
+    return out
+
+
+def ext_lines(em, t, I, geo, r_c, z_c) -> list[str]:
+    """Four read-only lines: current centre, then tot/act/ves external field."""
+    current = np.asarray(I, dtype=np.float64)
+    na = int(em.n_active)
+    active = np.zeros_like(current)
+    active[:na] = current[:na]
+    vessel = np.zeros_like(current)
+    vessel[na:] = current[na:]
+    stamp = f"{float(t):.3f}"
+    lines = [
+        (
+            f"exc t={stamp} rc={float(r_c):.9e} zc={float(z_c):.9e} "
+            f"rcur={float(geo.r_cur):.9e} zcur={float(geo.z_cur):.9e} "
+            f"Raxis={float(geo.R_axis):.9e} Zaxis={float(geo.Z_axis):.9e} "
+            f"Rgeo={float(geo.R_geo):.9e}"
+        )
+    ]
+    for name, piece in (("tot", current), ("act", active), ("ves", vessel)):
+        grad = field_grad_at(em, psi_conductors(em, piece), r_c, z_c)
+        lines.append(
+            f"ex t={stamp} part={name} "
+            f"BZ={grad['BZ']:.9e} BR={grad['BR']:.9e} "
+            f"dBZdR={grad['dBZdR']:.9e} dBZdZ={grad['dBZdZ']:.9e} "
+            f"dBRdR={grad['dBRdR']:.9e} dBRdZ={grad['dBRdZ']:.9e} "
+            f"n={grad['n']:.9e} curl={grad['curl']:.9e} div={grad['div']:.9e}"
+        )
+    return lines
+
+
 def beta_parts(Ip, li, rho, ne, te, ni, ti, a, kappa) -> dict[str, float]:
     """Volume-averaged pressure and poloidal beta. Reads the arrays and does not write them."""
     rho = np.asarray(rho, dtype=np.float64)
