@@ -7,12 +7,14 @@ import numpy as np
 import pytest
 
 from cedes.dina import a_dina
-from cedes.dina.a_dina import run
+from cedes.dina.a_dina import _scr_breakdown_ip_A, run
 from cedes.dina.circuit import (
     flux_residual_passive,
     step_conductors,
     step_conductors_prescribed,
     step_prescribed_coils,
+    step_prescribed_coils_ip,
+    step_prescribed_ip,
     step_with_plasma,
 )
 from cedes.io.adapters.dina_scenario import load_scenario
@@ -170,3 +172,88 @@ def test_overlay_scenario_1a(tmp_path):
     assert by_path["codeparam_dina.xml"]["origin"] == "改写过"
     base_turn = (base / "dat" / "turn.dat").read_bytes()
     assert (out / "dat" / "turn.dat").read_bytes() == base_turn
+
+
+def test_step_prescribed_coils_ip_holds_active_and_ip():
+    rng = np.random.default_rng(4)
+    n = 16
+    n_act = 11
+    M = _spd(rng, n)
+    resistance = rng.random(n) + 0.2
+    voltage = rng.normal(size=n)
+    current = rng.normal(size=n)
+    mutual = rng.normal(size=n)
+    inductance = 2.0e-6
+    psi_c_old = M @ current + mutual * 1.0e5
+    i_act = rng.normal(size=n_act) * 1.0e6
+    ip_given = 1.0e5
+    i_new, ip_new, psi_c, _psi_p = step_prescribed_coils_ip(
+        M, resistance, current, voltage, 2.0e-3, mutual, inductance,
+        ip_given, psi_c_old, i_act, n_act=n_act,
+    )
+    assert np.array_equal(i_new[:n_act], np.asarray(i_act, dtype=np.float64))
+    assert ip_new == ip_given
+    rc, _r_p = flux_residual_passive(
+        M, resistance, i_new, voltage, 2.0e-3, mutual, inductance, 1.0e-6,
+        ip_new, 0.0, psi_c_old, 0.0, n_act=n_act,
+    )
+    scale = max(float(np.max(np.abs(psi_c))), 1.0)
+    assert float(np.max(np.abs(rc))) / scale <= 1.0e-9
+
+
+def test_step_prescribed_coils_ip_n_act_zero_matches_step_prescribed_ip():
+    rng = np.random.default_rng(5)
+    n = 6
+    M = _spd(rng, n)
+    resistance = rng.random(n) + 0.2
+    voltage = rng.normal(size=n)
+    current = rng.normal(size=n)
+    mutual = rng.normal(size=n)
+    psi_c = rng.normal(size=n)
+    args = (M, resistance, current, voltage, 2.0e-3, mutual, 1.0e-5, 1.0e5, psi_c)
+    got = step_prescribed_coils_ip(*args, np.zeros(0), n_act=0)
+    ref = step_prescribed_ip(*args)
+    assert np.array_equal(got[0], ref[0])
+    assert got[1] == ref[1]
+    assert np.array_equal(got[2], ref[2])
+    assert got[3] == ref[3]
+
+
+def test_scr_breakdown_ip_line():
+    ip_end = 1.0e5
+    assert _scr_breakdown_ip_A(1.098, ip_end) is None
+    assert _scr_breakdown_ip_A(1.100, ip_end) == pytest.approx(1960.784, abs=5.0e-4)
+    assert _scr_breakdown_ip_A(1.15, ip_end) == pytest.approx(50980.39, abs=5.0e-3)
+    assert _scr_breakdown_ip_A(1.2000000000000002, ip_end) == 1.0e5
+    assert _scr_breakdown_ip_A(1.202, ip_end) is None
+    times = [1.098 + 0.002 * k for k in range(1, 52)]
+    values = [_scr_breakdown_ip_A(t, ip_end) for t in times]
+    assert all(value is not None for value in values)
+    assert all(values[i] <= values[i + 1] for i in range(len(values) - 1))
+
+
+def test_scr_breakdown_ip_requires_scr():
+    with pytest.raises(ValueError, match="--scr-breakdown-ip"):
+        run(scr_breakdown_ip=True, scenario="/no/such/scenario", t_end_s=0.0)
+
+
+def test_scr_breakdown_ip_still_rejects_upstream():
+    with pytest.raises(ValueError):
+        run(
+            coil_drive="scr", scr_breakdown_ip=True, ip_schedule="upstream",
+            scenario="/no/such/scenario", t_end_s=0.0,
+        )
+
+
+def test_main_parses_scr_breakdown_ip(monkeypatch):
+    seen = {}
+
+    def fake_run(*_args, **kwargs):
+        seen["kwargs"] = kwargs
+
+    monkeypatch.setattr(a_dina, "run", fake_run)
+    a_dina.main([])
+    assert seen["kwargs"]["scr_breakdown_ip"] is False
+    a_dina.main(["--coil-drive", "scr", "--scr-breakdown-ip"])
+    assert seen["kwargs"]["scr_breakdown_ip"] is True
+    assert seen["kwargs"]["coil_drive"] == "scr"

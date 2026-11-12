@@ -37,6 +37,7 @@ from cedes.dina.circuit import (
     step_conductors,
     step_conductors_prescribed,
     step_prescribed_coils,
+    step_prescribed_coils_ip,
     step_prescribed_ip,
     step_with_plasma,
 )
@@ -160,14 +161,24 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
         else:
             if I_hold is None:
-                I_new, Ip_new, _pc, _pp = step_prescribed_ip(
-                    em.M, resistance, I, V, dt, Mp, lp, float(ip_fixed), psi_c,
-                )
+                if I_act is None:
+                    I_new, Ip_new, _pc, _pp = step_prescribed_ip(
+                        em.M, resistance, I, V, dt, Mp, lp, float(ip_fixed), psi_c,
+                    )
+                else:
+                    I_new, Ip_new, _pc, _pp = step_prescribed_coils_ip(
+                        em.M, resistance, I, V, dt, Mp, lp, float(ip_fixed), psi_c, I_act,
+                    )
             else:
                 I_new, Ip_new = I_hold, float(ip_fixed)
-            rc, _rp = flux_residual(
-                em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
-            )
+            if I_act is None:
+                rc, _rp = flux_residual(
+                    em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
+                )
+            else:
+                rc = flux_residual_passive(
+                    em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
+                )[0]
             r_p = 0.0
             scale = max(float(np.max(np.abs(psi_c))), 1.0)
             resid = float(np.max(np.abs(rc))) / scale
@@ -471,6 +482,12 @@ def _upstream_tpl_A(t_new: float) -> float | None:
     return None
 
 
+def _scr_breakdown_ip_A(t_new: float, ip_end_A: float) -> float | None:
+    if t_new <= 1.098 + 1.0e-9 or t_new > 1.200 + 1.0e-9:
+        return None
+    return float(ip_end_A) * min((float(t_new) - 1.098) / 0.102, 1.0)
+
+
 def _upstream_seed(em, I, trial, found, jg):
     from cedes.dina.ptoke import current_center
     if found is None:
@@ -489,7 +506,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         checkpoint_at: float | None = None, restart: str | None = None,
         div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False,
         ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit",
-        bnd_motion: bool = False, coil_drive: str = "kmc") -> dict:
+        bnd_motion: bool = False, coil_drive: str = "kmc",
+        scr_breakdown_ip: bool = False) -> dict:
     if coil_drive not in ("kmc", "scr"):
         raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
     if coil_drive == "scr":
@@ -503,6 +521,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             raise ValueError("coil_drive scr cannot be combined with --checkpoint")
         if restart:
             raise ValueError("coil_drive scr cannot be combined with --restart")
+    if scr_breakdown_ip and coil_drive != "scr":
+        raise ValueError("--scr-breakdown-ip requires --coil-drive scr")
     if ip_schedule not in ("circuit", "upstream"):
         raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
     if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
@@ -511,6 +531,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         raise ValueError("bnd_motion requires ip_schedule='upstream'")
     out = Path(out_dir)
     sc = load_scenario(scenario)
+    ip_end_A = float(sc.ip_A(1.200)) if scr_breakdown_ip else None
     if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) != 0:
         raise NotImplementedError(
             f"key_t11={sc.key_t11} with bohm_gbohm=0 is not implemented"
@@ -552,6 +573,14 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         "stopped": None,
         "history_dt": float(history_dt),
     }
+    if scr_breakdown_ip:
+        meta["ip_breakdown"] = {
+            "t0_s": 1.098,
+            "t1_s": 1.200,
+            "ip0_A": 0.0,
+            "ip1_A": ip_end_A,
+            "source": "scr_data.dat Ip at 1.200 s",
+        }
 
     out.mkdir(parents=True, exist_ok=True)
     if coil_drive == "scr":
@@ -908,7 +937,9 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             z_state["gap_hold"] = held_now
             z_state["sep_n"] = int(getattr(geo, "sep_n", 0))
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
-            ip_given = _upstream_tpl_A(t + dt) if ip_schedule == "upstream" else None
+            ip_given = _upstream_tpl_A(t + dt) if ip_schedule == "upstream" else (
+                _scr_breakdown_ip_A(t + dt, ip_end_A) if scr_breakdown_ip else None
+            )
             I_act = sc.coils_Aturns(t + dt) if coil_drive == "scr" else None
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
             I_step0 = np.array(I, copy=True) if bnd_motion else None
@@ -927,16 +958,22 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                             em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
                         )[:4]
                 else:
-                    I, Ip, psi_c, psi_p = step_prescribed_ip(
-                        em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, ip_given, psi_c,
-                    )
+                    if coil_drive == "scr":
+                        I, Ip, psi_c, psi_p = step_prescribed_coils_ip(
+                            em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp,
+                            ip_given, psi_c, I_act,
+                        )
+                    else:
+                        I, Ip, psi_c, psi_p = step_prescribed_ip(
+                            em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, ip_given, psi_c,
+                        )
                 jg = _paint_ellipse(em, geo.R_geo, geo.Z_axis, geo.a, max(geo.kappa, 1.0), np.maximum(jprof, 0.0), rho)
                 tot = float(np.sum(jg) * em.dR * em.dZ)
                 if tot > 0.0:
                     jg *= abs(Ip) / tot
                 trial = _solve_painted(em, psi_conductors(em, I), jg)
                 found = boundary_geometry(em, trial)
-                if ip_given is not None and t + dt < 1.2:
+                if ip_given is not None and t + dt < 1.2 and ip_schedule == "upstream":
                     seed_prev = (trial, found, jg)
                 if found is not None and found.a > 0.3 and t + dt >= 1.2:
                     geo = found
@@ -1098,6 +1135,7 @@ def main(argv=None) -> None:
     p.add_argument("--ip-schedule", choices=("circuit", "upstream"), default="circuit")
     p.add_argument("--bnd-motion", action="store_true")
     p.add_argument("--coil-drive", choices=("kmc", "scr"), default="kmc")
+    p.add_argument("--scr-breakdown-ip", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1107,6 +1145,7 @@ def main(argv=None) -> None:
         div_gap=args.div_gap, g5_sep=args.g5_sep, paint_frac=args.paint_frac,
         ptoke0_eu_m=args.ptoke0_eu, ip_schedule=args.ip_schedule,
         bnd_motion=args.bnd_motion, coil_drive=args.coil_drive,
+        scr_breakdown_ip=args.scr_breakdown_ip,
     )
 
 

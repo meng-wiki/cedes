@@ -10,6 +10,8 @@ conductors are shorted. The plasma equation is
 the coil currents. They do not read ``scr_data.dat``. ``--coil-drive scr`` uses
 ``step_conductors_prescribed`` and ``step_prescribed_coils``: the eleven active
 currents are given, and VS3, the vessel and ``Ip`` stay unknown.
+``--scr-breakdown-ip`` uses :func:`step_prescribed_coils_ip` from 1.098 s to
+1.200 s, when both the eleven currents and ``Ip`` are given.
 """
 
 from __future__ import annotations
@@ -172,6 +174,43 @@ def step_prescribed_coils(M: np.ndarray, resistance: np.ndarray, I: np.ndarray,
     if n_p:
         i_new[p] = x[:n_p]
     ip_new = float(x[n_p])
+    psi_c = M @ i_new + mutual * ip_new
+    psi_p = float(inductance) * ip_new + float(mutual @ i_new)
+    return i_new, ip_new, psi_c, psi_p
+
+
+def step_prescribed_coils_ip(M, resistance, I, voltage, dt, mutual, inductance,
+                             Ip_new, psi_c_old, I_act_new, n_act: int = 11):
+    """Breakdown step with the first ``n_act`` currents and ``Ip`` both given.
+
+    Only the passive rows are solved. ``n_act=0`` is :func:`step_prescribed_ip`.
+    """
+    n_act = int(n_act)
+    if n_act == 0:
+        return step_prescribed_ip(
+            M, resistance, I, voltage, dt, mutual, inductance, Ip_new, psi_c_old,
+        )
+    M = np.asarray(M, dtype=np.float64)
+    resistance = np.asarray(resistance, dtype=np.float64)
+    voltage = np.asarray(voltage, dtype=np.float64)
+    mutual = np.asarray(mutual, dtype=np.float64)
+    psi_c_old = np.asarray(psi_c_old, dtype=np.float64)
+    n = int(M.shape[0])
+    if n_act < 0 or n_act > n:
+        raise ValueError(f"n_act {n_act} is outside 0..{n}")
+    I_act = _active_current(I_act_new, n_act)
+    ip_new = float(Ip_new)
+    p = slice(n_act, n)
+    n_p = n - n_act
+    i_new = np.empty(n, dtype=np.float64)
+    i_new[:n_act] = I_act
+    if n_p:
+        A = M[p, p] + float(dt) * np.diag(resistance[p])
+        rhs = (
+            psi_c_old[p] + float(dt) * voltage[p]
+            - M[p, :n_act] @ I_act - mutual[p] * ip_new
+        )
+        i_new[p] = np.linalg.solve(A, rhs)
     psi_c = M @ i_new + mutual * ip_new
     psi_p = float(inductance) * ip_new + float(mutual @ i_new)
     return i_new, ip_new, psi_c, psi_p
