@@ -258,6 +258,39 @@ def test_main_parses_scr_breakdown_ip(monkeypatch):
     assert seen["kwargs"]["coil_drive"] == "scr"
 
 
+def test_scr_breakdown_ip_line_738():
+    ip_end = 73800.0
+    assert _scr_breakdown_ip_A(1.098, ip_end) is None
+    assert _scr_breakdown_ip_A(1.100, ip_end) == pytest.approx(1447.0588, abs=5.0e-4)
+    assert _scr_breakdown_ip_A(1.2000000000000002, ip_end) == 73800.0
+    assert _scr_breakdown_ip_A(1.202, ip_end) is None
+    times = [1.098 + 0.002 * k for k in range(1, 52)]
+    values = [_scr_breakdown_ip_A(t, ip_end) for t in times]
+    assert all(value is not None for value in values)
+    assert all(values[i] <= values[i + 1] for i in range(len(values) - 1))
+
+
+def test_scr_breakdown_ip_end_requires_switch():
+    with pytest.raises(ValueError, match="--scr-breakdown-ip-end-A"):
+        run(scr_breakdown_ip_end_A=73800.0, scenario="/no/such/scenario", t_end_s=0.0)
+
+
+def test_main_parses_scr_breakdown_ip_end(monkeypatch):
+    seen = {}
+
+    def fake_run(*_args, **kwargs):
+        seen["kwargs"] = kwargs
+
+    monkeypatch.setattr(a_dina, "run", fake_run)
+    a_dina.main([])
+    assert seen["kwargs"]["scr_breakdown_ip_end_A"] is None
+    a_dina.main([
+        "--coil-drive", "scr", "--scr-breakdown-ip",
+        "--scr-breakdown-ip-end-A", "73800",
+    ])
+    assert seen["kwargs"]["scr_breakdown_ip_end_A"] == 73800.0
+
+
 def test_scr_accepts_bnd_motion():
     with pytest.raises(Exception) as exc:
         run(

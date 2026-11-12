@@ -507,7 +507,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False,
         ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit",
         bnd_motion: bool = False, coil_drive: str = "kmc",
-        scr_breakdown_ip: bool = False) -> dict:
+        scr_breakdown_ip: bool = False,
+        scr_breakdown_ip_end_A: float | None = None) -> dict:
     if coil_drive not in ("kmc", "scr"):
         raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
     if coil_drive == "scr":
@@ -521,6 +522,12 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             raise ValueError("coil_drive scr cannot be combined with --restart")
     if scr_breakdown_ip and coil_drive != "scr":
         raise ValueError("--scr-breakdown-ip requires --coil-drive scr")
+    if scr_breakdown_ip_end_A is not None and not scr_breakdown_ip:
+        raise ValueError("--scr-breakdown-ip-end-A requires --scr-breakdown-ip")
+    if scr_breakdown_ip_end_A is not None:
+        end = float(scr_breakdown_ip_end_A)
+        if not np.isfinite(end) or end <= 0.0:
+            raise ValueError("--scr-breakdown-ip-end-A must be a finite positive number")
     if ip_schedule not in ("circuit", "upstream"):
         raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
     if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
@@ -529,7 +536,15 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         raise ValueError("bnd_motion requires ip_schedule='upstream' unless coil_drive is scr")
     out = Path(out_dir)
     sc = load_scenario(scenario)
-    ip_end_A = float(sc.ip_A(1.200)) if scr_breakdown_ip else None
+    ip_end_A = None
+    if scr_breakdown_ip:
+        table_end = float(sc.ip_A(1.200))
+        if scr_breakdown_ip_end_A is None:
+            ip_end_A = table_end
+        else:
+            ip_end_A = float(scr_breakdown_ip_end_A)
+            if ip_end_A > table_end:
+                raise ValueError("--scr-breakdown-ip-end-A cannot exceed scr_data Ip at 1.200 s")
     if int(sc.bohm_gbohm) == 0 and int(sc.key_t11) != 0:
         raise NotImplementedError(
             f"key_t11={sc.key_t11} with bohm_gbohm=0 is not implemented"
@@ -572,13 +587,17 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         "history_dt": float(history_dt),
     }
     if scr_breakdown_ip:
-        meta["ip_breakdown"] = {
+        ip_breakdown = {
             "t0_s": 1.098,
             "t1_s": 1.200,
             "ip0_A": 0.0,
             "ip1_A": ip_end_A,
             "source": "scr_data.dat Ip at 1.200 s",
         }
+        if scr_breakdown_ip_end_A is not None:
+            ip_breakdown["source"] = "fixed end Ip from --scr-breakdown-ip-end-A"
+            ip_breakdown["scr_ip1_A"] = float(sc.ip_A(1.200))
+        meta["ip_breakdown"] = ip_breakdown
 
     out.mkdir(parents=True, exist_ok=True)
     if coil_drive == "scr":
@@ -1138,6 +1157,7 @@ def main(argv=None) -> None:
     p.add_argument("--bnd-motion", action="store_true")
     p.add_argument("--coil-drive", choices=("kmc", "scr"), default="kmc")
     p.add_argument("--scr-breakdown-ip", action="store_true")
+    p.add_argument("--scr-breakdown-ip-end-A", type=float, default=None)
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1148,6 +1168,7 @@ def main(argv=None) -> None:
         ptoke0_eu_m=args.ptoke0_eu, ip_schedule=args.ip_schedule,
         bnd_motion=args.bnd_motion, coil_drive=args.coil_drive,
         scr_breakdown_ip=args.scr_breakdown_ip,
+        scr_breakdown_ip_end_A=args.scr_breakdown_ip_end_A,
     )
 
 
