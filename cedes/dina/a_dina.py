@@ -510,7 +510,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         bnd_motion: bool = False, coil_drive: str = "kmc",
         scr_breakdown_ip: bool = False,
         scr_breakdown_ip_end_A: float | None = None,
-        skin_current: bool = False, pff_split: bool = False) -> dict:
+        skin_current: bool = False, pff_split: bool = False,
+        ff_current: bool = False) -> dict:
     if coil_drive not in ("kmc", "scr"):
         raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
     if coil_drive == "scr":
@@ -530,6 +531,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         end = float(scr_breakdown_ip_end_A)
         if not np.isfinite(end) or end <= 0.0:
             raise ValueError("--scr-breakdown-ip-end-A must be a finite positive number")
+    if pff_split and ff_current:
+        raise ValueError("--pff-split and --ff-current are exclusive")
     if ip_schedule not in ("circuit", "upstream"):
         raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
     if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
@@ -600,6 +603,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             ip_breakdown["source"] = "fixed end Ip from --scr-breakdown-ip-end-A"
             ip_breakdown["scr_ip1_A"] = float(sc.ip_A(1.200))
         meta["ip_breakdown"] = ip_breakdown
+    if ff_current:
+        meta["ff_current"] = "free boundary: j_phi = FF'(psi)/(mu0 R), no pressure term"
     if pff_split:
         meta["pff_split"] = "free boundary: j_phi = R p'(psi) + FF'(psi)/(mu0 R), p = e (ne Te + ni Ti)"
     if skin_current:
@@ -1032,7 +1037,11 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,
                     switch=switch, I_act=I_act,
-                    p_of_rho=(E_CHARGE * (charge.ne * te + charge.ni * ti)) if pff_split else None,
+                    p_of_rho=(
+                        np.zeros_like(rho) if ff_current
+                        else E_CHARGE * (charge.ne * te + charge.ni * ti) if pff_split
+                        else None
+                    ),
                 )
             if bnd_motion and 1.2 - 1e-9 <= t + dt <= 1.3 + 1e-9:
                 print(bd_line(em, t + dt, I, I_step0, Ip, psi, geo, None, eq_mode), flush=True)
@@ -1182,6 +1191,7 @@ def main(argv=None) -> None:
     p.add_argument("--scr-breakdown-ip-end-A", type=float, default=None)
     p.add_argument("--skin-current", action="store_true")
     p.add_argument("--pff-split", action="store_true")
+    p.add_argument("--ff-current", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1194,6 +1204,7 @@ def main(argv=None) -> None:
         scr_breakdown_ip=args.scr_breakdown_ip,
         scr_breakdown_ip_end_A=args.scr_breakdown_ip_end_A,
         skin_current=args.skin_current, pff_split=args.pff_split,
+        ff_current=args.ff_current,
     )
 
 
