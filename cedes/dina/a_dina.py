@@ -513,8 +513,6 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     if coil_drive == "scr":
         if ip_schedule != "circuit":
             raise ValueError("coil_drive scr cannot be combined with --ip-schedule upstream")
-        if bnd_motion:
-            raise ValueError("coil_drive scr cannot be combined with --bnd-motion")
         if float(ptoke0_eu_m) not in (0.50, 1.60):
             raise ValueError("coil_drive scr accepts --ptoke0-eu 0.50 or the upstream 1.60 only")
         if checkpoint_at is not None:
@@ -527,8 +525,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
     if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
         raise ValueError("ip_schedule upstream requires dt_early of 2 ms")
-    if bnd_motion and ip_schedule != "upstream":
-        raise ValueError("bnd_motion requires ip_schedule='upstream'")
+    if bnd_motion and coil_drive != "scr" and ip_schedule != "upstream":
+        raise ValueError("bnd_motion requires ip_schedule='upstream' unless coil_drive is scr")
     out = Path(out_dir)
     sc = load_scenario(scenario)
     ip_end_A = float(sc.ip_A(1.200)) if scr_breakdown_ip else None

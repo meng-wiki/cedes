@@ -102,7 +102,6 @@ def test_step_conductors_prescribed_holds_active_current():
     "kwargs",
     [
         {"ip_schedule": "upstream"},
-        {"bnd_motion": True},
         {"ptoke0_eu_m": 1.00},
         {"checkpoint_at": [1.21, 1.30]},
         {"restart": "runs/missing.pkl"},
@@ -256,4 +255,35 @@ def test_main_parses_scr_breakdown_ip(monkeypatch):
     assert seen["kwargs"]["scr_breakdown_ip"] is False
     a_dina.main(["--coil-drive", "scr", "--scr-breakdown-ip"])
     assert seen["kwargs"]["scr_breakdown_ip"] is True
+    assert seen["kwargs"]["coil_drive"] == "scr"
+
+
+def test_scr_accepts_bnd_motion():
+    with pytest.raises(Exception) as exc:
+        run(
+            coil_drive="scr", ptoke0_eu_m=1.60, bnd_motion=True,
+            scenario="/no/such/scenario", t_end_s=0.0,
+        )
+    message = str(exc.value)
+    assert "bnd-motion" not in message
+    assert "bnd_motion" not in message
+
+
+def test_scr_bnd_motion_still_rejects_upstream():
+    with pytest.raises(ValueError):
+        run(
+            coil_drive="scr", bnd_motion=True, ip_schedule="upstream",
+            scenario="/no/such/scenario", t_end_s=0.0,
+        )
+
+
+def test_main_parses_bnd_motion_with_scr(monkeypatch):
+    seen = {}
+
+    def fake_run(*_args, **kwargs):
+        seen["kwargs"] = kwargs
+
+    monkeypatch.setattr(a_dina, "run", fake_run)
+    a_dina.main(["--coil-drive", "scr", "--scr-breakdown-ip", "--bnd-motion"])
+    assert seen["kwargs"]["bnd_motion"] is True
     assert seen["kwargs"]["coil_drive"] == "scr"
