@@ -511,7 +511,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         scr_breakdown_ip: bool = False,
         scr_breakdown_ip_end_A: float | None = None,
         skin_current: bool = False, pff_split: bool = False,
-        ff_current: bool = False) -> dict:
+        ff_current: bool = False, ellipse_zcur: bool = False) -> dict:
     if coil_drive not in ("kmc", "scr"):
         raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
     if coil_drive == "scr":
@@ -603,6 +603,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             ip_breakdown["source"] = "fixed end Ip from --scr-breakdown-ip-end-A"
             ip_breakdown["scr_ip1_A"] = float(sc.ip_A(1.200))
         meta["ip_breakdown"] = ip_breakdown
+    if ellipse_zcur:
+        meta["ellipse_zcur"] = "ellipse branch after 1.200 s: z_cur is the centroid of the painted current"
     if ff_current:
         meta["ff_current"] = "free boundary: j_phi = FF'(psi)/(mu0 R), no pressure term"
     if pff_split:
@@ -1017,7 +1019,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     t_vs_on = float(sc.t_tran2d_s)
                 else:
                     t_vs_on = kmc.vs.t_2d
-                if _ellipse_zcur_live(t + dt, max(dt_early, dt_2d), t_vs_on):
+                if (ellipse_zcur and t + dt >= 1.2) or _ellipse_zcur_live(t + dt, max(dt_early, dt_2d), t_vs_on):
                     geo.r_cur, geo.z_cur = current_center(em, geo.j)
             else:
                 eq_mode = "free"
@@ -1192,6 +1194,7 @@ def main(argv=None) -> None:
     p.add_argument("--skin-current", action="store_true")
     p.add_argument("--pff-split", action="store_true")
     p.add_argument("--ff-current", action="store_true")
+    p.add_argument("--ellipse-zcur", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1204,7 +1207,7 @@ def main(argv=None) -> None:
         scr_breakdown_ip=args.scr_breakdown_ip,
         scr_breakdown_ip_end_A=args.scr_breakdown_ip_end_A,
         skin_current=args.skin_current, pff_split=args.pff_split,
-        ff_current=args.ff_current,
+        ff_current=args.ff_current, ellipse_zcur=args.ellipse_zcur,
     )
 
 
