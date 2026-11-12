@@ -6,7 +6,10 @@ conductors are shorted. The plasma equation is
 
     d/dt (L_p I_p + M_p · I) + R_p (I_p - I_bs) = 0.
 
-Coil currents are the unknowns. They are not replaced by ``scr_data.dat``.
+``step_conductors``, ``step_with_plasma`` and ``step_prescribed_ip`` solve for
+the coil currents. They do not read ``scr_data.dat``. ``--coil-drive scr`` uses
+``step_conductors_prescribed`` and ``step_prescribed_coils``: the eleven active
+currents are given, and VS3, the vessel and ``Ip`` stay unknown.
 """
 
 from __future__ import annotations
@@ -80,3 +83,105 @@ def flux_residual(M, resistance, I, voltage, dt, mutual, inductance, resistance_
         float(I_bootstrap) - float(Ip)
     )
     return resid_c, float(resid_p)
+
+
+def _active_current(I_act_new, n_act: int) -> np.ndarray:
+    got = np.asarray(I_act_new, dtype=np.float64).reshape(-1)
+    if got.size != int(n_act):
+        raise ValueError(f"I_act_new has {got.size} values, expected {int(n_act)}")
+    return got
+
+
+def step_conductors_prescribed(M: np.ndarray, resistance: np.ndarray, I: np.ndarray,
+                               voltage: np.ndarray, dt: float, I_act_new,
+                               n_act: int = 11) -> np.ndarray:
+    """Vacuum step with the first ``n_act`` currents fixed.
+
+    Passive rows keep the implicit Euler balance of :func:`step_conductors`.
+    ``n_act=0`` is that function.
+    """
+    n_act = int(n_act)
+    if n_act == 0:
+        return step_conductors(M, resistance, I, voltage, dt)
+    M = np.asarray(M, dtype=np.float64)
+    resistance = np.asarray(resistance, dtype=np.float64)
+    I = np.asarray(I, dtype=np.float64)
+    voltage = np.asarray(voltage, dtype=np.float64)
+    n = int(I.size)
+    if n_act < 0 or n_act > n:
+        raise ValueError(f"n_act {n_act} is outside 0..{n}")
+    I_act = _active_current(I_act_new, n_act)
+    n_p = n - n_act
+    i_new = np.empty(n, dtype=np.float64)
+    i_new[:n_act] = I_act
+    if n_p == 0:
+        return i_new
+    p = slice(n_act, n)
+    rhs = (M @ I + float(dt) * voltage)[p] - M[p, :n_act] @ I_act
+    A = M[p, p] + float(dt) * np.diag(resistance[p])
+    i_new[p] = np.linalg.solve(A, rhs)
+    return i_new
+
+
+def step_prescribed_coils(M: np.ndarray, resistance: np.ndarray, I: np.ndarray,
+                          voltage: np.ndarray, dt: float, mutual: np.ndarray,
+                          inductance: float, resistance_p: float, Ip: float,
+                          I_bootstrap: float, psi_c_old: np.ndarray,
+                          psi_p_old: float, I_act_new,
+                          n_act: int = 11) -> tuple[np.ndarray, float, np.ndarray, float]:
+    """Flux step with the first ``n_act`` currents fixed.
+
+    Passive rows and the plasma row are the partitioned ``gen`` balance.
+    Known coil columns move to the right-hand side. ``n_act=0`` is
+    :func:`step_with_plasma`. The returned fluxes are rebuilt on every row.
+    """
+    n_act = int(n_act)
+    if n_act == 0:
+        return step_with_plasma(
+            M, resistance, I, voltage, dt, mutual, inductance, resistance_p, Ip,
+            I_bootstrap, psi_c_old, psi_p_old,
+        )
+    M = np.asarray(M, dtype=np.float64)
+    resistance = np.asarray(resistance, dtype=np.float64)
+    voltage = np.asarray(voltage, dtype=np.float64)
+    mutual = np.asarray(mutual, dtype=np.float64)
+    psi_c_old = np.asarray(psi_c_old, dtype=np.float64)
+    n = int(M.shape[0])
+    if n_act < 0 or n_act > n:
+        raise ValueError(f"n_act {n_act} is outside 0..{n}")
+    I_act = _active_current(I_act_new, n_act)
+    p = slice(n_act, n)
+    n_p = n - n_act
+    A = np.zeros((n_p + 1, n_p + 1), dtype=np.float64)
+    if n_p:
+        A[:n_p, :n_p] = M[p, p] + float(dt) * np.diag(resistance[p])
+        A[:n_p, n_p] = mutual[p]
+        A[n_p, :n_p] = mutual[p]
+    A[n_p, n_p] = float(inductance) + float(dt) * float(resistance_p)
+    rhs = np.empty(n_p + 1, dtype=np.float64)
+    coup_m = M[p, :n_act] @ I_act if n_p else np.zeros(0, dtype=np.float64)
+    if n_p:
+        rhs[:n_p] = psi_c_old[p] + float(dt) * voltage[p] - coup_m
+    rhs[n_p] = (
+        float(psi_p_old) + float(dt) * float(resistance_p) * float(I_bootstrap)
+        - float(mutual[:n_act] @ I_act)
+    )
+    x = np.linalg.solve(A, rhs)
+    i_new = np.empty(n, dtype=np.float64)
+    i_new[:n_act] = I_act
+    if n_p:
+        i_new[p] = x[:n_p]
+    ip_new = float(x[n_p])
+    psi_c = M @ i_new + mutual * ip_new
+    psi_p = float(inductance) * ip_new + float(mutual @ i_new)
+    return i_new, ip_new, psi_c, psi_p
+
+
+def flux_residual_passive(M, resistance, I, voltage, dt, mutual, inductance, resistance_p,
+                          Ip, I_bootstrap, psi_c_old, psi_p_old, n_act: int = 11):
+    """Passive-row and plasma residuals of :func:`flux_residual`. Active rows are dropped."""
+    resid_c, resid_p = flux_residual(
+        M, resistance, I, voltage, dt, mutual, inductance, resistance_p,
+        Ip, I_bootstrap, psi_c_old, psi_p_old,
+    )
+    return np.asarray(resid_c, dtype=np.float64)[int(n_act):], float(resid_p)

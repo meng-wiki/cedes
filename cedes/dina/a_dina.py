@@ -13,7 +13,10 @@ The default scenario is ``7.5MA_30ka_ohmic``. ``15MA_40ka`` is selected with
 
 The initial coil currents are the t = 0 row of ``scr_data.dat``. After that
 the currents move only under per-turn voltage from ``volt.dat``, the VS3
-vertical voltage, and the circuit equation. Conductivity is neoclassical
+vertical voltage, and the circuit equation. ``--coil-drive scr`` replaces
+that voltage step: the eleven coil currents are the ``scr_data.dat`` values
+at ``t+dt``, VS3 and the vessel stay passive, and ``Ip`` still comes from
+the plasma circuit. Conductivity is neoclassical
 with scale 1. The electron-cyclotron drive current is zero.
 """
 
@@ -28,7 +31,15 @@ import numpy as np
 
 from cedes.constants import E_CHARGE, MU0
 from cedes.dina.bdiag import bd_line
-from cedes.dina.circuit import flux_residual, step_conductors, step_prescribed_ip, step_with_plasma
+from cedes.dina.circuit import (
+    flux_residual,
+    flux_residual_passive,
+    step_conductors,
+    step_conductors_prescribed,
+    step_prescribed_coils,
+    step_prescribed_ip,
+    step_with_plasma,
+)
 from cedes.dina.kmc import KMC
 from cedes.dina.machine import br_bz, build_em, mutual_plasma, psi_conductors
 from cedes.dina.ptoke import VirtualField, boundary_geometry, core_mask, field_null, gaps, operator_check, picard_update, ptoke1, signed_div_pair
@@ -115,7 +126,7 @@ def _ellipse_zcur_live(t_next: float, dt_max: float, t_vs_on: float) -> bool:
 
 def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                psi_c, psi_p, li, rp, ibs, freeze, frac=False, ip_fixed=None,
-               switch=False):
+               switch=False, I_act=None):
     """One outer iteration with the topology decision held fixed."""
     eps = 1.0e-5
     resid = 0.0
@@ -131,12 +142,20 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
         lp = _lp(geo.R_geo, geo.a, li)
         Mp = mutual_plasma(em, geo.j, max(abs(float(Ip)), 1.0))
         if ip_fixed is None:
-            I_new, Ip_new, _pc, _pp = step_with_plasma(
-                em.M, resistance, I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
-            )
-            rc, r_p = flux_residual(
-                em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
-            )
+            if I_act is None:
+                I_new, Ip_new, _pc, _pp = step_with_plasma(
+                    em.M, resistance, I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
+                )
+                rc, r_p = flux_residual(
+                    em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
+                )
+            else:
+                I_new, Ip_new, _pc, _pp = step_prescribed_coils(
+                    em.M, resistance, I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p, I_act,
+                )
+                rc, r_p = flux_residual_passive(
+                    em.M, resistance, I_new, V, dt, Mp, lp, rp, Ip_new, ibs, psi_c, psi_p,
+                )
             scale = max(float(np.max(np.abs(psi_c))), 1.0)
             resid = max(float(np.max(np.abs(rc))) / scale, abs(r_p) / scale)
         else:
@@ -217,7 +236,8 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
 
 
 def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
-               psi_c, psi_p, li, rp, ibs, frac=False, ip_fixed=None, switch=False):
+               psi_c, psi_p, li, rp, ibs, frac=False, ip_fixed=None, switch=False,
+               I_act=None):
     """Circuit solve and one Picard update, repeated until the flux and the current settle.
 
     The topology (limited or diverted) is taken from the incoming flux and held
@@ -242,7 +262,7 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             I, Ip, psi, psi_pl, geo, n_outer, resid = _one_equil(
                 em, snap[0], snap[1], V, resistance, dt, snap[2], snap[3], snap[4],
                 j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze, frac, ip_fixed,
-                switch=switch,
+                switch=switch, I_act=I_act,
             )
         except RuntimeError:
             if attempt == 1:
@@ -469,7 +489,20 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         checkpoint_at: float | None = None, restart: str | None = None,
         div_gap: str = "upstream", g5_sep: bool = False, paint_frac: bool = False,
         ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit",
-        bnd_motion: bool = False) -> dict:
+        bnd_motion: bool = False, coil_drive: str = "kmc") -> dict:
+    if coil_drive not in ("kmc", "scr"):
+        raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
+    if coil_drive == "scr":
+        if ip_schedule != "circuit":
+            raise ValueError("coil_drive scr cannot be combined with --ip-schedule upstream")
+        if bnd_motion:
+            raise ValueError("coil_drive scr cannot be combined with --bnd-motion")
+        if float(ptoke0_eu_m) != 0.50:
+            raise ValueError("coil_drive scr cannot be combined with a non-default --ptoke0-eu")
+        if checkpoint_at is not None:
+            raise ValueError("coil_drive scr cannot be combined with --checkpoint")
+        if restart:
+            raise ValueError("coil_drive scr cannot be combined with --restart")
     if ip_schedule not in ("circuit", "upstream"):
         raise ValueError(f"ip_schedule must be 'circuit' or 'upstream', got {ip_schedule!r}")
     if ip_schedule == "upstream" and abs(float(dt_early) - 2.0e-3) > 1.0e-12:
@@ -509,7 +542,11 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         "dt_2d_s": dt_2d,
         "sigma_scale": 1.0,
         "eccd_current_A": 0.0,
-        "coil_drive": "KMC t15_2: volt.dat feedforward + state-space feedback",
+        "coil_drive": (
+            "scr_data.dat prescribed, 11 circuits; VS3 and vessel passive; Ip from plasma circuit"
+            if coil_drive == "scr"
+            else "KMC t15_2: volt.dat feedforward + state-space feedback"
+        ),
         "unit_check": units,
         "gs_axis_error": err,
         "stopped": None,
@@ -517,18 +554,27 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
     }
 
     out.mkdir(parents=True, exist_ok=True)
-    from tools.dina_kmc_extract import check as kmc_check, extract as kmc_extract
-    kmc_mats = kmc_extract(dina_root)
-    kmc_check(kmc_mats)
-    np.savez(out / "kmc_vs.npz", **kmc_mats)
-    kmc = KMC(kmc_mats, sc)
+    if coil_drive == "scr":
+        kmc = None
+    else:
+        from tools.dina_kmc_extract import check as kmc_check, extract as kmc_extract
+        kmc_mats = kmc_extract(dina_root)
+        kmc_check(kmc_mats)
+        np.savez(out / "kmc_vs.npz", **kmc_mats)
+        kmc = KMC(kmc_mats, sc)
     z_state = {"z": 0.0, "v": 0.0, "i": 0.0, "dz": 0.0, "gain": 0.0, "n": 0, "resid": 0.0}
     z_state["last_ff"] = np.zeros(11, dtype=np.float64)
     z_state["last_fb"] = np.zeros(11, dtype=np.float64)
     z_state["last_terminal"] = np.zeros(11, dtype=np.float64)
     z_state["ff_rail"] = np.zeros(11, dtype=bool)
     z_state["I_c"] = np.array(I[:11], copy=True)
-    z_state["turns11"] = np.array(kmc.turns, copy=True)
+    if coil_drive == "scr":
+        z_state["v"] = float("nan")
+        z_state["v1"] = float("nan")
+        z_state["v3t"] = float("nan")
+        z_state["turns11"] = np.array(sc.turns[:11], dtype=np.float64)
+    else:
+        z_state["turns11"] = np.array(kmc.turns, copy=True)
     held_g12 = [0.0, 0.0]
     R_vs = _resistances(em, sc, 4.0)
     meta["tau_VS3_s"] = float(em.M[11, 11] / R_vs[11]) if R_vs[11] else float("nan")
@@ -577,6 +623,17 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         next_rec = t + history_dt
 
     def drive(t, dt, Ip_now, kappa, Rmin, Rmax, gap4, z_cur):
+        if coil_drive == "scr":
+            z_state["gaps"] = np.asarray(gap4, dtype=np.float64)
+            z_state["v"] = float("nan")
+            z_state["i"] = float(I[11])
+            z_state["v1"] = float("nan")
+            z_state["v3t"] = float("nan")
+            z_state["last_ff"] = np.zeros(11, dtype=np.float64)
+            z_state["last_fb"] = np.zeros(11, dtype=np.float64)
+            z_state["last_terminal"] = np.zeros(11, dtype=np.float64)
+            z_state["I_c"] = np.array(I[:11], copy=True)
+            return np.zeros(em.n_cond, dtype=np.float64)
         before = np.array(kmc.sat_count, copy=True)
         cmd = kmc.step(t + dt, dt, Ip_now, I, kappa, Rmin, Rmax, gap4, z_cur)
         z_state["gaps"] = np.asarray(gap4, dtype=np.float64)
@@ -624,7 +681,12 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             dt = min(dt_early, t_vac - t)
             t_prev = t
             V = drive(t, dt, 0.0, 1.0, 4.0, 8.0, np.zeros(4), 0.0)
-            I = step_conductors(em.M, _resistances(em, sc, t + dt), I, V, dt)
+            if coil_drive == "scr":
+                I = step_conductors_prescribed(
+                    em.M, _resistances(em, sc, t + dt), I, V, dt, sc.coils_Aturns(t + dt),
+                )
+            else:
+                I = step_conductors(em.M, _resistances(em, sc, t + dt), I, V, dt)
             t += dt
             e_loop, psi_probe = _advance_eloop(em, psi_conductors(em, I), dt, psi_probe)
             _capture_mark(t_prev, t, (1.0, 1.1), breakdown, lambda: _breakdown_sample(em, I))
@@ -808,7 +870,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             # g1, g2 stay on the unsigned contour until the divertor channel
             # opens, so 0–11.2 s matches the previous round. After that they
             # are the signed separatrix gaps; a missing value keeps the last one.
-            use_signed = kmc.tdiv is not None or float(Ip) > sc.ip_div_A
+            if coil_drive == "scr":
+                use_signed = float(Ip) > sc.ip_div_A
+            else:
+                use_signed = kmc.tdiv is not None or float(Ip) > sc.ip_div_A
             pts = sc.codeparam_gaps_m
             raw = gaps(
                 em, geo, pts, signed=use_signed,
@@ -844,6 +909,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             z_state["sep_n"] = int(getattr(geo, "sep_n", 0))
             V = drive(t, dt, Ip, kappa, geo.Rmin, geo.Rmax, gap4, float(geo.z_cur))
             ip_given = _upstream_tpl_A(t + dt) if ip_schedule == "upstream" else None
+            I_act = sc.coils_Aturns(t + dt) if coil_drive == "scr" else None
             # 1.098–1.2 s is the circular ptoke0. Free boundary starts once a closed surface exists.
             I_step0 = np.array(I, copy=True) if bnd_motion else None
             if t + dt < 1.2 or not geo.diverted and geo.a <= 0.55 and t < 1.5:
@@ -851,9 +917,15 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 lp = _lp(geo.R_geo, geo.a, li)
                 Mp = mutual_plasma(em, geo.j, max(abs(Ip), 1.0))
                 if ip_given is None:
-                    I, Ip, psi_c, psi_p = step_with_plasma(
-                        em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
-                    )[:4]
+                    if coil_drive == "scr":
+                        I, Ip, psi_c, psi_p = step_prescribed_coils(
+                            em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs,
+                            psi_c, psi_p, I_act,
+                        )[:4]
+                    else:
+                        I, Ip, psi_c, psi_p = step_with_plasma(
+                            em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, rp, Ip, ibs, psi_c, psi_p,
+                        )[:4]
                 else:
                     I, Ip, psi_c, psi_p = step_prescribed_ip(
                         em.M, _resistances(em, sc, t + dt), I, V, dt, Mp, lp, ip_given, psi_c,
@@ -876,7 +948,11 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     n_outer, resid = 1, 0.0
                 if found is not None and found.a > 0.3 and t + dt >= 1.2:
                     n_outer, resid = 1, 0.0
-                if _ellipse_zcur_live(t + dt, max(dt_early, dt_2d), kmc.vs.t_2d):
+                if coil_drive == "scr":
+                    t_vs_on = float(sc.t_tran2d_s)
+                else:
+                    t_vs_on = kmc.vs.t_2d
+                if _ellipse_zcur_live(t + dt, max(dt_early, dt_2d), t_vs_on):
                     geo.r_cur, geo.z_cur = current_center(em, geo.j)
             else:
                 eq_mode = "free"
@@ -895,7 +971,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 I, Ip, psi, psi_pl, geo, psi_c, psi_p, n_outer, resid = equil_step(
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,
-                    switch=switch,
+                    switch=switch, I_act=I_act,
                 )
             if bnd_motion and 1.2 - 1e-9 <= t + dt <= 1.3 + 1e-9:
                 print(bd_line(em, t + dt, I, I_step0, Ip, psi, geo, None, eq_mode), flush=True)
@@ -970,7 +1046,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         if n_outer_all:
             meta["n_outer_median"] = float(np.median(n_outer_all))
             meta["n_outer_max"] = int(max(n_outer_all))
-        meta["supply_sat_fraction"] = [float(x) for x in kmc.sat_fraction()]
+        if coil_drive != "scr":
+            meta["supply_sat_fraction"] = [float(x) for x in kmc.sat_fraction()]
     except Exception as exc:
         meta["stopped"] = f"{type(exc).__name__}: {exc}"
         print("stopped:", meta["stopped"], flush=True)
@@ -1020,6 +1097,7 @@ def main(argv=None) -> None:
     p.add_argument("--ptoke0-eu", type=float, default=0.50)
     p.add_argument("--ip-schedule", choices=("circuit", "upstream"), default="circuit")
     p.add_argument("--bnd-motion", action="store_true")
+    p.add_argument("--coil-drive", choices=("kmc", "scr"), default="kmc")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1028,7 +1106,7 @@ def main(argv=None) -> None:
         checkpoint_at=args.checkpoint, restart=args.restart,
         div_gap=args.div_gap, g5_sep=args.g5_sep, paint_frac=args.paint_frac,
         ptoke0_eu_m=args.ptoke0_eu, ip_schedule=args.ip_schedule,
-        bnd_motion=args.bnd_motion,
+        bnd_motion=args.bnd_motion, coil_drive=args.coil_drive,
     )
 
 
