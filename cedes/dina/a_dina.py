@@ -192,7 +192,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                 mask = (psi >= geo.psi_b) & em.inside
         psi, psi_pl, geo, _j = picard_update(
             em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze, frac,
-            vfield=vfield, p_of_rho=p_of_rho,
+            vfield=vfield, **({} if p_of_rho is None else {"p_of_rho": p_of_rho}),
         )
         span = np.abs(psi_pl) + 1.0e-3 * float(np.max(np.abs(psi_pl))) + 1.0e-12
         dpsi = float(np.max(np.abs(psi_pl - psi_pl_prev) / span))

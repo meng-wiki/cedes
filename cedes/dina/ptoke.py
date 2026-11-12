@@ -505,7 +505,8 @@ def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
     """One free-boundary update. Plasma flux is mixed 0.5, then the total flux is under-relaxed."""
     psi_cond = psi_conductors(em, I_cond)
     psi_ext = psi_cond if vfield is None else psi_cond + vfield.psi
-    painted, total = _paint(em, psi, geo, j_of_rho, rho, frac=frac, p_of_rho=p_of_rho)
+    painted, total = _paint(em, psi, geo, j_of_rho, rho, frac=frac,
+                            **({} if p_of_rho is None else {"p_of_rho": p_of_rho}))
     if total <= 0.0:
         raise RuntimeError("no plasma current on the previous surfaces")
     j = painted * (abs(float(Ip)) / total)
