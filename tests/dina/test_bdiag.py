@@ -3,7 +3,7 @@
 import numpy as np
 
 from cedes.dina import a_dina
-from cedes.dina.bdiag import N_THETA, field_at, surface_points, theta_mean
+from cedes.dina.bdiag import N_THETA, beta_parts, bp_line, field_at, surface_points, theta_mean
 
 
 def _grid():
@@ -62,3 +62,33 @@ def test_bnd_motion_requires_upstream():
     except ValueError:
         return
     raise AssertionError("expected ValueError")
+
+
+def test_bp_line_parabolic():
+    from cedes.constants import E_CHARGE, MU0, TWOPI
+
+    rho = np.linspace(0.0, 1.0, 101)
+    te = 25.0 + 489.0 * (1.0 - rho ** 2)
+    ne = 3.0e18 * (1.0 - 0.5 * rho ** 2)
+    ni = np.zeros_like(rho)
+    ti = np.zeros_like(rho)
+    saved = (rho.copy(), te.copy(), ne.copy(), ni.copy(), ti.copy())
+    product = ne * te
+    weight = np.diff(rho ** 2)
+    shell = 0.5 * (product[:-1] + product[1:])
+    pe = E_CHARGE * float(np.sum(shell * weight) / np.sum(weight))
+    a = 1.657
+    kappa = 0.637
+    ip = 1.0e5
+    length = TWOPI * a * np.sqrt((1.0 + kappa ** 2) / 2.0)
+    bp = MU0 * abs(ip) / length
+    expected = 2.0 * MU0 * pe / (bp * bp)
+    got = beta_parts(ip, 0.5, rho, ne, te, ni, ti, a, kappa)
+    assert abs(got["beta_p"] - expected) / expected < 1.0e-12
+    line = bp_line(1.2, ip, 0.5, rho, ne, te, ni, ti, a, kappa)
+    assert line.startswith("bp t=1.200 ")
+    assert f"beta_p={got['beta_p']:.9e}" in line
+    flipped = beta_parts(-ip, 0.5, rho, ne, te, ni, ti, a, kappa)
+    assert flipped["beta_p"] == got["beta_p"]
+    for before, after in zip(saved, (rho, te, ne, ni, ti)):
+        assert np.array_equal(before, after)

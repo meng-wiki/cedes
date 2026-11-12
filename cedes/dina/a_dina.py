@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from cedes.constants import E_CHARGE, MU0
-from cedes.dina.bdiag import bd_line
+from cedes.dina.bdiag import bd_line, bp_line
 from cedes.dina.circuit import (
     flux_residual,
     flux_residual_passive,
@@ -1010,6 +1010,10 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 )
             if bnd_motion and 1.2 - 1e-9 <= t + dt <= 1.3 + 1e-9:
                 print(bd_line(em, t + dt, I, I_step0, Ip, psi, geo, None, eq_mode), flush=True)
+            if bnd_motion and abs(t + dt - 1.2) <= 1e-9:
+                print(bp_line(
+                    t + dt, Ip, li, rho, charge.ne, te, charge.ni, ti, geo.a, geo.kappa,
+                ), flush=True)
             if enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
             enc[0] = 0.0

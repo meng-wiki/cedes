@@ -11,8 +11,9 @@ import numpy as np
 from matplotlib.path import Path as MplPath
 from scipy.interpolate import RectBivariateSpline
 
-from cedes.constants import TWOPI
+from cedes.constants import E_CHARGE, MU0, TWOPI
 from cedes.dina.machine import EMModel, mutual_plasma, psi_conductors
+from cedes.dina.transport import volume_average
 
 R_REF = 5.88
 Z_REF = 0.0
@@ -100,4 +101,43 @@ def bd_line(em: EMModel, t: float, I: np.ndarray, I_start: np.ndarray, Ip: float
         f"Bz_vf={bz_f:.6e} BR_vf={br_f:.6e} vf={int(vfield is not None)} "
         f"fth={f_th:.9e} fth256={f_256:.9e} fthin={f_in:.9e} fJ={f_J:.9e} D={f_th - f_J:.9e} "
         f"nwall={n_wall} Rlo={r_lo:.4f} Rhi={r_hi:.4f}"
+    )
+
+
+def beta_parts(Ip, li, rho, ne, te, ni, ti, a, kappa) -> dict[str, float]:
+    """Volume-averaged pressure and poloidal beta. Reads the arrays and does not write them."""
+    rho = np.asarray(rho, dtype=np.float64)
+    ne = np.asarray(ne, dtype=np.float64)
+    te = np.asarray(te, dtype=np.float64)
+    ni = np.asarray(ni, dtype=np.float64)
+    ti = np.asarray(ti, dtype=np.float64)
+    weight = np.diff(rho ** 2)
+    pe_avg = E_CHARGE * volume_average(ne * te, weight)
+    pi_avg = E_CHARGE * volume_average(ni * ti, weight)
+    p_avg = pe_avg + pi_avg
+    length = TWOPI * float(a) * float(np.sqrt((1.0 + float(kappa) ** 2) / 2.0))
+    bp = MU0 * abs(float(Ip)) / length
+    beta_p = 2.0 * MU0 * p_avg / (bp * bp)
+    return {
+        "li": float(li),
+        "a": float(a),
+        "kappa": float(kappa),
+        "p_avg": float(p_avg),
+        "L": float(length),
+        "Bp": float(bp),
+        "beta_p": float(beta_p),
+        "pe_avg": float(pe_avg),
+        "pi_avg": float(pi_avg),
+        "Ip": float(Ip),
+    }
+
+
+def bp_line(t, Ip, li, rho, ne, te, ni, ti, a, kappa) -> str:
+    """One read-only line: the solver's own beta_p and internal inductance."""
+    part = beta_parts(Ip, li, rho, ne, te, ni, ti, a, kappa)
+    return (
+        f"bp t={float(t):.3f} Ip={part['Ip']:.9e} li={part['li']:.9e} "
+        f"a={part['a']:.9e} kappa={part['kappa']:.9e} p_avg={part['p_avg']:.9e} "
+        f"L={part['L']:.9e} Bp={part['Bp']:.9e} beta_p={part['beta_p']:.9e} "
+        f"pe_avg={part['pe_avg']:.9e} pi_avg={part['pi_avg']:.9e}"
     )
