@@ -63,6 +63,7 @@ from cedes.dina.transport import (
     rho_grid,
     scale_to_average,
     shell_dV,
+    skin_diffuse,
     tau_conductive,
     tau_ohmic_neo,
     update_zhib,
@@ -508,7 +509,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         ptoke0_eu_m: float = 0.50, ip_schedule: str = "circuit",
         bnd_motion: bool = False, coil_drive: str = "kmc",
         scr_breakdown_ip: bool = False,
-        scr_breakdown_ip_end_A: float | None = None) -> dict:
+        scr_breakdown_ip_end_A: float | None = None,
+        skin_current: bool = False) -> dict:
     if coil_drive not in ("kmc", "scr"):
         raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
     if coil_drive == "scr":
@@ -598,6 +600,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             ip_breakdown["source"] = "fixed end Ip from --scr-breakdown-ip-end-A"
             ip_breakdown["scr_ip1_A"] = float(sc.ip_A(1.200))
         meta["ip_breakdown"] = ip_breakdown
+    if skin_current:
+        meta["skin_current"] = "break phase after 1.200 s: I_enc diffuses with I_enc(1) = Ip from the circuit"
 
     out.mkdir(parents=True, exist_ok=True)
     if coil_drive == "scr":
@@ -1046,7 +1050,9 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     em, t + dt, I, r_c, z_c, part["Ip"], part["a"], part["beta_p"], part["li"],
                 ):
                     print(line, flush=True)
-            if enc[-1] > 0.0:
+            if skin_current and phase == "break" and t + dt > 1.2 + 1.0e-9:
+                enc = skin_diffuse(rho, enc, te, charge.ne, charge.zeff, q, R0, a0, kappa, Ip, dt)
+            elif enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
             enc[0] = 0.0
             enc[-1] = Ip
@@ -1171,6 +1177,7 @@ def main(argv=None) -> None:
     p.add_argument("--coil-drive", choices=("kmc", "scr"), default="kmc")
     p.add_argument("--scr-breakdown-ip", action="store_true")
     p.add_argument("--scr-breakdown-ip-end-A", type=float, default=None)
+    p.add_argument("--skin-current", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1182,6 +1189,7 @@ def main(argv=None) -> None:
         bnd_motion=args.bnd_motion, coil_drive=args.coil_drive,
         scr_breakdown_ip=args.scr_breakdown_ip,
         scr_breakdown_ip_end_A=args.scr_breakdown_ip_end_A,
+        skin_current=args.skin_current,
     )
 
 

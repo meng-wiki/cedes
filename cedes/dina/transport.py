@@ -213,6 +213,40 @@ def diffuse_current(rho, enc, te, ne, zeff, q, R, a, kappa, Ip, dt) -> np.ndarra
     return enc_new
 
 
+def skin_diffuse(rho, enc, te, ne, zeff, q, R, a, kappa, Ip_new, dt) -> np.ndarray:
+    """Resistive diffusion of I_enc with the edge held at the new ``Ip``.
+
+    Cylinder of radius ``a√κ`` (the area weight of :func:`j_of_ienc`):
+    ∂I/∂t = (ρ / μ0 a²κ) ∂/∂ρ[(η/ρ) ∂I/∂ρ], I(0) = 0, I(1) = Ip_new,
+    backward Euler. A change of ``Ip`` enters at the edge and diffuses
+    inward, as in the upstream current diffusion after the 2-D handover.
+    """
+    rho = np.asarray(rho, dtype=np.float64)
+    n = rho.size
+    h = float(rho[1] - rho[0])
+    sigma = np.maximum(sauter_sigma(te, ne, q, R, np.clip(rho * a / max(R, 0.05), 1e-4, 0.9), zeff), 1.0)
+    eta = 1.0 / sigma
+    eta_h = 0.5 * (eta[:-1] + eta[1:])
+    rho_h = 0.5 * (rho[:-1] + rho[1:])
+    g = eta_h / rho_h / h
+    c = float(dt) * rho / (MU0 * max(float(a), 1e-3) ** 2 * max(float(kappa), 0.2) * h)
+    A = np.zeros((n, n), dtype=np.float64)
+    b = np.asarray(enc, dtype=np.float64).copy()
+    A[0, 0] = 1.0
+    b[0] = 0.0
+    A[-1, -1] = 1.0
+    b[-1] = abs(float(Ip_new))
+    for i in range(1, n - 1):
+        A[i, i - 1] = -c[i] * g[i - 1]
+        A[i, i] = 1.0 + c[i] * (g[i - 1] + g[i])
+        A[i, i + 1] = -c[i] * g[i]
+    enc_new = np.linalg.solve(A, b)
+    enc_new = np.minimum(np.maximum.accumulate(np.maximum(enc_new, 0.0)), abs(float(Ip_new)))
+    enc_new[0] = 0.0
+    enc_new[-1] = abs(float(Ip_new))
+    return enc_new
+
+
 def bohm_gyrobohm(rho, te, ne, q, a, Bt) -> tuple[np.ndarray, np.ndarray]:
     """χ_e = χ_B + χ_gB, χ_i = 2 χ_B + 0.5 χ_gB, m²/s, on nodes.
 
