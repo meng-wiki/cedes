@@ -4,7 +4,8 @@ import numpy as np
 
 from cedes.dina import a_dina
 from cedes.dina.bdiag import (
-    N_THETA, beta_parts, bp_line, ext_lines, field_at, field_grad_at, surface_points, theta_mean,
+    N_THETA, beta_parts, bp_line, bv_req, ext_lines, field_at, field_grad_at, sread_lines,
+    surface_points, theta_mean,
 )
 
 
@@ -195,3 +196,113 @@ def test_ext_lines_split_linear():
         assert abs(raw["tot"][key] - total) / scale <= 1.0e-10
         for name in ("tot", "act", "ves"):
             assert printed[name][key] == float(f"{raw[name][key]:.9e}")
+
+
+def _tok(line):
+    out = {}
+    for tok in line.split():
+        if "=" not in tok:
+            continue
+        key, value = tok.split("=", 1)
+        out[key] = value
+    return out
+
+
+def _uniform_em(b0):
+    em, RR, _ZZ = _grid()
+    psi = 0.5 * b0 * RR ** 2
+    em.G = np.zeros((2,) + RR.shape, dtype=np.float64)
+    em.G[0] = psi
+    em.n_active = 1
+    return em
+
+
+def test_bv_req_formula():
+    import math
+
+    R, Ip, a, beta_p, li = 6.2, 50000.0, 1.2, 1.5, 0.8
+    expect = 1.0e-7 * Ip / R * (math.log(8.0 * R / a) + beta_p + li / 2.0 - 1.5)
+    assert bv_req(R, Ip, a, beta_p, li) == expect
+    assert math.isnan(bv_req(0.0, Ip, a, beta_p, li))
+    assert math.isnan(bv_req(-1.0, Ip, a, beta_p, li))
+    assert math.isnan(bv_req(R, Ip, 0.0, beta_p, li))
+    got = bv_req(6.155402655, 73800.0, 1.568785375, 3.216516728, 0.9164815846)
+    target = 6.739552513e-03
+    assert abs(got - target) / target <= 1.0e-9
+
+
+def test_sread_uniform_req():
+    Ip, a, beta_p, li = 73800.0, 1.568785375, 3.216516728, 0.9164815846
+    b0 = -bv_req(6.5, Ip, a, beta_p, li)
+    assert b0 < 0.0
+    em = _uniform_em(b0)
+    lines = sread_lines(em, 1.2, np.array([1.0, 0.0]), 7.0, 0.2, Ip, a, beta_p, li)
+    seg = [_tok(ln) for ln in lines if ln.startswith("sv t=") and "seg=seg" in ln]
+    sve = _tok(next(ln for ln in lines if ln.startswith("sve t=") and "seg=seg" in ln))
+    assert seg[-1]["R"] == "7.000000000e+00"
+    assert int(sve["nreq"]) == 1
+    assert abs(float(sve["Req"]) - 6.5) <= 1.0e-3
+
+
+def test_sread_no_req():
+    Ip, a, beta_p, li = 73800.0, 1.568785375, 3.216516728, 0.9164815846
+    b0 = -0.5 * bv_req(8.5, Ip, a, beta_p, li)
+    em = _uniform_em(b0)
+    lines = sread_lines(em, 1.2, np.array([1.0, 0.0]), 7.0, 0.2, Ip, a, beta_p, li)
+    for ln in lines:
+        if not ln.startswith("sve t="):
+            continue
+        sve = _tok(ln)
+        assert int(sve["nreq"]) == 0
+        assert np.isnan(float(sve["Req"]))
+
+
+def test_sread_chord_inside_limiter():
+    em = _uniform_em(-0.01)
+    lines = sread_lines(em, 1.2, np.array([1.0, 0.0]), 7.0, 0.2, 73800.0, 1.5, 1.0, 0.8)
+    chord = [_tok(ln) for ln in lines if ln.startswith("sv t=") and "seg=chord" in ln]
+    assert chord
+    radii = [float(row["R"]) for row in chord]
+    assert min(radii) >= 3.5 - 1.0e-12
+    assert max(radii) <= 8.5 + 1.0e-12
+    sve = _tok(next(ln for ln in lines if ln.startswith("sve t=") and "seg=chord" in ln))
+    assert abs(float(sve["Rin"]) - 3.5) <= 0.01
+    assert abs(float(sve["Rout"]) - 8.5) <= 0.01
+
+
+def test_sread_split_linear():
+    from cedes.dina.machine import psi_conductors
+
+    em, RR, _ZZ = _grid()
+    rng = np.random.default_rng(3)
+    n_act, n = 3, 5
+    em.G = rng.normal(size=(n,) + RR.shape)
+    em.n_active = n_act
+    current = rng.normal(size=n)
+    lines = sread_lines(em, 1.2, current, 6.4, 0.2, 73800.0, 1.5, 1.2, 0.8)
+    active = np.zeros(n)
+    active[:n_act] = current[:n_act]
+    vessel = np.zeros(n)
+    vessel[n_act:] = current[n_act:]
+    psi = {
+        "tot": psi_conductors(em, current),
+        "act": psi_conductors(em, active),
+        "ves": psi_conductors(em, vessel),
+    }
+    checked = 0
+    for ln in lines:
+        if not ln.startswith("sv t="):
+            continue
+        row = _tok(ln)
+        raw = {
+            name: field_grad_at(em, psi[name], float(row["R"]), 0.2)["BZ"]
+            for name in ("tot", "act", "ves")
+        }
+        total = raw["act"] + raw["ves"]
+        scale = max(abs(raw["tot"]), abs(total), 1.0)
+        assert abs(raw["tot"] - total) / scale <= 1.0e-10
+        assert float(row["BZtot"]) == float(f"{raw['tot']:.9e}")
+        assert float(row["BZact"]) == float(f"{raw['act']:.9e}")
+        assert float(row["BZves"]) == float(f"{raw['ves']:.9e}")
+        checked += 1
+    assert checked > 10

@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from cedes.constants import E_CHARGE, MU0
-from cedes.dina.bdiag import bd_line, bp_line, ext_lines
+from cedes.dina.bdiag import bd_line, beta_parts, bp_line, ext_lines, sread_lines
 from cedes.dina.circuit import (
     flux_residual,
     flux_residual_passive,
@@ -1039,6 +1039,13 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                 print(bp_line(
                     t + dt, Ip, li, rho, charge.ne, te, charge.ni, ti, geo.a, geo.kappa,
                 ), flush=True)
+            if bnd_motion and coil_drive == "scr" and abs(t + dt - 1.2) <= 1e-9:
+                part = beta_parts(Ip, li, rho, charge.ne, te, charge.ni, ti, geo.a, geo.kappa)
+                r_c, z_c = current_center(em, geo.j)
+                for line in sread_lines(
+                    em, t + dt, I, r_c, z_c, part["Ip"], part["a"], part["beta_p"], part["li"],
+                ):
+                    print(line, flush=True)
             if enc[-1] > 0.0:
                 enc *= Ip / enc[-1]
             enc[0] = 0.0

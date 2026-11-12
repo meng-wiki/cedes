@@ -7,6 +7,8 @@ flux only (PF/CS plus vessel), the virtual field left out.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from matplotlib.path import Path as MplPath
 from scipy.interpolate import RectBivariateSpline
@@ -178,6 +180,157 @@ def ext_lines(em, t, I, geo, r_c, z_c) -> list[str]:
             f"n={grad['n']:.9e} curl={grad['curl']:.9e} div={grad['div']:.9e}"
         )
     return lines
+
+
+def bv_req(R, Ip, a, beta_p, li) -> float:
+    """Shafranov vertical field. NaN when ``R`` or ``a`` is not positive."""
+    nan = float("nan")
+    try:
+        rr = float(R)
+        aa = float(a)
+        ip = float(Ip)
+        bp = float(beta_p)
+        ell = float(li)
+    except (TypeError, ValueError):
+        return nan
+    if not (np.isfinite(rr) and np.isfinite(aa) and rr > 0.0 and aa > 0.0):
+        return nan
+    if not (np.isfinite(ip) and np.isfinite(bp) and np.isfinite(ell)):
+        return nan
+    return 1.0e-7 * ip / rr * (math.log(8.0 * rr / aa) + bp + 0.5 * ell - 1.5)
+
+
+def _seg_radii(r_c: float) -> list[float]:
+    """5.88 m, then every 0.01 m while still below ``r_c``, then ``r_c`` itself."""
+    rc = float(r_c)
+    radii: list[float] = []
+    k = 0
+    while 5.88 + 0.01 * k < rc:
+        radii.append(5.88 + 0.01 * k)
+        k += 1
+    radii.append(rc)
+    return radii
+
+
+def _chord_radii(em, z_c: float) -> list[float]:
+    """0.01 m samples of the grid's R range that lie inside the limiter at ``z_c``."""
+    r0 = float(em.R[0])
+    r1 = float(em.R[-1])
+    step = 0.01
+    n = int(math.floor((r1 - r0) / step + 1.0e-9)) + 1
+    radii = r0 + step * np.arange(n, dtype=np.float64)
+    if radii.size and float(radii[-1]) > r1 + 1.0e-9:
+        radii = radii[:-1]
+    wall = MplPath(np.column_stack([
+        np.asarray(em.limiter_R, dtype=np.float64),
+        np.asarray(em.limiter_Z, dtype=np.float64),
+    ]))
+    zz = float(z_c)
+    return [float(rr) for rr in radii if bool(wall.contains_point((float(rr), zz)))]
+
+
+def _ln8(R, a) -> float:
+    rr = float(R)
+    aa = float(a)
+    if not (np.isfinite(rr) and np.isfinite(aa) and rr > 0.0 and aa > 0.0):
+        return float("nan")
+    return math.log(8.0 * rr / aa)
+
+
+def _ratio(bz: float, bv: float) -> float:
+    if not (np.isfinite(bz) and np.isfinite(bv)) or bv == 0.0:
+        return float("nan")
+    return -bz / bv
+
+
+def _req_of(radii: list[float], ratios: list[float], r_c: float) -> tuple[float, int, float, float, float, float]:
+    """Nearest ratio=1 root, endpoint ratios, and the maximum ratio."""
+    nan = float("nan")
+    if not radii:
+        return nan, 0, nan, nan, nan, nan
+    roots: list[float] = []
+    prev_f = None
+    prev_r = None
+    best = float("-inf")
+    best_r = nan
+    for rr, ratio in zip(radii, ratios):
+        if not np.isfinite(ratio):
+            prev_f = None
+            prev_r = None
+            continue
+        if ratio > best:
+            best = ratio
+            best_r = rr
+        f = ratio - 1.0
+        if f == 0.0:
+            roots.append(rr)
+        elif prev_f is not None and prev_f * f < 0.0:
+            roots.append(prev_r - prev_f * (rr - prev_r) / (f - prev_f))
+        prev_f = f
+        prev_r = rr
+    req = nan if not roots else min(roots, key=lambda item: abs(item - float(r_c)))
+    ratio_max = best if np.isfinite(best_r) else nan
+    return req, len(roots), ratios[0], ratios[-1], ratio_max, best_r
+
+
+def sread_lines(em, t, I, r_c, z_c, Ip, a, beta_p, li) -> list[str]:
+    """Read-only B_Z(R) and B_v,req along z = z_c at 1.200 s. Does not write inputs."""
+    current = np.array(I, dtype=np.float64, copy=True)
+    active = np.zeros_like(current)
+    vessel = np.zeros_like(current)
+    na = int(em.n_active)
+    active[:na] = current[:na]
+    vessel[na:] = current[na:]
+    psi = {
+        "tot": psi_conductors(em, current),
+        "act": psi_conductors(em, active),
+        "ves": psi_conductors(em, vessel),
+    }
+    seg_r = _seg_radii(r_c)
+    chord_r = _chord_radii(em, z_c)
+    stamp = f"{float(t):.3f}"
+
+    def rows(name: str, radii: list[float]) -> tuple[list[str], list[float]]:
+        lines: list[str] = []
+        ratios: list[float] = []
+        for rr in radii:
+            bzt = field_grad_at(em, psi["tot"], rr, z_c)["BZ"]
+            bza = field_grad_at(em, psi["act"], rr, z_c)["BZ"]
+            bzv = field_grad_at(em, psi["ves"], rr, z_c)["BZ"]
+            bv = bv_req(rr, Ip, a, beta_p, li)
+            ratio = _ratio(bzt, bv)
+            ratios.append(ratio)
+            lines.append(
+                f"sv t={stamp} seg={name} R={float(rr):.9e} BZtot={bzt:.9e} "
+                f"BZact={bza:.9e} BZves={bzv:.9e} Bvreq={bv:.9e} "
+                f"L={_ln8(rr, a):.9e} ratio={ratio:.9e}"
+            )
+        return lines, ratios
+
+    seg_lines, seg_ratio = rows("seg", seg_r)
+    chord_lines, chord_ratio = rows("chord", chord_r)
+    header = (
+        f"svh t={stamp} rc={float(r_c):.9e} zc={float(z_c):.9e} "
+        f"Ip={float(Ip):.9e} a={float(a):.9e} beta_p={float(beta_p):.9e} "
+        f"li={float(li):.9e} nseg={len(seg_lines)} nchord={len(chord_lines)}"
+    )
+    out = [header]
+    out.extend(seg_lines)
+    out.extend(chord_lines)
+
+    def sve(name: str, radii: list[float], ratios: list[float], extra: str) -> str:
+        req, nreq, lo, hi, rmax, rat = _req_of(radii, ratios, r_c)
+        return (
+            f"sve t={stamp} seg={name} Req={req:.9e} nreq={nreq} "
+            f"ratio_lo={lo:.9e} ratio_hi={hi:.9e} ratio_max={rmax:.9e} "
+            f"R_at_max={rat:.9e}{extra}"
+        )
+
+    rin = float(chord_r[0]) if chord_r else float("nan")
+    rout = float(chord_r[-1]) if chord_r else float("nan")
+    out.append(sve("seg", seg_r, seg_ratio, ""))
+    out.append(sve("chord", chord_r, chord_ratio, f" Rin={rin:.9e} Rout={rout:.9e}"))
+    return out
 
 
 def beta_parts(Ip, li, rho, ne, te, ni, ti, a, kappa) -> dict[str, float]:
