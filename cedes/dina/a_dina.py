@@ -128,7 +128,7 @@ def _ellipse_zcur_live(t_next: float, dt_max: float, t_vs_on: float) -> bool:
 
 def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                psi_c, psi_p, li, rp, ibs, freeze, frac=False, ip_fixed=None,
-               switch=False, I_act=None):
+               switch=False, I_act=None, p_of_rho=None):
     """One outer iteration with the topology decision held fixed."""
     eps = 1.0e-5
     resid = 0.0
@@ -192,7 +192,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                 mask = (psi >= geo.psi_b) & em.inside
         psi, psi_pl, geo, _j = picard_update(
             em, I_new, j_of_rho, rho, Ip_new, psi, psi_pl, geo, freeze, frac,
-            vfield=vfield,
+            vfield=vfield, p_of_rho=p_of_rho,
         )
         span = np.abs(psi_pl) + 1.0e-3 * float(np.max(np.abs(psi_pl))) + 1.0e-12
         dpsi = float(np.max(np.abs(psi_pl - psi_pl_prev) / span))
@@ -249,7 +249,7 @@ def _one_equil(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
 
 def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
                psi_c, psi_p, li, rp, ibs, frac=False, ip_fixed=None, switch=False,
-               I_act=None):
+               I_act=None, p_of_rho=None):
     """Circuit solve and one Picard update, repeated until the flux and the current settle.
 
     The topology (limited or diverted) is taken from the incoming flux and held
@@ -274,7 +274,7 @@ def equil_step(em, I, Ip, V, resistance, dt, psi, psi_pl, geo, j_of_rho, rho,
             I, Ip, psi, psi_pl, geo, n_outer, resid = _one_equil(
                 em, snap[0], snap[1], V, resistance, dt, snap[2], snap[3], snap[4],
                 j_of_rho, rho, psi_c, psi_p, li, rp, ibs, freeze, frac, ip_fixed,
-                switch=switch, I_act=I_act,
+                switch=switch, I_act=I_act, p_of_rho=p_of_rho,
             )
         except RuntimeError:
             if attempt == 1:
@@ -510,7 +510,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
         bnd_motion: bool = False, coil_drive: str = "kmc",
         scr_breakdown_ip: bool = False,
         scr_breakdown_ip_end_A: float | None = None,
-        skin_current: bool = False) -> dict:
+        skin_current: bool = False, pff_split: bool = False) -> dict:
     if coil_drive not in ("kmc", "scr"):
         raise ValueError(f"coil_drive must be 'kmc' or 'scr', got {coil_drive!r}")
     if coil_drive == "scr":
@@ -600,6 +600,8 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
             ip_breakdown["source"] = "fixed end Ip from --scr-breakdown-ip-end-A"
             ip_breakdown["scr_ip1_A"] = float(sc.ip_A(1.200))
         meta["ip_breakdown"] = ip_breakdown
+    if pff_split:
+        meta["pff_split"] = "free boundary: j_phi = R p'(psi) + FF'(psi)/(mu0 R), p = e (ne Te + ni Ti)"
     if skin_current:
         meta["skin_current"] = "break phase after 1.200 s: I_enc diffuses with I_enc(1) = Ip from the circuit"
 
@@ -1030,6 +1032,7 @@ def run(t_end_s: float = 75.0, dt_early: float = 2.0e-3, dt_2d: float = 1.0e-2,
                     em, I, Ip, V, _resistances(em, sc, t + dt), dt, psi, psi_pl, geo,
                     jprof, rho, psi_c, psi_p, li, rp, ibs, paint_frac, ip_given,
                     switch=switch, I_act=I_act,
+                    p_of_rho=(E_CHARGE * (charge.ne * te + charge.ni * ti)) if pff_split else None,
                 )
             if bnd_motion and 1.2 - 1e-9 <= t + dt <= 1.3 + 1e-9:
                 print(bd_line(em, t + dt, I, I_step0, Ip, psi, geo, None, eq_mode), flush=True)
@@ -1178,6 +1181,7 @@ def main(argv=None) -> None:
     p.add_argument("--scr-breakdown-ip", action="store_true")
     p.add_argument("--scr-breakdown-ip-end-A", type=float, default=None)
     p.add_argument("--skin-current", action="store_true")
+    p.add_argument("--pff-split", action="store_true")
     args = p.parse_args(argv)
     run(
         t_end_s=args.end, dt_early=args.dt_early, dt_2d=args.dt_2d, out_dir=args.out,
@@ -1189,7 +1193,7 @@ def main(argv=None) -> None:
         bnd_motion=args.bnd_motion, coil_drive=args.coil_drive,
         scr_breakdown_ip=args.scr_breakdown_ip,
         scr_breakdown_ip_end_A=args.scr_breakdown_ip_end_A,
-        skin_current=args.skin_current,
+        skin_current=args.skin_current, pff_split=args.pff_split,
     )
 
 

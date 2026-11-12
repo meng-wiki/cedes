@@ -375,13 +375,24 @@ def _area_fraction(em: EMModel, psi: np.ndarray, band: np.ndarray, psi_b: float,
     return frac
 
 
-def _paint(em: EMModel, psi: np.ndarray, geo: EqResult, j_of_rho, rho, frac: bool = False):
+def _paint(em: EMModel, psi: np.ndarray, geo: EqResult, j_of_rho, rho, frac: bool = False,
+           p_of_rho=None):
     span = max(geo.psi_a - geo.psi_b, 1e-8)
     rho_g = np.sqrt(np.clip((geo.psi_a - psi) / span, 0.0, 1.0))
     inside = core_mask(em, psi, geo.psi_b, geo.R_axis, geo.Z_axis, geo.z_lo, geo.z_hi)
     if inside is None:
         inside = (psi >= geo.psi_b) & em.inside
     j_prof = np.interp(rho_g, rho, j_of_rho)
+    if p_of_rho is not None:
+        # j_φ = R p'(ψ) + FF'(ψ)/(μ0 R); FF'/μ0 is fixed so that j_φ = j_prof on R = R_axis.
+        rho_a = np.asarray(rho, dtype=np.float64)
+        dp = np.gradient(np.asarray(p_of_rho, dtype=np.float64), rho_a)
+        pp = np.zeros_like(rho_a)
+        pp[1:] = -dp[1:] / (2.0 * rho_a[1:] * span)
+        pp[0] = pp[1]
+        pp_g = np.interp(rho_g, rho_a, pp)
+        ra = float(geo.R_axis)
+        j_prof = j_prof * (ra / em.RR) + pp_g * (em.RR - ra * ra / em.RR)
     if not frac:
         j = np.where(inside, np.maximum(j_prof, 0.0), 0.0)
     else:
@@ -490,11 +501,11 @@ class VirtualField:
 def picard_update(em: EMModel, I_cond: np.ndarray, j_of_rho, rho, Ip: float,
                   psi: np.ndarray, psi_pl: np.ndarray, geo: EqResult,
                   freeze: dict | None = None, frac: bool = False,
-                  vfield: VirtualField | None = None):
+                  vfield: VirtualField | None = None, p_of_rho=None):
     """One free-boundary update. Plasma flux is mixed 0.5, then the total flux is under-relaxed."""
     psi_cond = psi_conductors(em, I_cond)
     psi_ext = psi_cond if vfield is None else psi_cond + vfield.psi
-    painted, total = _paint(em, psi, geo, j_of_rho, rho, frac=frac)
+    painted, total = _paint(em, psi, geo, j_of_rho, rho, frac=frac, p_of_rho=p_of_rho)
     if total <= 0.0:
         raise RuntimeError("no plasma current on the previous surfaces")
     j = painted * (abs(float(Ip)) / total)
