@@ -418,22 +418,14 @@ def solve_dirichlet(R, Z, sib, boundary):
     boundary = np.asarray(boundary, dtype=np.float64)
     sib = np.asarray(sib, dtype=np.float64)
     nR, nZ = boundary.shape
-    n_j = nZ - 2
-    rhs = np.empty((nR - 2) * n_j, dtype=np.float64)
-    for i in range(1, nR - 1):
-        for j in range(1, nZ - 1):
-            k = (i - 1) * n_j + (j - 1)
-            val = -sib[i, j]
-            if i + 1 == nR - 1:
-                val += ap[i] * boundary[i + 1, j]
-            if i - 1 == 0:
-                val += am[i] * boundary[i - 1, j]
-            if j + 1 == nZ - 1:
-                val += 0.5 * boundary[i, j + 1]
-            if j - 1 == 0:
-                val += 0.5 * boundary[i, j - 1]
-            rhs[k] = val
-    sol = lu.solve(rhs).reshape(nR - 2, nZ - 2)
+    rhs = -sib[1:-1, 1:-1].copy()
+    # Same edges as the i, j loop: the first interior line sees the R = Rmin
+    # Dirichlet row, the last sees Rmax, and the Z ends carry the 1/2 factor.
+    rhs[0, :] += am[1] * boundary[0, 1:-1]
+    rhs[-1, :] += ap[nR - 2] * boundary[-1, 1:-1]
+    rhs[:, 0] += 0.5 * boundary[1:-1, 0]
+    rhs[:, -1] += 0.5 * boundary[1:-1, -1]
+    sol = lu.solve(np.ascontiguousarray(rhs).ravel()).reshape(nR - 2, nZ - 2)
     out = np.array(boundary, copy=True)
     out[1:-1, 1:-1] = sol
     return out
