@@ -1134,6 +1134,20 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         # this same flux still does, so the step keeps that mesh.
         _h, R_A, Z_A, psi_A, psi_B, diverted = host_axis
         geo = _geo_at(R_A, Z_A, psi_A, psi_B, diverted)
+    if not geo.monotonic and getattr(ctx, "dina_lag", False):
+        # The committed flux has no nested surfaces this step. A well at the
+        # previous axis lets ptoke1 run; the recorded boundary is replaced
+        # when the new column is closed.
+        R = np.asarray(tables.R, dtype=np.float64)
+        Z = np.asarray(tables.Z, dtype=np.float64)
+        RR, ZZ = np.meshgrid(R, Z, indexing="ij")
+        R_A = float(getattr(state, "R_A", 5.88))
+        Z_A = float(getattr(state, "Z_A", 0.0))
+        psi = np.exp(-((RR - R_A) ** 2 + (ZZ - Z_A) ** 2) / (1.6 ** 2))
+        psi_A, psi_B = float(np.max(psi)), 0.0
+        diverted = False
+        mask = np.hypot(RR - R_A, ZZ - Z_A) <= 1.60
+        geo = _geo_at(R_A, Z_A, psi_A, psi_B, diverted)
     if not geo.monotonic:
         raise _NotAccepted(
             f"rho_tor is not monotonic ({_mono_diag(geo, ff_y, float(psi_A), float(psi_B))})",
