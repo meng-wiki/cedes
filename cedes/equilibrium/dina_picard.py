@@ -823,7 +823,9 @@ def equilibrium_si(
     ext_si = np.asarray(psi_ext_si, dtype=np.float64)
     pl_si = total_si - ext_si
     ok, region = _region(total_si, tables, sign)
-    if not ok:
+    # ptoke0's axis is the disk centre. A critical point of the coil field is
+    # not that axis, and it trips the vertical check before 1.2 s.
+    if not ok or state.kind == "disk":
         region = _fallback_axis(total_si, R_m, Z_m, sign, state.kind)
     j = j_phi_si(f_scaled, float(R[1] - R[0]), float(Z[1] - Z[0]))
     if state.kind != "disk" and region.get("mask") is not None and pp is not None:
