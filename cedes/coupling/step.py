@@ -1558,8 +1558,13 @@ def _dina_energy(ctx, state, ev, pre):
         )
     except Exception:
         return None
-    kin["Te"] = np.asarray(stepped["te"], dtype=np.float64)
-    kin["Ti"] = np.asarray(stepped["ti"], dtype=np.float64)
+    te = np.asarray(stepped["te"], dtype=np.float64)
+    ti = np.asarray(stepped["ti"], dtype=np.float64)
+    # An overflowed ENERGY step is not a temperature. Keep the previous one.
+    if not (np.all(np.isfinite(te)) and np.all(np.isfinite(ti)) and float(np.max(te)) < 1.0e5):
+        return None
+    kin["Te"] = te
+    kin["Ti"] = ti
     kin["te0"] = float(kin["Te"][0])
     if stepped.get("ne") is not None:
         kin["ne"] = np.asarray(stepped["ne"], dtype=np.float64)
@@ -2187,9 +2192,12 @@ def _finish(ctx, state, ev, outer, mix):
         if "a0" in pre_ip and "a1" in pre_ip:
             ub = -float(ctx.sign) * float(out.psi_B)
             ip_1d = float(ctx.sign) * (float(pre_ip["a0"]) + float(pre_ip["a1"]) * ub)
-            if np.isfinite(ip_1d) and abs(ip_1d - float(new.ip)) < 5.0e4:
-                new.ip = float(ip_1d)
-                rec.Ip = float(ip_1d)
+            # One step may not jump by more than 50 kA. A finite target inside
+            # the machine current is approached at that rate.
+            if np.isfinite(ip_1d) and 0.0 < ip_1d < 20.0e6:
+                stepped = float(np.clip(ip_1d, float(new.ip) - 5.0e4, float(new.ip) + 5.0e4))
+                new.ip = stepped
+                rec.Ip = stepped
     return new, rec
 
 

@@ -575,10 +575,14 @@ def virtual_field(psi, R, Z, brad, bvert, rref, zref):
 
 
 def _sample(R, Z, field, r, z):
+    if not np.isfinite(r) or not np.isfinite(z):
+        return float("nan")
     dR = float(R[1] - R[0])
     dZ = float(Z[1] - Z[0])
     x = (float(r) - float(R[0])) / dR
     y = (float(z) - float(Z[0])) / dZ
+    if not np.isfinite(x) or not np.isfinite(y):
+        return float("nan")
     x = min(max(x, 0.0), R.size - 1.001)
     y = min(max(y, 0.0), Z.size - 1.001)
     i = min(int(x), R.size - 2)
@@ -657,12 +661,17 @@ def spoint_axis(psi, R, Z, r_seed, z_seed):
             scale = dxy / derr
             xerr *= scale
             yerr *= scale
-        r = r + 0.5 * (xerr + xerr0)
-        z = z + 0.5 * (yerr + yerr0)
+        r_new = r + 0.5 * (xerr + xerr0)
+        z_new = z + 0.5 * (yerr + yerr0)
+        if not np.isfinite(r_new) or not np.isfinite(z_new):
+            break
+        r, z = r_new, z_new
         xerr0 = xerr
         yerr0 = yerr
         if derr < 1.0e-7 * dxy:
             break
+    if not np.isfinite(r) or not np.isfinite(z):
+        return float(r_seed), float(z_seed), float("nan")
     return float(r), float(z), float(value)
 
 
@@ -921,6 +930,8 @@ def picard(
         # The current is built on the spoint axis. A global O-point of the
         # coil field is not the column.
         axis_r, axis_z, _axis_psi = follow_axis(psi_g, R, Z, seed_r, seed_z, EU_CM)
+        if not np.isfinite(axis_r) or not np.isfinite(axis_z):
+            break
         seed_r, seed_z = axis_r, axis_z
         # The reported separatrix is built once, after this loop. The pass
         # itself only needs the column that cur_dens integrates.
@@ -1034,6 +1045,9 @@ def equilibrium_si(
         axis_r, axis_z, axis_psi = follow_axis(
             state.psi_total, R, Z, state.rref_cm, state.zref_cm, EU_CM,
         )
+        if not np.isfinite(axis_r) or not np.isfinite(axis_z):
+            axis_r, axis_z = float(state.rref_cm), float(state.zref_cm)
+            axis_psi = 0.0
         region = _region_from_axis(
             total_si, tables, sign,
             axis_r / CM_PER_M, axis_z / CM_PER_M, axis_psi * PSI_TO_SI,
