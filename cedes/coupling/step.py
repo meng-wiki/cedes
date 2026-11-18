@@ -1336,7 +1336,22 @@ def _held_noninductive(state, name, n):
 
 
 def _dina_diffusion(ctx, state, ev, pre):
-    """Poloidal flux from ``DIFMF_3``, sampled back onto the ρ mesh as ``u``."""
+    """Poloidal flux from ``DIFMF_3``, sampled back onto the ρ mesh as ``u``.
+
+    Before 1.2 s the host surfaces are the ptoke0 circle, not a closed flux
+    mesh the tridiagonal can invert. ``u`` is held. After 1.2 s the call is
+    the free-boundary ``DIFMF_3``.
+    """
+    ntay = int(getattr(state, "dina_ntay", 1))
+    if float(ctx.t_next) <= 1200.0 + 1.0:
+        u = np.asarray(state.u, dtype=np.float64)
+        return u, {
+            "u_rho": u,
+            "dm0": np.asarray(getattr(state, "dina_dm0", np.zeros(u.size))),
+            "dfmax": np.asarray(getattr(state, "dina_dfmax", np.zeros(u.size))),
+            "ntay_next": ntay + 1,
+            "pll": getattr(state, "dina_pll", None),
+        }
     from cedes.cde.difmf3 import evolve_dina
 
     out = ev["out"]
@@ -1344,7 +1359,6 @@ def _dina_diffusion(ctx, state, ev, pre):
     kin = pre["kin"]
     n = int(np.asarray(geo.rho).size)
     zeff = float(ctx.knobs["zeff"])
-    ntay = int(getattr(state, "dina_ntay", 1))
     from cedes.cde.difmf3 import pll_of_boundary
     tpl_kA = float(out.Ip) / 1.0e3
     pll_now = pll_of_boundary(
