@@ -282,10 +282,10 @@ def _deposition(ai, vi, ha, t_ms):
 
 
 def _power_ech(tt_ms):
-    """The table written in ``p_loss_c`` before ``get_data_in_time``.
+    """The table ``p_loss_c`` writes before ``get_data_in_time``.
 
-    Times in that routine are multiplied by 1000, so they are milliseconds.
-    ``machines/iter/15MA_40ka`` does not replace this table.
+    That call replaces the 3.2708 entries with ``qlos_imp``. The table is not
+    what ``_qpr`` uses.
     """
     t = np.array([0.0, 1500.0, 3500.0, 1.0e5, 9.1e11])
     p = np.array([3.2708, 3.2708, 3.2708, 0.0, 0.0])
@@ -300,8 +300,13 @@ def _power_ech(tt_ms):
     return float(p[k - 1] + coef * (p[k] - p[k - 1]))
 
 
-def _qpr(te, vi, ha, tt_ms):
-    """``p_loss_c``: ``qpr = te0``, normalised so the volume integral is ``power_ech``."""
+def _qpr(te, vi, ha, qlos_imp):
+    """``p_loss_c`` after ``get_data_in_time``: the power is ``qlos_imp``.
+
+    ``qpr = te0``, scaled so the volume integral is that power. ``qlos_imp``
+    is ``sel(1)*0.1 + sel(2)*0.1``. ``sel`` is filled by ``en_loss_zog``,
+    which this step does not run, so the value passed in is 0.
+    """
     n = te.size
     raw = np.array(te, dtype=np.float64, copy=True)
     raw[0] = 0.0
@@ -311,7 +316,7 @@ def _qpr(te, vi, ha, tt_ms):
     summ_e = summ / PNOR
     if abs(summ_e) < 1.0e-30:
         return np.zeros(n)
-    al1 = _power_ech(tt_ms) / summ_e
+    al1 = float(qlos_imp) / summ_e
     out = raw * al1
     out[0] = 0.0
     return out
@@ -367,7 +372,7 @@ def _qce(tge, pg, pne, bt, eu, rs):
 
 
 def electron_ion_sources(te, ti, pne, pd, pt, ph, zeff, qdg, vi, ha, ai, tt_ms,
-                         bt=BT0_KG, eu=EU_CM, rs=RS_CM, q_imp=None):
+                         bt=BT0_KG, eu=EU_CM, rs=RS_CM, q_imp=None, qlos_imp=0.0):
     """``QE0`` and ``QQ0`` as assembled in ``ENIT``, then ``p_loss``.
 
     ``QE0 = ndh*QDH - QTOR + QpE*nij + QAE*nal + QDE0*ndop - qce``,
@@ -403,7 +408,7 @@ def electron_ion_sources(te, ti, pne, pd, pt, ph, zeff, qdg, vi, ha, ai, tt_ms,
         exch[i] = del_of(pg, tge, zeff[i], pot)
     if q_imp is not None:
         qe0[1:] = qe0[1:] - np.asarray(q_imp, dtype=np.float64)[1:]
-    qe0[1:] = qe0[1:] - _qpr(te, vi, ha, tt_ms)[1:]
+    qe0[1:] = qe0[1:] - _qpr(te, vi, ha, qlos_imp)[1:]
     return qe0, qq0, exch
 
 
@@ -421,7 +426,8 @@ def _weights(ha):
 
 
 def energy_step(te, ti, pne, pd, pt, ph, zeff, vi, ha, ai, ha2, gra2, dxe, dxq,
-                qdg, ggen, ten, tqn, tt_ms, tay, ntay, dfmax, dfmax0, vd=None, q_imp=None):
+                qdg, ggen, ten, tqn, tt_ms, tay, ntay, dfmax, dfmax0, vd=None, q_imp=None,
+                qlos_imp=0.0):
     """One call of ``ENERGY``, including the ``ENIT`` iteration up to ``nn > 200``.
 
     ``GGEN``, ``TEN`` and ``TQN`` are the values copied at the previous
@@ -468,6 +474,7 @@ def energy_step(te, ti, pne, pd, pt, ph, zeff, vi, ha, ai, ha2, gra2, dxe, dxq,
     while True:
         qe0, qq0, exch = electron_ion_sources(
             te, ti, pne, pd, pt, ph, zeff, qdg, vi, ha, ai, tt_ms, q_imp=q_imp,
+            qlos_imp=qlos_imp,
         )
         fe = np.zeros(n)
         fq = np.zeros(n)

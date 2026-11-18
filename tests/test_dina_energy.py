@@ -19,6 +19,7 @@ from cedes.transport.dina_energy import (
     qtor_of,
     radial_labels,
     volt_inductive,
+    _qpr,
 )
 
 
@@ -109,3 +110,13 @@ def test_uniform_temperature_keeps_the_edge_and_stays_finite():
     assert np.all(out["te"][1:] >= 2.0)
     assert out["nn"] <= 200
     assert EPS1 == 1.0e-3
+
+
+def test_qpr_uses_qlos_imp_not_the_32708_table():
+    te = np.array([0.0, 10.0, 20.0])
+    vi = np.array([0.0, 1.0, 1.0])
+    ha = np.array([0.0, 0.1, 0.1])
+    assert np.all(_qpr(te, vi, ha, 0.0) == 0.0)
+    shaped = _qpr(te, vi, ha, 2.0)
+    assert shaped[0] == 0.0
+    assert shaped[2] == 2.0 * shaped[1]
