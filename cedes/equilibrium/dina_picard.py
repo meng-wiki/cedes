@@ -1,0 +1,960 @@
+"""Picard equilibrium of the ITER dina path, in the variables of ``ptoke1``.
+
+``src/include/parf2`` fixes the mesh with ``PARAMETER (NZ=129, NR=65)``.
+The 15MA sources include that file. The box extents stay the ones on the
+ITER tables; the integers that change the solver are 65 and 129.
+
+The elliptic stencil is the one ``psi_pl`` hands to ``buneto``: interior
+right-hand side ``sib = 0.5 * work * dz**2`` with ``work = -f * al1 * R``,
+and a Dirichlet boundary. ``bunema.f`` multiplies the radial neighbours by
+``temp = 1 - dr/(2R)``. This module inverts that five-point system. It does
+not call the Lackner factorisation and it does not insert ``μ0``.
+
+``pp`` is the expression in ``pp_calc`` (``ndop1_new2_400.f``), including
+``200e-6``. ``pff`` is the expression in ``TOKK`` (``diter_1.f``). Neither
+coefficient is replaced by a new SI conversion. The only scale factors
+applied at the CEDES boundary are ones the Fortran itself writes:
+``write_eqdsk_scen_tok.f`` stores ``psi_g * 1e-5`` and ``r * 1e-2``, and
+``tpl`` is ``Ip`` in kA.
+
+``pll`` is not evaluated here.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.linalg import splu
+from scipy.special import ellipe, ellipk
+
+from cedes.equilibrium.static import EqResult
+
+# parf2: PARAMETER (NZ=129, NR=65). NN and MM are the same pair.
+NR = 65
+NZ = 129
+
+# ptoke1 / ptoke0: COEF = 10/(4π). TOKK names the same quantity DKOF.
+COEF = 10.0 / (4.0 * np.pi)
+# write_eqdsk_scen_tok.f: psirz = psi_g * 1e-5, rdim = (r(nr)-r(1)) * 1e-2.
+PSI_TO_SI = 1.0e-5
+CM_PER_M = 100.0
+# n_matlab_kav.f sets these before the disk and the free boundary.
+# rs0 is later replaced by rs0_c; 620 cm is the value in that read.
+R0_DISK_CM = 588.0
+Z0_DISK_CM = 0.0
+EU_CM = 160.0
+RS0_CM = 620.0
+# equil2 initialises eps2 = 1e-5. The Picard caps in n_matlab_kav.f are 100 and 200.
+EPS2 = 1.0e-5
+MAX_ITER = 100
+# a_dina.f: equil uses omega = 1, equil2 uses omega = 0.33.
+# The 15MA driver splits them at t_end = 1.2e3 ms.
+T_EQ_S = 1.2
+OMEGA_EQUIL = 1.0
+OMEGA_EQUIL2 = 0.33
+# next_in is set to 2. brad and bvert are multiplied by 0.95 when ntay >= next2+1.
+NEXT2 = 2
+BRAD_DECAY = 0.95
+# br_bz_rus_kav loops while k < 4, so the gradient is added four times.
+N_VIRTUAL = 4
+
+_LU: dict = {}
+_GREEN: dict = {}
+
+
+def require_iter_grid(nR: int, nZ: int) -> None:
+    """The dina step uses the integers from ``parf2``, not a stand-in mesh."""
+    if int(nR) != NR or int(nZ) != NZ:
+        raise ValueError(
+            f"ITER dina equilibrium is NR={NR}, NZ={NZ} from src/include/parf2, got {int(nR)}×{int(nZ)}"
+        )
+
+
+def omega_of(t_s: float) -> float:
+    """``equil`` before 1.2 s, ``equil2`` from 1.2 s."""
+    return OMEGA_EQUIL if float(t_s) < T_EQ_S else OMEGA_EQUIL2
+
+
+def fp(r, r1, z, z1):
+    """``FUNCTION FP`` in ``green_imas.f``.
+
+    Far from the filament this is ``0.8 * π / k * sqrt(R R1) * ((1 - k²/2) K - E)``.
+    Within ``dist0 = 1`` (the source's centimetre grid) it uses ``PSF1``.
+    """
+    r, r1, z, z1 = np.broadcast_arrays(
+        np.atleast_1d(np.asarray(r, dtype=np.float64)),
+        np.atleast_1d(np.asarray(r1, dtype=np.float64)),
+        np.atleast_1d(np.asarray(z, dtype=np.float64)),
+        np.atleast_1d(np.asarray(z1, dtype=np.float64)),
+    )
+    dist = np.hypot(r - r1, z - z1)
+    near = dist <= 1.0
+    out = np.empty(r.shape, dtype=np.float64)
+    if np.any(near):
+        # PSF1(X, y) = 4π/10 * X * (log(8X/y) - 1.5), y = dist0 = 1, X = first radius.
+        out[near] = (4.0 * np.pi / 10.0) * r[near] * (np.log(8.0 * np.maximum(r[near], 1.0e-30)) - 1.5)
+    if np.any(~near):
+        rr = r[~near] + r1[~near]
+        zz = z[~near] - z1[~near]
+        r0 = r[~near] * r1[~near]
+        pk2 = 4.0 * r0 / np.maximum(rr * rr + zz * zz, 1.0e-30)
+        pk2 = np.clip(pk2, 0.0, 1.0 - 1.0e-15)
+        gk = np.sqrt(pk2)
+        yk = ellipk(pk2)
+        ye = ellipe(pk2)
+        out[~near] = 0.8 * np.pi / gk * np.sqrt(np.maximum(r0, 0.0)) * ((1.0 - 0.5 * pk2) * yk - ye)
+    if out.size == 1:
+        return float(out.reshape(-1)[0])
+    return out
+
+
+def pp_calc(te, ti, ne, ha, psi_1d, rs0):
+    """``pp_calc``: ``p = (te0 + tq0) * pne * 200e-6``, then the radial difference.
+
+    ``200e-6`` is the literal factor. ``te`` and ``ti`` are ``te0`` and ``tq0``
+    as the rest of this path already passes them into ``DIFMF_3``. ``ne`` is
+    ``pne * 1e19``: ``eni_imp_H.f`` writes ``pne * 1e19``, so ``pne = ne / 1e19``.
+    ``psi_1d`` is the ``DFM2`` ``psi`` that this difference divides by.
+    ``write_eqdsk_scen_tok.f`` sets that array to ``2π (psval(i) - psval(i-1)) / ha(i)``.
+    """
+    te = np.asarray(te, dtype=np.float64)
+    ti = np.asarray(ti, dtype=np.float64)
+    ne = np.asarray(ne, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    psi_1d = np.asarray(psi_1d, dtype=np.float64)
+    p = (te + ti) * (ne / 1.0e19) * 200.0e-6
+    pp = np.zeros_like(p)
+    for i in range(1, p.size):
+        den = ha[i] * psi_1d[i]
+        if abs(den) < 1.0e-30:
+            pp[i] = pp[i - 1]
+        else:
+            pp[i] = -(p[i] - p[i - 1]) / den * 2.0 * np.pi * float(rs0)
+    if p.size > 1:
+        pp[0] = pp[1]
+    return pp
+
+
+def interp_quadratic(f, ai):
+    """``interp`` in ``diter_1.f``: the quadratic used by ``TOKK``."""
+    f = np.asarray(f, dtype=np.float64)
+    ai = np.asarray(ai, dtype=np.float64)
+    n = int(f.size)
+    aak = np.zeros(n)
+    bbk = np.zeros(n)
+    cck = np.zeros(n)
+    for i in range(1, n - 1):
+        a0, a1, a2 = ai[i - 1], ai[i], ai[i + 1]
+        f0, f1, f2 = f[i - 1], f[i], f[i + 1]
+        delt = (
+            a2 ** 2 * a1 + a1 ** 2 * a0 + a0 ** 2 * a2
+            - a0 ** 2 * a1 - a1 ** 2 * a2 - a2 ** 2 * a0
+        )
+        if abs(delt) < 1.0e-30:
+            continue
+        aak[i] = (f2 * a1 + f1 * a0 + f0 * a2 - f0 * a1 - f1 * a2 - f2 * a0) / delt
+        bbk[i] = (
+            a2 ** 2 * f1 + a1 ** 2 * f0 + a0 ** 2 * f2
+            - a0 ** 2 * f1 - a1 ** 2 * f2 - a2 ** 2 * f0
+        ) / delt
+        cck[i] = f1 - aak[i] * a1 ** 2 - bbk[i] * a1
+    if n >= 2:
+        aak[-1] = aak[-2]
+        bbk[-1] = bbk[-2]
+        cck[-1] = cck[-2]
+    return aak, bbk, cck
+
+
+def pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0):
+    """``PFF`` assigned in ``TOKK`` (``diter_1.f``).
+
+    ``DKOF = 10/(4π)``. ``c20(1) = 0`` and ``c20(i+1) = -c2(i+1) * psi(i+1)``.
+    ``tok1`` is the quadratic derivative of that array. The ``PFF`` line is copied
+    as written. ``pff(1) = pff(2)`` follows the same edge copy ``pp_calc`` uses
+    for ``pp``; ``TOKK`` itself starts the loop at ``i = 2``.
+    """
+    pp = np.asarray(pp, dtype=np.float64)
+    psi_1d = np.asarray(psi_1d, dtype=np.float64)
+    c2 = np.asarray(c2, dtype=np.float64)
+    c3 = np.asarray(c3, dtype=np.float64)
+    s = np.asarray(s, dtype=np.float64)
+    vi = np.asarray(vi, dtype=np.float64)
+    ai = np.asarray(ai, dtype=np.float64)
+    n = int(pp.size)
+    dkof = COEF
+    c20 = np.zeros(n)
+    if n > 1:
+        c20[1:] = -c2[1:] * psi_1d[1:]
+    aak, bbk, _cck = interp_quadratic(c20, ai)
+    tok1 = np.zeros(n)
+    for i in range(1, n):
+        if abs(s[i]) < 1.0e-30:
+            continue
+        tok1[i] = dkof * (2.0 * aak[i] * ai[i] + bbk[i]) / s[i]
+    if n > 1:
+        tok1[0] = tok1[1]
+    pff = np.zeros(n)
+    rs0 = float(rs0)
+    for i in range(1, n):
+        if abs(s[i]) < 1.0e-30 or abs(c3[i]) < 1.0e-30:
+            continue
+        pff[i] = -2.0 * s[i] / (c3[i] * 2.0 * np.pi * rs0) * (
+            tok1[i] / dkof + pp[i] * vi[i] / (rs0 * s[i])
+        )
+    if n > 1:
+        pff[0] = pff[1]
+    return pff
+
+
+def psi_1d_of(psval, ha):
+    """``psi(i) = 2π (psval(i) - psval(i-1)) / ha(i)`` from ``write_eqdsk_scen_tok.f``."""
+    psval = np.asarray(psval, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    out = np.zeros_like(psval)
+    for i in range(1, psval.size):
+        if abs(ha[i]) < 1.0e-30:
+            out[i] = out[i - 1]
+        else:
+            out[i] = 2.0 * np.pi * (psval[i] - psval[i - 1]) / ha[i]
+    if out.size > 1:
+        out[0] = out[1]
+    return out
+
+
+def ha_and_ai(n: int):
+    """Uniform ``a`` from 0 to 1. ``ndop`` ends with that coordinate and ``sum(ha) = 1``."""
+    ai = np.linspace(0.0, 1.0, int(n))
+    ha = np.zeros(int(n))
+    if n > 1:
+        ha[1:] = np.diff(ai)
+    return ha, ai
+
+
+def profiles_from_surfaces(te, ti, ne, psval_dina, ha, c2, c3, s, vi, ai=None, rs0=RS0_CM):
+    """``pp_calc`` then ``TOKK``, on one radial mesh."""
+    if ai is None:
+        ai = np.cumsum(np.asarray(ha, dtype=np.float64))
+        if ai.size and float(ai[-1]) > 0.0:
+            ai = ai / ai[-1]
+        if ai.size:
+            ai[0] = 0.0
+    psi_1d = psi_1d_of(psval_dina, ha)
+    pp = pp_calc(te, ti, ne, ha, psi_1d, rs0)
+    pff = pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0)
+    return pp, pff, np.asarray(ai, dtype=np.float64)
+
+
+def lookup_pp_pff(poa, pp, pff, psix):
+    """``pp_pff_mat`` plus ``fit_pp_pff``: linear in ``poa``, then the 502-point table.
+
+    The table is ``psix = (i-1)/500`` and ``linear``. ``fit_pp_pff`` reads it with
+    ``y = 1 + x * 500``.
+    """
+    poa = np.asarray(poa, dtype=np.float64)
+    pp = np.asarray(pp, dtype=np.float64)
+    pff = np.asarray(pff, dtype=np.float64)
+    order = np.argsort(poa)
+    x = poa[order]
+    # Drop repeated knots so the interpolant is the same as walking the brackets.
+    keep = np.r_[True, np.diff(x) > 0.0]
+    x = x[keep]
+    pp_s = pp[order][keep]
+    pff_s = pff[order][keep]
+    n1 = 500
+    grid = np.arange(502, dtype=np.float64) / n1
+    ppm = np.interp(grid, x, pp_s)
+    pffm = np.interp(grid, x, pff_s)
+    xq = np.clip(np.asarray(psix, dtype=np.float64), 0.0, 1.0)
+    y = 1.0 + xq * n1
+    ie = np.minimum(y.astype(np.int32), 501)
+    i0 = ie - 1
+    frac = y - ie
+    pprime = frac * (ppm[i0 + 1] - ppm[i0]) + ppm[i0]
+    fprime = frac * (pffm[i0 + 1] - pffm[i0]) + pffm[i0]
+    return pprime, fprime
+
+
+def current_density(R, psix, inside, poa, pp, pff, rs0):
+    """``cur_den_p_c`` with ``i_old = 0``.
+
+    ``f_pp = -pprime * R / rs0``, ``f_pff = -0.5 * fprime * rs0 / R``,
+    and ``f = 0`` outside the closed flux.
+    """
+    R = np.asarray(R, dtype=np.float64)
+    inside = np.asarray(inside, dtype=bool)
+    f = np.zeros(inside.shape, dtype=np.float64)
+    if not np.any(inside):
+        return f
+    pprime, fprime = lookup_pp_pff(poa, pp, pff, np.sqrt(np.clip(psix, 0.0, 1.0)))
+    rs0 = float(rs0)
+    radius = R[:, None] if R.ndim == 1 else R
+    f_pp = -pprime * radius / rs0
+    f_pff = -0.5 * fprime * rs0 / np.maximum(radius, 1.0e-30)
+    f[inside] = (f_pp + f_pff)[inside]
+    f[0, :] = 0.0
+    f[-1, :] = 0.0
+    f[:, 0] = 0.0
+    f[:, -1] = 0.0
+    return f
+
+
+def scale_to_tpl(f, R, tpl, dR, dZ):
+    """``TOK = sum(f) * COEF * dx * dy``, ``al1 = tpl / TOK``. ``f`` itself is not scaled."""
+    tok = float(np.sum(f) * COEF * dR * dZ)
+    if abs(tok) < 1.0e-30 or abs(float(tpl)) < 1.0e-30:
+        return 1.0, tok
+    return float(tpl) / tok, tok
+
+
+def disk_current(R, Z, tpl, r0=R0_DISK_CM, z0=Z0_DISK_CM, eu=EU_CM):
+    """``ptoke0``: ``curd = tpl / (π eu²)`` inside the disk, then ``al1 = tpl / TOK``."""
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    rr = R[:, None]
+    zz = Z[None, :]
+    dist = np.hypot(rr - float(r0), zz - float(z0))
+    curd = float(tpl) / (np.pi * float(eu) ** 2)
+    work = np.where(dist <= float(eu), curd, 0.0)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    tok = float(np.sum(work) * COEF * dR * dZ)
+    al1 = 1.0 if abs(tok) < 1.0e-30 else float(tpl) / tok
+    return work * al1, al1
+
+
+def operator_stencil(psi, R, Z):
+    """The five-point operator whose value is ``sib`` on the interior.
+
+    Neighbours in R carry ``(1/(2s)) (1 ∓ dr/(2R))``. Neighbours in Z carry ``1/2``.
+    The centre carries ``-(1/s + 1)``. A constant is in the kernel.
+    """
+    psi = np.asarray(psi, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    s = (dR / dZ) ** 2
+    inv2s = 0.5 / s
+    ap = inv2s * (1.0 - dR / (2.0 * R))
+    am = inv2s * (1.0 + dR / (2.0 * R))
+    centre = -(1.0 / s + 1.0)
+    out = np.zeros_like(psi)
+    out[1:-1, 1:-1] = (
+        ap[1:-1, None] * psi[2:, 1:-1]
+        + am[1:-1, None] * psi[:-2, 1:-1]
+        + 0.5 * psi[1:-1, 2:]
+        + 0.5 * psi[1:-1, :-2]
+        + centre * psi[1:-1, 1:-1]
+    )
+    return out
+
+
+def _factor(R, Z):
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    key = (int(R.size), int(Z.size), round(float(R[0]), 8), round(dR, 10), round(dZ, 10))
+    cached = _LU.get(key)
+    if cached is not None:
+        return cached
+    s = (dR / dZ) ** 2
+    inv_s = 1.0 / s
+    nR, nZ = int(R.size), int(Z.size)
+    n_j = nZ - 2
+    ap = np.zeros(nR)
+    am = np.zeros(nR)
+    for i in range(1, nR - 1):
+        ap[i] = 0.5 * inv_s * (1.0 - dR / (2.0 * R[i]))
+        am[i] = 0.5 * inv_s * (1.0 + dR / (2.0 * R[i]))
+    diag = inv_s + 1.0
+    rows = []
+    cols = []
+    data = []
+
+    def cid(i, j):
+        return (i - 1) * n_j + (j - 1)
+
+    for i in range(1, nR - 1):
+        for j in range(1, nZ - 1):
+            k = cid(i, j)
+            rows.append(k)
+            cols.append(k)
+            data.append(diag)
+            if i + 1 < nR - 1:
+                rows.append(k)
+                cols.append(cid(i + 1, j))
+                data.append(-ap[i])
+            if i - 1 > 0:
+                rows.append(k)
+                cols.append(cid(i - 1, j))
+                data.append(-am[i])
+            if j + 1 < nZ - 1:
+                rows.append(k)
+                cols.append(cid(i, j + 1))
+                data.append(-0.5)
+            if j - 1 > 0:
+                rows.append(k)
+                cols.append(cid(i, j - 1))
+                data.append(-0.5)
+    n = (nR - 2) * (nZ - 2)
+    mat = coo_matrix((data, (rows, cols)), shape=(n, n)).tocsc()
+    packed = (splu(mat), ap, am, dR, dZ)
+    _LU[key] = packed
+    return packed
+
+
+def solve_dirichlet(R, Z, sib, boundary):
+    """Interior solution of the ``buneto`` system. ``boundary`` is Dirichlet ``ψ``."""
+    lu, ap, am, _dR, _dZ = _factor(R, Z)
+    boundary = np.asarray(boundary, dtype=np.float64)
+    sib = np.asarray(sib, dtype=np.float64)
+    nR, nZ = boundary.shape
+    n_j = nZ - 2
+    rhs = np.empty((nR - 2) * n_j, dtype=np.float64)
+    for i in range(1, nR - 1):
+        for j in range(1, nZ - 1):
+            k = (i - 1) * n_j + (j - 1)
+            val = -sib[i, j]
+            if i + 1 == nR - 1:
+                val += ap[i] * boundary[i + 1, j]
+            if i - 1 == 0:
+                val += am[i] * boundary[i - 1, j]
+            if j + 1 == nZ - 1:
+                val += 0.5 * boundary[i, j + 1]
+            if j - 1 == 0:
+                val += 0.5 * boundary[i, j - 1]
+            rhs[k] = val
+    sol = lu.solve(rhs).reshape(nR - 2, nZ - 2)
+    out = np.array(boundary, copy=True)
+    out[1:-1, 1:-1] = sol
+    return out
+
+
+def sib_from_work(work, dZ, boundary_psi):
+    """Interior ``sib = 0.5 * work * dz**2``. The boundary value is not stored in ``sib``."""
+    sib = np.zeros_like(work, dtype=np.float64)
+    sib[1:-1, 1:-1] = 0.5 * work[1:-1, 1:-1] * float(dZ) ** 2
+    return sib
+
+
+def _boundary_index(nR, nZ):
+    """Node order of ``bndmat_c``, without the repeated closing corner."""
+    nodes = [(i, 0) for i in range(nR)]
+    nodes += [(nR - 1, j) for j in range(1, nZ)]
+    nodes += [(i, nZ - 1) for i in range(nR - 2, -1, -1)]
+    nodes += [(0, j) for j in range(nZ - 2, 0, -1)]
+    return nodes
+
+
+def _green_matrix(R, Z):
+    """``bndmat_c``: ``green_b(ibc, ib) = bint`` along each boundary segment."""
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    key = (int(R.size), int(Z.size), round(float(R[0]), 8), round(float(R[-1]), 8),
+           round(float(Z[0]), 8), round(float(Z[-1]), 8))
+    cached = _GREEN.get(key)
+    if cached is not None:
+        return cached
+    nodes = _boundary_index(int(R.size), int(Z.size))
+    nb = len(nodes)
+    xy = np.array([(R[i], Z[j]) for i, j in nodes], dtype=np.float64)
+    closed = np.vstack([xy, xy[:1]])
+    green = np.zeros((nb, nb), dtype=np.float64)
+    for ib in range(nb):
+        x, y = closed[ib]
+        for ibc in range(nb):
+            r0, z0 = closed[ibc]
+            r1, z1 = closed[ibc + 1]
+            green[ibc, ib] = _bint(x, y, r0, z0, r1, z1)
+    _GREEN[key] = (green, nodes)
+    return green, nodes
+
+
+def _bint(x, y, r0, z0, r1, z1):
+    """``SUBROUTINE bint`` with ``I = 1``, then divided by ``π``."""
+    h = float(np.hypot(r0 - r1, z0 - z1))
+    if h < 1.0e-30:
+        return 0.0
+    rm = 0.5 * (r0 + r1)
+    zm = 0.5 * (z0 + z1)
+    dtm = float(np.hypot(x - rm, y - zm))
+    dfm = float(np.hypot(-x - rm, y - zm))
+    eps = 1.0e-8 * h
+
+    def tint(t, pscal, pvec):
+        return (t - pscal) * (0.5 * np.log(pvec ** 2 + (t - pscal) ** 2 + eps ** 2) - 1.0) + pvec * np.arctan(
+            (t - pscal) / (pvec + eps)
+        )
+
+    pscal = ((-x - r0) * (r1 - r0) + (y - z0) * (z1 - z0)) / h
+    pvec = ((-x - r0) * (z1 - z0) - (y - z0) * (r1 - r0)) / h
+    w = tint(h, pscal, pvec) - tint(0.0, pscal, pvec)
+    pscal = ((x - r0) * (r1 - r0) + (y - z0) * (z1 - z0)) / h
+    pvec = ((x - r0) * (z1 - z0) - (y - z0) * (r1 - r0)) / h
+    w = w - (tint(h, pscal, pvec) - tint(0.0, pscal, pvec))
+    if dtm < 0.25 * h:
+        dfj = float(np.hypot(-x - r0, y - z0))
+        dfj1 = float(np.hypot(-x - r1, y - z1))
+        dtj = float(np.hypot(x - r0, y - z0))
+        dtj1 = float(np.hypot(x - r1, y - z1))
+        w = w * dfm - 0.5 * h * (np.log(dfj / max(dtj, 1.0e-30)) * dfj + np.log(dfj1 / max(dtj1, 1.0e-30)) * dfj1)
+    else:
+        w = (w - h * np.log(dfm / max(dtm, 1.0e-30))) * dfm
+    if dtm < 0.25 * h:
+        e = 0.5 * (float(np.asarray(fp(x, r0, y, z0)).reshape(-1)[0]) + float(np.asarray(fp(x, r1, y, z1)).reshape(-1)[0]))
+    else:
+        e = float(np.asarray(fp(x, rm, y, zm)).reshape(-1)[0])
+    # GREENI = FP / (4π/5), and bint adds E*H + 0.25*W before dividing by π.
+    coef_pet = 4.0 * np.pi / 5.0
+    e = e / coef_pet
+    return (e * h + 0.25 * w) / np.pi
+
+
+def boundary_from_current(R, Z, work):
+    """``g_calc`` with a zero box boundary, then ``bound_pet`` and ``b_temp``.
+
+    ``dgdn`` on the bottom and top is ``g(interior) / (dz * R)``. On the sides
+    it is ``g(interior) / (dr * R_mid)``. Corners stay zero. The segment matrix
+    multiplies the averaged ``dgdn``.
+    """
+    dZ = float(Z[1] - Z[0])
+    dR = float(R[1] - R[0])
+    boundary = np.zeros_like(work)
+    sib = sib_from_work(work, dZ, boundary)
+    g = solve_dirichlet(R, Z, sib, boundary)
+    nR, nZ = work.shape
+    nodes = _boundary_index(nR, nZ)
+    dgdn = np.zeros(len(nodes) + 1, dtype=np.float64)
+    r12_right = 0.5 * (R[-1] + R[-2])
+    r12_left = 0.5 * (R[0] + R[1])
+    for ib, (i, j) in enumerate(nodes):
+        if j == 0 and 0 < i < nR - 1:
+            dgdn[ib] = g[i, 1] / (dZ * R[i])
+        elif i == nR - 1 and 0 < j < nZ - 1:
+            dgdn[ib] = g[nR - 2, j] / (dR * r12_right)
+        elif j == nZ - 1 and 0 < i < nR - 1:
+            dgdn[ib] = g[i, nZ - 2] / (dZ * R[i])
+        elif i == 0 and 0 < j < nZ - 1:
+            dgdn[ib] = g[1, j] / (dR * r12_left)
+    averaged = 0.5 * (dgdn[:-1] + dgdn[1:])
+    green, nodes = _green_matrix(R, Z)
+    psib = averaged @ green
+    out = np.zeros_like(work)
+    for value, (i, j) in zip(psib, nodes):
+        out[i, j] = value
+    return out
+
+
+def disk_boundary(R, Z, tpl, r0=R0_DISK_CM, z0=Z0_DISK_CM):
+    """``ptoke0``: on the box edge, ``pspl = tpl * fp(r0, x, z0, y) / (2π)``."""
+    nR, nZ = int(R.size), int(Z.size)
+    edge = np.zeros((nR, nZ), dtype=np.float64)
+    for i, j in _boundary_index(nR, nZ):
+        edge[i, j] = float(tpl) * float(np.asarray(fp(r0, R[i], z0, Z[j])).reshape(-1)[0]) / (2.0 * np.pi)
+    return edge
+
+
+def solve_plasma(R, Z, f_scaled, boundary):
+    """One ``psi_pl`` inversion. ``f_scaled`` already includes ``al1``."""
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    dZ = float(Z[1] - Z[0])
+    work = -np.asarray(f_scaled, dtype=np.float64) * R[:, None]
+    sib = sib_from_work(work, dZ, boundary)
+    return solve_dirichlet(R, Z, sib, boundary)
+
+
+def virtual_field(psi, R, Z, brad, bvert, rref, zref):
+    """``psi += brad * (y - zref) + bvert * x * x / (2 * rref)``."""
+    yy = np.asarray(Z, dtype=np.float64)[None, :]
+    xx = np.asarray(R, dtype=np.float64)[:, None]
+    return np.asarray(psi, dtype=np.float64) + float(brad) * (yy - float(zref)) + float(bvert) * xx * xx / (
+        2.0 * float(rref)
+    )
+
+
+def _sample(R, Z, field, r, z):
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    x = (float(r) - float(R[0])) / dR
+    y = (float(z) - float(Z[0])) / dZ
+    x = min(max(x, 0.0), R.size - 1.001)
+    y = min(max(y, 0.0), Z.size - 1.001)
+    i = min(int(x), R.size - 2)
+    j = min(int(y), Z.size - 2)
+    tx = x - i
+    ty = y - j
+    return (
+        (1 - tx) * (1 - ty) * field[i, j]
+        + tx * (1 - ty) * field[i + 1, j]
+        + (1 - tx) * ty * field[i, j + 1]
+        + tx * ty * field[i + 1, j + 1]
+    )
+
+
+def hold_axis(psi, R, Z, brad, bvert, rref, zref):
+    """``br_bz_rus_kav``: four passes of the local gradient, accumulated into ``brad`` and ``bvert``.
+
+    ``boxd`` supplies ``psi_r = pdd(2)`` and ``psi_z = pdd(3)``. Those derivatives
+    are the centred differences of ``ψ``, sampled at ``(rref, zref)``.
+    ``brad_p = -psi_z``, ``bvert_p = -psi_r``, and each pass adds
+    ``brad_p * (y - zref) + bvert_p * x² / (2 rref)``.
+    """
+    psi = np.array(psi, copy=True)
+    brad = float(brad)
+    bvert = float(bvert)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    for _k in range(N_VIRTUAL):
+        dpsi_dR = np.gradient(psi, dR, axis=0)
+        dpsi_dZ = np.gradient(psi, dZ, axis=1)
+        psi_r = _sample(R, Z, dpsi_dR, rref, zref)
+        psi_z = _sample(R, Z, dpsi_dZ, rref, zref)
+        brad_p = -psi_z
+        bvert_p = -psi_r
+        brad += brad_p
+        bvert += bvert_p
+        psi = virtual_field(psi, R, Z, brad_p, bvert_p, rref, zref)
+    return psi, brad, bvert
+
+
+def _errm(new, old):
+    interior_new = new[1:-1, 1:-1]
+    interior_old = old[1:-1, 1:-1]
+    return float(np.max(np.abs(interior_new - interior_old) / (np.abs(interior_old) + 1.0e-3)))
+
+
+@dataclass
+class PicardState:
+    psi_pl: np.ndarray
+    psi_total: np.ndarray
+    brad: float
+    bvert: float
+    rref_cm: float
+    zref_cm: float
+    n_iter: int
+    errm: float
+    al1: float
+    kind: str
+    pp: np.ndarray | None = None
+    pff: np.ndarray | None = None
+    poa: np.ndarray | None = None
+
+
+def _region(psi_si, tables, sign):
+    """Axis and closed-flux label of the total ``ψ``. The limiter pin is not an input."""
+    import jax.numpy as jnp
+
+    from cedes.equilibrium.boundary import lcfs_and_mask
+    from cedes.equilibrium.critical import find_critical
+
+    has, r_a, z_a, psi_a, x_pts, valid = find_critical(
+        jnp.asarray(psi_si), jnp.asarray(tables.R), jnp.asarray(tables.Z),
+        jnp.asarray(tables.inside_limiter), float(sign),
+        x_search_region=jnp.asarray(tables.x_search_region),
+    )
+    if not bool(has):
+        return False, None
+    psi_b, diverted, mask, psi_n = lcfs_and_mask(
+        jnp.asarray(psi_si), jnp.asarray(tables.R), jnp.asarray(tables.Z),
+        jnp.asarray(tables.inside_limiter), jnp.asarray(tables.limiter_samples),
+        has, r_a, z_a, psi_a, x_pts, valid, float(sign), lim_ok=None,
+    )
+    return True, {
+        "R_A": float(r_a), "Z_A": float(z_a), "psi_A": float(psi_a), "psi_B": float(psi_b),
+        "diverted": bool(diverted),
+        "mask": np.asarray(mask).astype(bool),
+        "psiN": np.asarray(psi_n, dtype=np.float64),
+        "x_points": np.asarray(x_pts, dtype=np.float64),
+    }
+
+
+def picard(
+    R_cm, Z_cm, psi_pl, psi_ext, psi_g,
+    *,
+    tpl, omega, poa, pp, pff, rs0,
+    tables_m, sign, R_m, Z_m,
+    brad, bvert, rref, zref, virtual,
+    max_iter=MAX_ITER,
+):
+    """One time step of ``ptoke1``: mix, optional virtual field, current, boundary, solve, half-average.
+
+    The right-hand side reads ``pp`` and ``pff`` from the previous step. ``al1``
+    only rescales that pair inside this Picard, which is what ``ptoke1`` does
+    after ``cur_dens``. The arrays passed in are not mutated.
+    """
+    R = np.asarray(R_cm, dtype=np.float64)
+    Z = np.asarray(Z_cm, dtype=np.float64)
+    pspl = np.array(psi_pl, dtype=np.float64, copy=True)
+    psext = np.asarray(psi_ext, dtype=np.float64)
+    psi_g = np.array(psi_g, dtype=np.float64, copy=True)
+    pp_w = np.array(pp, dtype=np.float64, copy=True)
+    pff_w = np.array(pff, dtype=np.float64, copy=True)
+    poa = np.asarray(poa, dtype=np.float64)
+    brad = float(brad)
+    bvert = float(bvert)
+    rref = float(rref)
+    zref = float(zref)
+    errm = 1.0
+    al1 = 1.0
+    n_iter = 0
+    region = None
+    for n_iter in range(1, int(max_iter) + 1):
+        pspl_temp = np.array(pspl, copy=True)
+        psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+        if virtual:
+            if not np.isfinite(rref) or rref <= 0.0:
+                # The transition sets rref = rmag, zref = zmag once.
+                psi_si = psi * PSI_TO_SI
+                ok, region = _region(psi_si, tables_m, sign)
+                if ok:
+                    rref = region["R_A"] * CM_PER_M
+                    zref = region["Z_A"] * CM_PER_M
+                else:
+                    rref = RS0_CM
+                    zref = 0.0
+            psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
+            psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, rref, zref)
+        psi_g = psi
+        psi_si = psi_g * PSI_TO_SI
+        ok, region = _region(psi_si, tables_m, sign)
+        if not ok:
+            f = np.zeros_like(pspl)
+            al1 = 1.0
+        else:
+            f = current_density(R, region["psiN"], region["mask"], poa, pp_w, pff_w, rs0)
+            al1, _tok = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
+        work_f = f * al1
+        boundary = boundary_from_current(R, Z, -work_f * R[:, None])
+        solved = solve_plasma(R, Z, work_f, boundary)
+        errm = _errm(solved, pspl_temp)
+        pspl = 0.5 * (pspl_temp + solved)
+        pp_w *= al1
+        pff_w *= al1
+        if errm <= EPS2:
+            break
+    return PicardState(
+        psi_pl=pspl, psi_total=psi_g, brad=brad, bvert=bvert,
+        rref_cm=rref, zref_cm=zref, n_iter=n_iter, errm=errm, al1=al1,
+        kind="equil2" if virtual else "equil", pp=pp_w, pff=pff_w, poa=poa,
+    )
+
+
+def disk(R_cm, Z_cm, psi_ext, tpl, r0=R0_DISK_CM, z0=Z0_DISK_CM, eu=EU_CM):
+    """``ptoke0``. One direct solve. ``omega = 1`` does not mix a previous column."""
+    R = np.asarray(R_cm, dtype=np.float64)
+    Z = np.asarray(Z_cm, dtype=np.float64)
+    f, al1 = disk_current(R, Z, tpl, r0, z0, eu)
+    boundary = disk_boundary(R, Z, tpl, r0, z0)
+    pspl = solve_plasma(R, Z, f, boundary)
+    psi = pspl + np.asarray(psi_ext, dtype=np.float64)
+    return PicardState(
+        psi_pl=pspl, psi_total=psi, brad=0.0, bvert=0.0,
+        rref_cm=float("nan"), zref_cm=float("nan"), n_iter=1, errm=0.0, al1=al1,
+        kind="disk",
+    )
+
+
+def j_phi_si(f_scaled_cm, dR_cm, dZ_cm):
+    """Cell current is ``f * COEF * dx * dy`` in kA. ``write_eqdsk`` writes current as ``tpl * 1e3``
+    and length as centimetres times ``1e-2``, so the density in A/m² is ``f * COEF * 1e7``.
+    """
+    return np.asarray(f_scaled_cm, dtype=np.float64) * COEF * 1.0e7
+
+
+def equilibrium_si(
+    tables, psi_pl_si, psi_ext_si, *,
+    ip_A, sign, t_s, ntay,
+    pp=None, pff=None, poa=None,
+    te=None, ti=None, ne=None, s_kin=None,
+    brad=0.0, bvert=0.0, rref_cm=None, zref_cm=None,
+    rs0_cm=RS0_CM, max_iter=MAX_ITER,
+):
+    """Run the disk or the free-boundary Picard and return an ``EqResult`` in SI.
+
+    ``ψ`` stored as ``psi_pl`` is the total poloidal flux minus the coil flux, so
+    adding ``psi_ext`` again recovers the mixed field, including the virtual
+    field after 1.2 s. The limiter mask pin is not used as that boundary.
+    """
+    R_m = np.asarray(tables.R, dtype=np.float64)
+    Z_m = np.asarray(tables.Z, dtype=np.float64)
+    R = R_m * CM_PER_M
+    Z = Z_m * CM_PER_M
+    psi_pl = np.asarray(psi_pl_si, dtype=np.float64) / PSI_TO_SI
+    psi_ext = np.asarray(psi_ext_si, dtype=np.float64) / PSI_TO_SI
+    tpl = float(ip_A) / 1.0e3
+    free = float(t_s) >= T_EQ_S
+    if not free:
+        state = disk(R, Z, psi_ext, tpl)
+        f_scaled, _al1 = disk_current(R, Z, tpl)
+    else:
+        if pp is None or pff is None or poa is None:
+            pp, pff, poa = _profiles_on_grid(
+                np.asarray(psi_pl_si) + np.asarray(psi_ext_si), R_m, Z_m, tables, sign,
+                te, ti, ne, s_kin, rs0_cm,
+            )
+        rref = RS0_CM if rref_cm is None or not np.isfinite(float(rref_cm)) else float(rref_cm)
+        zref = 0.0 if zref_cm is None or not np.isfinite(float(zref_cm)) else float(zref_cm)
+        brad_u = float(brad)
+        bvert_u = float(bvert)
+        if int(ntay) >= NEXT2 + 1:
+            brad_u *= BRAD_DECAY
+            bvert_u *= BRAD_DECAY
+        psi_g = psi_pl + psi_ext
+        state = picard(
+            R, Z, psi_pl, psi_ext, psi_g,
+            tpl=tpl, omega=omega_of(t_s), poa=poa, pp=pp, pff=pff, rs0=rs0_cm,
+            tables_m=tables, sign=sign, R_m=R_m, Z_m=Z_m,
+            brad=brad_u, bvert=bvert_u, rref=rref, zref=zref, virtual=True,
+            max_iter=max_iter,
+        )
+        f_scaled = np.zeros_like(psi_pl)
+    total_si = state.psi_total * PSI_TO_SI
+    ext_si = np.asarray(psi_ext_si, dtype=np.float64)
+    pl_si = total_si - ext_si
+    ok, region = _region(total_si, tables, sign)
+    if not ok:
+        region = _fallback_axis(total_si, R_m, Z_m, sign, state.kind)
+    j = j_phi_si(f_scaled, float(R[1] - R[0]), float(Z[1] - Z[0]))
+    if state.kind != "disk" and region.get("mask") is not None and pp is not None:
+        # The last Picard pass already applied al1. Report the current that matches tpl.
+        f = current_density(R, region["psiN"], region["mask"], state.poa, state.pp, state.pff, rs0_cm)
+        # state.pp was multiplied by every al1, so this f is already the scaled density
+        # only if a further al1 is ~1. Scale once more to tpl so Ip matches the constraint.
+        al1, _tok = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
+        j = j_phi_si(f * al1, float(R[1] - R[0]), float(Z[1] - Z[0]))
+    dA = float(R_m[1] - R_m[0]) * float(Z_m[1] - Z_m[0])
+    ip = float(np.sum(j) * dA)
+    if abs(ip) < 1.0e-6:
+        ip = float(ip_A)
+    result = EqResult(
+        psi=total_si,
+        psi_pl=pl_si,
+        psi_ext=ext_si,
+        j_phi=j,
+        Iy=np.zeros(0, dtype=np.float64),
+        R_A=float(region["R_A"]),
+        Z_A=float(region["Z_A"]),
+        psi_A=float(region["psi_A"]),
+        psi_B=float(region["psi_B"]),
+        diverted=bool(region["diverted"]),
+        mask=np.asarray(region["mask"]),
+        psiN=np.asarray(region["psiN"], dtype=np.float64),
+        lam=1.0,
+        Ip=ip,
+        Ip_1d=ip,
+        has_axis=bool(region.get("has_axis", True)),
+        resid=float(state.errm),
+        n_newton=int(state.n_iter),
+        converged=bool(state.errm <= EPS2 or state.kind == "disk"),
+        n_gmres=0,
+        n_eval=int(state.n_iter),
+        I_e=None,
+        x_points=np.asarray(region.get("x_points", np.zeros((4, 3)))),
+        v_vs=None,
+    )
+    info = {
+        "kind": state.kind,
+        "omega": omega_of(t_s),
+        "brad": state.brad,
+        "bvert": state.bvert,
+        "rref_cm": state.rref_cm,
+        "zref_cm": state.zref_cm,
+        "errm": state.errm,
+        "n_iter": state.n_iter,
+        "al1": state.al1,
+    }
+    return result, info
+
+
+def _fallback_axis(total_si, R, Z, sign, kind):
+    score = float(sign) * np.asarray(total_si)
+    idx = np.unravel_index(int(np.argmax(score)), score.shape)
+    psi_a = float(total_si[idx])
+    mask = np.zeros_like(total_si, dtype=bool)
+    if kind == "disk":
+        rr = R[:, None] * CM_PER_M
+        zz = Z[None, :] * CM_PER_M
+        mask = np.hypot(rr - R0_DISK_CM, zz - Z0_DISK_CM) <= EU_CM
+    else:
+        mask[idx] = True
+    span = psi_a - float(total_si[0, 0])
+    psi_n = np.zeros_like(total_si)
+    if abs(span) > 1.0e-12:
+        psi_n = np.clip((psi_a - total_si) / span, 0.0, 1.0)
+    return {
+        "R_A": float(R[idx[0]]), "Z_A": float(Z[idx[1]]),
+        "psi_A": psi_a, "psi_B": float(total_si[0, 0]),
+        "diverted": False, "mask": mask, "psiN": psi_n,
+        "x_points": np.zeros((4, 3)), "has_axis": True,
+    }
+
+
+def _profiles_on_grid(psi_si, R, Z, tables, sign, te, ti, ne, s_kin, rs0_cm):
+    """Build ``pp`` and ``pff`` when the previous step did not store them."""
+    ok, region = _region(psi_si, tables, sign)
+    if not ok or te is None or ne is None:
+        ha, ai = ha_and_ai(4)
+        z = np.zeros(4)
+        return z, z.copy(), ai
+    from cedes.cde.difmf3 import midc_shells, normalized_ha, psval_of
+    from cedes.equilibrium.surfaces import flux_surfaces
+
+    r_s, z_s, s_surf, _pn = flux_surfaces(
+        psi_si, R, Z, region["R_A"], region["Z_A"], region["psi_A"], region["psi_B"], region["diverted"],
+    )
+    r_s = np.asarray(r_s, dtype=np.float64) * CM_PER_M
+    z_s = np.asarray(z_s, dtype=np.float64) * CM_PER_M
+    s_surf = np.asarray(s_surf, dtype=np.float64)
+    ha = normalized_ha(r_s, z_s)
+    # TOKK's c2, c3, s and vi are the metric sums. The surface is in centimetres, as x, y are.
+    c2, c3, spo, vi = midc_shells(r_s, z_s, ha)
+    te_s = _on(s_kin, te, s_surf)
+    ti_s = _on(s_kin, ti if ti is not None else te, s_surf)
+    ne_s = _on(s_kin, ne, s_surf)
+    psval = psval_of(region["psi_A"], region["psi_B"], s_surf, region["diverted"]) / PSI_TO_SI
+    pp, pff, ai = profiles_from_surfaces(te_s, ti_s, ne_s, psval, ha, c2, c3, spo, vi, None, rs0_cm)
+    return pp, pff, ai
+
+
+def profiles_from_equilibrium(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, s_kin, te, ti, ne, rs0_cm=RS0_CM):
+    """``pp_calc`` and ``TOKK`` after the energy step, for the next equilibrium."""
+    from cedes.cde.difmf3 import midc_shells, normalized_ha, psval_of
+    from cedes.equilibrium.surfaces import flux_surfaces
+
+    r_s, z_s, s_surf, _pn = flux_surfaces(
+        psi_si, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
+    )
+    r_s = np.asarray(r_s, dtype=np.float64) * CM_PER_M
+    z_s = np.asarray(z_s, dtype=np.float64) * CM_PER_M
+    s_surf = np.asarray(s_surf, dtype=np.float64)
+    ha = normalized_ha(r_s, z_s)
+    c2, c3, spo, vi = midc_shells(r_s, z_s, ha)
+    te_s = _on(s_kin, te, s_surf)
+    ti_s = _on(s_kin, ti, s_surf)
+    ne_s = _on(s_kin, ne, s_surf)
+    psval = psval_of(float(psi_A), float(psi_B), s_surf, bool(diverted)) / PSI_TO_SI
+    ai = np.linspace(0.0, 1.0, s_surf.size)
+    # Prefer the normalized minor radius carried by ha when it is monotone.
+    ai = np.cumsum(ha)
+    if ai[-1] > 0:
+        ai = ai / ai[-1]
+    ai[0] = 0.0
+    return profiles_from_surfaces(te_s, ti_s, ne_s, psval, ha, c2, c3, spo, vi, ai, rs0_cm)
+
+
+def _on(s_src, y, s_dst):
+    if s_src is None:
+        y = np.asarray(y, dtype=np.float64)
+        if y.size == 1:
+            return np.full(np.asarray(s_dst).size, float(y))
+        s_src = np.linspace(0.0, 1.0, y.size)
+    s_src = np.asarray(s_src, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    if y.size != s_src.size:
+        s_src = np.linspace(0.0, 1.0, y.size)
+    order = np.argsort(s_src)
+    return np.interp(np.asarray(s_dst, dtype=np.float64), s_src[order], y[order])

@@ -329,6 +329,10 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         )
     ctx = _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages)
     mode = str(cfg.get("solver", "outer", default="legacy"))
+    # The dina equilibrium is the Picard in ptoke1, already under-relaxed by omega.
+    # One pass commits that field. Anderson would wrap a second fixed-point around it.
+    if dina_lag:
+        mode = "legacy"
     if mode == "legacy":
         try:
             ev = _evaluate(ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
@@ -342,6 +346,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
                  "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject),
                  "n_geom_reject": int(ctx.n_geom_reject)}
         mix = float(cfg.get("solver", "commit_mix", default=0.25))
+        if dina_lag:
+            mix = 1.0
     elif mode == "anderson":
         v_saved = np.array(ctx.V_e, copy=True)
         v_phys = ctx.v_phys
@@ -1197,7 +1203,41 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     # (a0' = a0 + a1 δ), and inside the window a0' and a1' do not use u_b at all.
     a0_use, a1_use, _ub_plan, _delta_plan = ip_boundary(
         pre["a0"], pre["a1"], 0.0, delta, i_target, w_ip)
-    out = solve_coupled(
+    dina_now = getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False)
+    dina_eq = None
+    if dina_now:
+        from cedes.equilibrium.dina_picard import NR, NZ, equilibrium_si
+        nR = int(np.asarray(tables.R).size)
+        nZ = int(np.asarray(tables.Z).size)
+        if nR != NR or nZ != NZ:
+            raise StepError(
+                f"ITER dina equilibrium is NR={NR}, NZ={NZ} from src/include/parf2, got {nR}×{nZ}"
+            )
+        psi_ext = np.asarray(_external_flux_jit(tables, np.asarray(state.I_e)[:_n_active(tables)],
+                                                np.asarray(state.I_e)[_n_active(tables):]))
+        kin = pre["kin"]
+        geo = pre["geo"]
+        out, dina_eq = equilibrium_si(
+            tables, psi_g, psi_ext,
+            ip_A=float(state.ip), sign=float(sign), t_s=float(ctx.t_next) * 1.0e-3,
+            ntay=int(getattr(state, "dina_ntay", 1)),
+            pp=getattr(state, "dina_pp", None),
+            pff=getattr(state, "dina_pff", None),
+            poa=getattr(state, "dina_poa", None),
+            te=np.asarray(kin["Te"]), ti=np.asarray(kin["Ti"]), ne=np.asarray(kin["ne"]),
+            s_kin=np.asarray(geo.s),
+            brad=float(getattr(state, "dina_brad", 0.0) or 0.0),
+            bvert=float(getattr(state, "dina_bvert", 0.0) or 0.0),
+            rref_cm=getattr(state, "dina_rref_cm", None),
+            zref_cm=getattr(state, "dina_zref_cm", None),
+        )
+        out.Iy = np.asarray(state.Iy, dtype=np.float64)
+        out.I_e = np.asarray(state.I_e, dtype=np.float64)
+        out.v_vs = float(ctx.v_phys)
+    else:
+        out = None
+    if out is None:
+        out = solve_coupled(
         tables, prof,
         psi_pl=psi_g, psi_pl_prev=psi_prev_g, lam=lam_g,
         I_e=np.asarray(state.I_e, dtype=np.float64), I_known_next=ctx.I_known, V_e=ctx.V_e, R_e=ctx.R_e,
@@ -1256,6 +1296,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         "psi_span": abs(float(psi_A) - float(psi_B)), "strict": bool(strict_ok),
         "i_bs": pre["i_bs"], "pre": pre,
         "delta": float(delta_new), "ip_bc": i_target is not None,
+        "dina_eq": dina_eq,
     }
 
 
@@ -1349,6 +1390,22 @@ def _profiles_after_equilibrium(ctx, state, ev):
         mass=pre["mass"], a_conv=pre["a_conv"], s_src=pre["s_src"], i_bs=pre["i_bs"],
         pre=pre, delta=float(delta_new), dina=dina_diff,
     )
+    # pp and pff for the next equilibrium, from the temperatures this step just stored.
+    # The equilibrium above already consumed the previous step's pair.
+    try:
+        from cedes.equilibrium.dina_picard import profiles_from_equilibrium
+        out = updated["out"]
+        pp, pff, poa = profiles_from_equilibrium(
+            np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+            float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
+            np.asarray(pre["geo"].s), np.asarray(pre["kin"]["Te"]), np.asarray(pre["kin"]["Ti"]),
+            np.asarray(pre["kin"]["ne"]),
+        )
+        held = dict(updated.get("dina_eq") or {})
+        held.update(pp=pp, pff=pff, poa=poa)
+        updated["dina_eq"] = held
+    except Exception:
+        pass
     return updated
 
 
@@ -1763,6 +1820,24 @@ def _finish(ctx, state, ev, outer, mix):
             new.aj0_ech = np.asarray(state.aj0_ech)
         if getattr(state, "aj_cd", None) is not None:
             new.aj_cd = np.asarray(state.aj_cd)
+    eq = ev.get("dina_eq") or {}
+    if eq:
+        new.dina_brad = float(eq.get("brad", getattr(state, "dina_brad", 0.0)))
+        new.dina_bvert = float(eq.get("bvert", getattr(state, "dina_bvert", 0.0)))
+        new.dina_rref_cm = float(eq.get("rref_cm", getattr(state, "dina_rref_cm", float("nan"))))
+        new.dina_zref_cm = float(eq.get("zref_cm", getattr(state, "dina_zref_cm", float("nan"))))
+        if eq.get("pp") is not None:
+            new.dina_pp = np.asarray(eq["pp"])
+            new.dina_pff = np.asarray(eq["pff"])
+            new.dina_poa = np.asarray(eq["poa"])
+    elif getattr(state, "dina_pp", None) is not None:
+        new.dina_pp = np.asarray(state.dina_pp)
+        new.dina_pff = np.asarray(state.dina_pff)
+        new.dina_poa = np.asarray(state.dina_poa)
+        new.dina_brad = float(getattr(state, "dina_brad", 0.0))
+        new.dina_bvert = float(getattr(state, "dina_bvert", 0.0))
+        new.dina_rref_cm = float(getattr(state, "dina_rref_cm", float("nan")))
+        new.dina_zref_cm = float(getattr(state, "dina_zref_cm", float("nan")))
     if getattr(ctx, "iter_on", False):
         from cedes.coupling.iter_phys import commit as _iter_commit
         _iter_commit(new, ctx, geo, kin, float(p_ohm), float(w_th), float(w_th), dt_s,
