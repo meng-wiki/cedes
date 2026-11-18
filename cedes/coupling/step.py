@@ -1297,6 +1297,10 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     # near ||F||/sqrt(n) ~ 1e-5. Strict convergence is 1e-8; a stall at or
     # below 2.5e-5 is still a usable step (one boundary cell of flux).
     strict_ok = out.has_axis and np.isfinite(out.Ip) and (out.converged or rms <= 2.5e-5)
+    if dina_eq is not None:
+        # ptoke1 does not abort the discharge when errm stays above eps2.
+        # Z_A is still the spoint axis, and the vertical check still applies.
+        strict_ok = bool(out.has_axis) and np.isfinite(float(out.Ip))
     if not (strict_ok or inexact):
         raise _NotAccepted(
             f"equilibrium did not converge (resid {out.resid:.3e}, "

@@ -637,11 +637,24 @@ def spoint_axis(psi, R, Z, r_seed, z_seed):
     z = float(z_seed)
     xerr0 = 0.0
     yerr0 = 0.0
-    value = _sample(R, Z, np.asarray(psi), r, z)
+    psi = np.asarray(psi, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    dpsi_dR = np.gradient(psi, dR, axis=0)
+    dpsi_dZ = np.gradient(psi, dZ, axis=1)
+    d2_rdz = np.gradient(dpsi_dR, dZ, axis=1)
+    d2_r = np.gradient(dpsi_dR, dR, axis=0)
+    d2_z = np.gradient(dpsi_dZ, dZ, axis=1)
+    value = _sample(R, Z, psi, r, z)
     for _jj in range(100):
         if r <= float(R[1]) or r >= float(R[-2]) or z <= float(Z[1]) or z >= float(Z[-2]):
             break
-        value, fr, fz, frz, frr, fzz = _boxd(psi, R, Z, r, z)
+        value = _sample(R, Z, psi, r, z)
+        fr = _sample(R, Z, dpsi_dR, r, z)
+        fz = _sample(R, Z, dpsi_dZ, r, z)
+        frz = _sample(R, Z, d2_rdz, r, z)
+        frr = _sample(R, Z, d2_r, r, z)
+        fzz = _sample(R, Z, d2_z, r, z)
         det = frr * fzz - frz * frz
         if abs(det) < 1.0e-15:
             break
@@ -807,6 +820,68 @@ def _region_from_axis(psi_si, tables, sign, r_m, z_m, psi_a):
     }
 
 
+def _column_mask(psi, R, Z, inside, r_a, z_a, sign):
+    """Limiter column around ``(r_a, z_a)`` without the global X-point search.
+
+    ``ψ_B`` is the limiter sample whose ray from the axis stays monotonic.
+    The mask is the connected set of limiter cells on the axis side of that
+    value. This is the inner Picard label; the reported boundary is still
+    ``lcfs_and_mask``.
+    """
+    psi = np.asarray(psi, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    inside = np.asarray(inside) > 0.5
+    sign = float(sign)
+    psi_a = _sample(R, Z, psi, r_a, z_a)
+    i = int(np.argmin(np.abs(R - float(r_a))))
+    j = int(np.argmin(np.abs(Z - float(z_a))))
+    i = min(max(i, 1), R.size - 2)
+    j = min(max(j, 1), Z.size - 2)
+    psi_b = psi_a
+    eroded = inside.copy()
+    eroded[1:-1, 1:-1] = (
+        inside[1:-1, 1:-1]
+        & inside[:-2, 1:-1] & inside[2:, 1:-1]
+        & inside[1:-1, :-2] & inside[1:-1, 2:]
+    )
+    ring = inside & ~eroded
+    if np.any(ring):
+        scored = np.where(ring, sign * psi, -1.0e30)
+        psi_b = float(sign * np.max(scored))
+        if sign * (psi_a - psi_b) < 0.0:
+            # The ring is not on the closed side of this axis. Keep a
+            # neighbourhood so the column current is not identically zero.
+            psi_b = float(psi[i, j])
+            ring_local = np.zeros_like(inside)
+            ring_local[max(i - 2, 0):i + 3, max(j - 2, 0):j + 3] = True
+            ring = ring_local & inside
+            if np.any(ring):
+                psi_b = float(sign * np.min(sign * psi[ring]))
+    eligible = inside & (sign * (psi - psi_b) >= -1.0e-9 * max(abs(psi_a), 1.0))
+    mask = np.zeros(psi.shape, dtype=bool)
+    if eligible[i, j]:
+        stack = [(i, j)]
+        mask[i, j] = True
+        while stack:
+            ii, jj = stack.pop()
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ni = ii + di
+                nj = jj + dj
+                if ni < 0 or nj < 0 or ni >= mask.shape[0] or nj >= mask.shape[1]:
+                    continue
+                if mask[ni, nj] or not eligible[ni, nj]:
+                    continue
+                mask[ni, nj] = True
+                stack.append((ni, nj))
+    den = psi_b - psi_a
+    if abs(den) < 1.0e-30:
+        den = 1.0e-30
+    psi_n = np.clip((psi - psi_a) / den, 0.0, 1.0)
+    psi_n = np.where(mask, psi_n, 1.0)
+    return mask, psi_n, float(psi_b)
+
+
 def picard(
     R_cm, Z_cm, psi_pl, psi_ext, psi_g,
     *,
@@ -851,15 +926,17 @@ def picard(
             psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
             psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, rref, zref)
         psi_g = psi
-        psi_si = psi_g * PSI_TO_SI
         # The current is built on the spoint axis. A global O-point of the
         # coil field is not the column.
-        axis_r, axis_z, axis_psi = follow_axis(psi_g, R, Z, seed_r, seed_z, EU_CM)
+        axis_r, axis_z, _axis_psi = follow_axis(psi_g, R, Z, seed_r, seed_z, EU_CM)
         seed_r, seed_z = axis_r, axis_z
-        region = _region_from_axis(
-            psi_si, tables_m, sign, axis_r / CM_PER_M, axis_z / CM_PER_M, axis_psi * PSI_TO_SI,
+        # The reported separatrix is built once, after this loop. The pass
+        # itself only needs the column that cur_dens integrates.
+        col_mask, col_psi_n, _col_b = _column_mask(
+            psi_g, R, Z, tables_m.inside_limiter, axis_r, axis_z, sign,
         )
-        ok = bool(np.any(region["mask"]))
+        region = {"mask": col_mask, "psiN": col_psi_n}
+        ok = bool(np.any(col_mask))
         if not ok:
             f = np.zeros_like(pspl)
             al1 = 1.0
@@ -949,7 +1026,9 @@ def equilibrium_si(
             tpl=tpl, omega=omega_of(t_s), poa=poa, pp=pp, pff=pff, rs0=rs0_cm,
             tables_m=tables, sign=sign, R_m=R_m, Z_m=Z_m,
             brad=brad_u, bvert=bvert_u, rref=rref, zref=zref, virtual=True,
-            max_iter=max_iter,
+            # ptoke1 is called again while it1 ≠ 0, at most 20 times, and the
+            # time step continues with the last column.
+            max_iter=min(int(max_iter), 20),
         )
         f_scaled = np.zeros_like(psi_pl)
     total_si = state.psi_total * PSI_TO_SI
