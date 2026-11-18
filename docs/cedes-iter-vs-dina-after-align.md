@@ -1,6 +1,6 @@
 # CEDES for ITER 和这一版 DINA：算法还差什么
 
-写给 Meng。任务 CD-158。对照的是已经推送到 `cursor/cedes-iter-dina-align-21c9` 的 `ca2858f261d6f58a00b69ad3198d81144d64835c`，不是工作区里还没提交的改动。零维 `en_01` 和锯齿都还没改完，下面不把它们写成已经对齐。
+写给 Meng。任务 CD-158。对照的是 `cursor/cedes-iter-dina-align-21c9` 的 `a4ba8eae8188da1ebf0e4c9e0e9b7cb025d29281`。平衡、电流扩散、一维能量和密度在 `ca2858f` 已经推送。锯齿和零维功率项是后面两笔提交，写在本文末两节，不提前算进前面的「已经相同」。
 
 只比算法，不含控制器。DINA 一侧是 `DINA-IMAS-standalone-workflow` 里 15MA 这条路径：`a_dina.f` 在 `tt ≤ 3500` ms 调用 `equil`（`n_matlab_kav.f`），`tt > 3500` ms 调用 `equil2`（`n_matlab_kav2.f`）。CEDES 一侧只看 `ramp_model: dina`。EXL-50U 的求解器没有改。
 
@@ -29,9 +29,9 @@ CEDES 已推送的 dina 路径，`advance` 里是：
 2. 平衡之后才跑一维 `ENERGY`，再跑 `DIFMF_3`。新的 Te、Ti、极向磁通留给下一步。
 3. 1.2 s 以前的主循环不进这个二维步进，只跑 `step_zerod_dina`。1.2 s 有一次静态平衡交接，用的是原来的 CEDES 求解，不是 `ptoke0`。
 4. 1.2 s 到 3.5 s，二维步进已经在跑，平衡吃的温度却是 `step_zerod_dina` 铺成的剖面（`phase_c`）。同一步后面仍会解一维 `ENERGY`，但下一步平衡在 3.5 s 之前不会拿这组 Te。3.5 s 之后平衡才改用上一拍 `ENERGY` 写下的 Te。
-5. 3.5 s 以前，二维步进结束之后还会再跑一次 `step_zerod_dina`，结果记在 `zd_te` 这一类量上，供下一拍 `phase_c` 使用。
+5. 3.5 s 以前，二维步进结束之后还会再跑一次 `step_zerod_dina`，结果记在 `zd_te` 这一类量上，供下一拍 `phase_c` 使用。这一步的功率项已经改成 `en_01_c` 里正在执行的式子，见文末。粒子矩阵和每个时间步三次调用仍没搬。
 
-所以调用顺序在 3.5 s 以后和 DINA 的「先平衡，再用上一拍剖面做能量和扩散」一致。3.5 s 以前 DINA 的温度是 `en_01`，CEDES 的平衡吃的是 `step_zerod_dina`。这两套零维还没有逐项对过。
+所以调用顺序在 3.5 s 以后和 DINA 的「先平衡，再用上一拍剖面做能量和扩散」一致。3.5 s 以前 DINA 的温度来自 `en_01`。CEDES 的平衡吃的是 `step_zerod_dina` 铺开的剖面；功率项按 `en_01_c`，整段零维还不是那个子程序。
 
 ## 已经相同的
 
@@ -55,7 +55,7 @@ CEDES 已推送的 dina 路径，`advance` 里是：
 
 ## 仍然不同的
 
-3.5 s 前的零维。DINA 的 `equil` 跑 `en_01`。CEDES 跑的是 `step_zerod_dina`：Bohm 和 ITER-98L 混合的约束时间、韧致辐射、杂质线辐射、电子–离子交换，欧姆功率可以来自电阻公式，也可以来自二维步进交下来的 `p_ohm`。和 `en_01` 里欧姆、电荷交换、电离、辐射、ECH、环电压是不是同一组式子，这次没有逐项比完，所以不能写成已经相同。`en_01` 的代码也还没接到这条路径上。
+3.5 s 前的零维，功率项已经按 `en_01_c` 改过，整段子程序没有换上。见文末。改之前 CEDES 用的是 Bohm 时间加杂质线辐射，欧姆功率还可以直接用二维步进的 `p_ohm`。
 
 1.2 s 以前没有二维圆盘。DINA 从一开始就在 `equil` 里解 `ptoke0`。CEDES 在 1.2 s 以前只有零维；1.2 s 那一次静态平衡是原来的交接求解，不是 `ptoke0`。1.2 s 之后的时间步才进 Picard。圆盘分支写在 `equilibrium_si` 里，但主循环要到 1.2 s 才开始二维步进，所以那一支在这条放电上基本走不到。
 
@@ -63,7 +63,7 @@ CEDES 已推送的 dina 路径，`advance` 里是：
 
 `pll`。边缘条件的公式还在 `difmf3.py` 里，但 `pll_new` / `flux_pl` 的互感没有搬。没有 `pll` 时走 `ntay ≤ next` 那一支，边缘电流等于 `tpl`。15MA 上 `next = 1`，平顶在源码里走的是 `pll` 那一支。这一点没有对齐。
 
-锯齿。`equil` 里正的 `q` 进不了 `zyb`。`equil2` 不一样：`q_test <= 0.1` 时把它设成 0.97（`n_matlab_kav2.f` 约第 2156–2157 行），`ntay > 10` 且 `q_min <= q_test` 时调用 `zyb`（约第 2182–2189 行）。CEDES 的 15MA yaml 仍是 `sawtooth.mode: kadomtsev`，`q_thr: 0.97`。dina 路径现在仍会跑 CEDES 自己的 Kadomtsev，不是 `zyb`，而且 3.5 s 以前也会跑。这和 DINA 两边都不相同。
+锯齿。`equil` 里正的 `q` 进不了 `zyb`，因为 `q_test` 没有赋值。dina 路径现在不再跑 CEDES 的 Kadomtsev。`equil2` 仍会在 3.5 s 以后调用 `zyb`，那一段没有搬。见文末。
 
 自举在扩散方程里是对齐的（`kbu = 0`）。`ENIT` 里仍会算 `ajb`，`ajb_corr` 没有搬。不知道平顶上这套修正开不开；`k_ajb_ext` 在数据文件里是 1，但 `ajb_corr` 属于外部剖面覆盖，这次故意不做。
 
@@ -80,3 +80,23 @@ CEDES 已推送的 dina 路径，`advance` 里是：
 燃尽之后的爬降，包括 CS1 的闩锁。
 
 EXL-50U 的平衡、能量和电流扩散。
+
+## 锯齿（`8689cbd`）
+
+`n_matlab_kav.f` 没有给 `q_test` 赋值，正的 q 进不了 `zyb`。三条 15MA 配置里的 `sawtooth` 块已去掉，缺省是 `off`。`ramp_model: dina` 的步进也不再进 CEDES 的 Kadomtsev。EXL 的设置没动。
+
+`equil2` 在 `q_test <= 0.1` 时写成 0.97，`ntay > 10` 且 `q_min <= q_test` 时仍 `call zyb`。这段没有搬。3.5 s 以后两边的锯齿仍不相同。
+
+## 零维功率项（`a4ba8ea`）
+
+`step_zerod_dina` 的功率项改成 `en_01_c` 里正在执行的式子。温度是 keV，`n` 用 1e20 m^-3，`alfa = 1.5*1.6e-2`，功率是 MW/m^3。
+
+- 欧姆：`P_oh = I_p**2 * R_pl / V_p`，`I_r = 0`，`sig` 先按 `1.65e-3*Zeff*qlog/Te**1.5` 再乘 1.25。二维的 `p_oh` 不再进这个方程。
+- 电荷交换：`S_cx = Ti**0.327`，`P_cx = 2.4e5*n0*n_d*(V_n/V_p)*(Ti-T0)*S_cx`，`T0 = 2.59e-5`。
+- 电离：`S_iz = S_iT`，`P_ioniz = 1.6e5*(V_n/V_p)*n0*n_e*S_iz*W_d`，`W_d = 0.03`。
+- 辐射：`P_rad_z = 0`，`P_rad = 5.3e-3*n_e*n_d*sqrt(Te)`。`qlos_imp` 用 `sel`，这里没有，所以是 0。
+- ECH：`P_ech = q_ech / V_p`，`q_ech` 是 `ech.dat` 的 MW。
+- 环电压：源码写 `vloop = u`，电子方程用的是 `P_oh`，不是 `vloop`。
+- 温度用 `i_temp = 1` 的那组 2×2。约束时间仍是 `i_min = 0` 的 Bohm / ITER-98L。
+
+没有搬的：每个时间步三次 `en_01` 以及中间的杂质调用，粒子矩阵，`n0` 的演化。密度仍是 `n_d.dat` 的程序值。`step_zerod` 没改。
