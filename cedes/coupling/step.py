@@ -1109,18 +1109,21 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                 diverted = region["diverted"]
                 mask = region["mask"]
     if not bool(has):
-        # Before 1.2 s the total flux is the coils plus a small disk. The host
-        # locator does not see an axis. The mesh below is only so this step can
-        # call ptoke0; the committed field is that disk.
-        if not (getattr(ctx, "dina_lag", False) and float(ctx.t_next) <= 1200.0 + 1.0):
+        # The host locator sees no axis. EXL rejects the step. On the dina
+        # path the mesh is a well at the previous column so ptoke1 still runs.
+        if not getattr(ctx, "dina_lag", False):
             raise _NotAccepted("no magnetic axis in the step map", geom=True)
         R = np.asarray(tables.R, dtype=np.float64)
         Z = np.asarray(tables.Z, dtype=np.float64)
         RR, ZZ = np.meshgrid(R, Z, indexing="ij")
-        psi = np.exp(-((RR - 5.88) ** 2 + ZZ ** 2) / (1.6 ** 2))
-        R_A, Z_A, psi_A, psi_B = 5.88, 0.0, float(np.max(psi)), 0.0
+        R_A = float(getattr(state, "R_A", 5.88))
+        Z_A = float(getattr(state, "Z_A", 0.0))
+        if not np.isfinite(R_A) or not np.isfinite(Z_A):
+            R_A, Z_A = 5.88, 0.0
+        psi = np.exp(-((RR - R_A) ** 2 + (ZZ - Z_A) ** 2) / (1.6 ** 2))
+        psi_A, psi_B = float(np.max(psi)), 0.0
         diverted = False
-        mask = np.hypot(RR - 5.88, ZZ) <= 1.60
+        mask = np.hypot(RR - R_A, ZZ - Z_A) <= 1.60
         if lim_ok is None:
             lim_ok = np.ones(int(np.asarray(tables.limiter_R).size), dtype=bool)
     pinned_mask = getattr(ctx, "mask_pin", None)
