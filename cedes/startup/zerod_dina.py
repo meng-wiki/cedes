@@ -239,75 +239,152 @@ def _impurity_0d(te_eV, n_d, f_be, f_w, imp_dir) -> dict:
     return {"ne": ne, "ni": max(float(ni), 1.0), "zeff": float(num) / ne, "p_line": float(p_line)}
 
 
+# ``en_01_c`` writes these. Temperatures in that routine are keV.
+# ``den_e = n_e*10`` and the 1e19 density convention make ``n_e`` a multiple of 1e20 m^-3.
+# ``alfa * n * T`` is then MJ/m^3, and the powers below are MW/m^3.
+_EN01_ALFA = 1.5 * 1.6e-2
+_EN01_RY = 0.0136
+_EN01_WD = 0.03
+_EN01_T0 = 2.59e-5
+_EN01_AD = 2.0
+
+
+def _n20(n_m3: float) -> float:
+    return max(float(n_m3), 0.0) / 1.0e20
+
+
+def _en01_qlog(te_keV: float, n20: float, zeff: float) -> float:
+    """``break_new.f``: 16.1 above 0.05 keV, 17.6 below."""
+    te = max(float(te_keV), 1.0e-8)
+    n = max(float(n20), 1.0e-30)
+    z = max(float(zeff), 1.0e-6)
+    if te > 0.05:
+        return 16.1 + float(np.log(te / np.sqrt(n) / z))
+    return 17.6 + float(np.log(te ** 1.5 / np.sqrt(n) / z))
+
+
+def _en01_siz(te_keV: float) -> float:
+    """``S_iz = S_iT``. The ``S_ip`` sum is computed and then overwritten."""
+    te = max(float(te_keV), 1.0e-8)
+    x = te / _EN01_RY
+    return 2.0 * float(np.sqrt(te / _EN01_RY)) * math_exp(-_EN01_RY / te) / (6.0 + x)
+
+
+def en01_powers(te_eV: float, ti_eV: float, ne_m3: float, nd_m3: float, n0_m3: float,
+                ip_A: float, R_m: float, a_m: float, kappa: float, zeff: float,
+                pec_W: float) -> dict:
+    """Ohmic, charge exchange, ionisation, radiation and ECH as ``en_01_c`` writes them.
+
+    ``P_rad_z`` is set to 0 before these lines. ``qlos_imp`` uses ``sel``, which this
+    step does not have, so that term stays 0. Loop voltage is assigned in the source
+    (``vloop = u``) and is not a separate heating term: the electron equation uses ``P_oh``.
+    """
+    te = max(float(te_eV) / 1.0e3, 1.0e-8)
+    ti = max(float(ti_eV) / 1.0e3, 1.0e-8)
+    ne, nd, n0 = _n20(ne_m3), _n20(nd_m3), _n20(n0_m3)
+    R = max(float(R_m), 1.0e-3)
+    a = max(float(a_m), 1.0e-3)
+    elong = max(float(kappa), 0.2)
+    v_p = 2.0 * np.pi * R * np.pi * a * a * elong
+    z = max(float(zeff), 1.0)
+    qlog = _en01_qlog(te, ne, z)
+    sig = 1.65e-3 * z * qlog / te ** 1.5
+    sig = sig * 1.25
+    r_pl = sig * 2.0 * R / a ** 2
+    ip = abs(float(ip_A)) / 1.0e6
+    p_oh = (ip ** 2) * r_pl / v_p
+    p_ech = (float(pec_W) / 1.0e6) / v_p
+    siz = _en01_siz(te)
+    v0 = 4.38e5 * float(np.sqrt(_EN01_T0 / _EN01_AD))
+    p_lambda = v0 / max(ne * siz * 1.0e7, 1.0e-30)
+    x = 2.0 * p_lambda / a
+    v_n = v_p * min(float(x), 1.0)
+    ratio = v_n / v_p
+    s_cx = float(ti ** 0.327)
+    p_ch = 2.4e5 * n0 * nd * ratio * s_cx
+    p_cx = p_ch * (ti - _EN01_T0)
+    p_ion = 1.6e5 * ratio * n0 * ne * siz * _EN01_WD
+    p_rad = 5.3e-3 * ne * nd * float(np.sqrt(te))
+    return {
+        "p_oh": float(p_oh), "p_ech": float(p_ech), "p_cx": float(p_cx),
+        "p_ion": float(p_ion), "p_rad": float(p_rad), "p_ch": float(p_ch),
+        "qlog": float(qlog), "delta": float(0.245 / _EN01_AD * qlog),
+        "v_p": float(v_p), "ne": ne, "nd": nd, "ni": nd, "n0": n0,
+        "te": te, "ti": ti,
+    }
+
+
+def _en01_temperatures(te_eV, ti_eV, ne_m3, nd_m3, n0_m3, ip_A, R_m, a_m, kappa,
+                       zeff, pec_W, dt_s, tau_s) -> tuple[float, float]:
+    """One ``mat_prep`` step of the electron and ion temperatures. ``i_temp = 1``."""
+    if dt_s <= 0.0:
+        return float(te_eV), float(ti_eV)
+    p = en01_powers(te_eV, ti_eV, ne_m3, nd_m3, n0_m3, ip_A, R_m, a_m, kappa, zeff, pec_W)
+    te, ti = p["te"], p["ti"]
+    ne, ni, nd = p["ne"], p["ni"], p["nd"]
+    delta, alfa = p["delta"], _EN01_ALFA
+    tay = max(float(dt_s), 1.0e-9)
+    tau = max(float(tau_s), 1.0e-9)
+    f1_1 = -p["p_ion"] - p["p_rad"]
+    a11 = alfa * ne / tay + delta * ne * ni / te ** 1.5 + alfa * ne / tau - f1_1 / te
+    a12 = -delta * ne * nd / te ** 1.5
+    a22 = alfa * ni / tay + delta * ne * ni / te ** 1.5 + alfa * ni / tau + p["p_ch"]
+    f1 = p["p_oh"] + p["p_ech"] + alfa * ne * te / tay
+    f2 = p["p_ch"] * _EN01_T0 + alfa * ni * ti / tay
+    det = a11 * a22 - a12 * a12
+    if not np.isfinite(det) or abs(det) < 1.0e-30:
+        return float(te_eV), float(ti_eV)
+    te_n = (f1 * a22 - a12 * f2) / det
+    ti_n = (a11 * f2 - a12 * f1) / det
+    if not np.isfinite(te_n) or not np.isfinite(ti_n):
+        return float(te_eV), float(ti_eV)
+    return float(te_n * 1.0e3), float(ti_n * 1.0e3)
+
+
 def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: float, bt_T: float,
                     kappa: float = 1.0, ip_override: float | None = None,
                     p_oh_W: float | None = None, q_edge: float | None = None,
                     f_be: float = 0.0, f_w: float = 0.0, imp_dir: str = "",
                     anom: float = 1.0) -> ZerodState:
-    """ITER breakdown and phase C. Fuel density is ``n_d.dat``.
+    """ITER breakdown and phase C, with the ``en_01_c`` power terms.
 
-    Confinement is the Bohm / ITER-98L mix. Beryllium and tungsten add
-    electrons, Zeff and line radiation. The legacy ``step_zerod`` is not used,
-    so an EXL-50U call of that function stays on the old particle loop.
+    Fuel density stays on ``n_d.dat``. The particle matrix in ``en_01`` is not
+    this step. ``p_oh_W`` is not the heating term: ``P_oh = I_p**2 * R_pl / V_p``.
+    The legacy ``step_zerod`` is not used, so an EXL-50U call of that function
+    stays on the old particle loop.
     """
+    del p_oh_W
     dt = max(float(dt), 0.0)
     R, a = float(state.R), float(state.a)
     kappa = max(float(kappa), 0.2)
-    area = np.pi * a * a * kappa
-    volume = max(2.0 * np.pi * R * area, 1.0)
     n_d = max(float(n_d_target), 1.0e12)
     Ip = float(state.Ip if ip_override is None else ip_override)
     Te, Ti, n0 = float(state.Te), float(state.Ti), float(state.n0)
     bt = abs(float(bt_T))
-    preview = _impurity_0d(max(Te, 0.2), n_d, f_be, f_w, imp_dir)
-    thermal = 1.5 * E_CHARGE * preview["ne"] * max(Te, 0.2)
-    t_cool = thermal / max(preview["p_line"], 1.0)
-    h_want = min(5.0e-5, max(0.2 * t_cool, 1.0e-6))
-    n_sub = 1 if dt <= 0.0 else min(max(int(np.ceil(dt / h_want)), 1), 4000)
-    h = 0.0 if dt <= 0.0 else dt / n_sub
-    branch = ""
-    tau = float("nan")
-    zeff = float(preview["zeff"])
-    q_used = float("nan")
-    p_line = float(preview["p_line"])
-    ne = float(preview["ne"])
-    for _ in range(n_sub):
-        Te = float(np.clip(Te, 0.2, 2.0e4))
-        Ti = float(np.clip(Ti, 0.2, 2.0e4))
-        comp = _impurity_0d(Te, n_d, f_be, f_w, imp_dir)
-        ne = float(comp["ne"])
-        zeff = float(comp["zeff"])
-        p_line = float(comp["p_line"])
-        if p_oh_W is None:
-            p_oh = min(Ip ** 2 * plasma_resistance(R, a, Te, zeff), 5.0e8)
-        else:
-            p_oh = min(float(p_oh_W), 5.0e8)
-        p_abs = p_oh + float(pec_W)
-        if q_edge is not None and np.isfinite(q_edge) and float(q_edge) > 0.0:
-            q_used = float(q_edge)
-        else:
-            q_used = q_cylindrical(R, a, bt, Ip, kappa)
-        tau, branch = mix_confinement(
-            q_used, tau_bohm_s(a, bt, Te), tau_iter98l_s(Ip, bt, ne, R, a, kappa, p_abs),
+    comp = _impurity_0d(max(Te, 0.2), n_d, f_be, f_w, imp_dir)
+    ne = float(comp["ne"])
+    zeff = float(comp["zeff"])
+    p_line = float(comp["p_line"])
+    powers = en01_powers(Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W)
+    p_abs = (powers["p_oh"] + powers["p_ech"]) * 1.0e6 * powers["v_p"]
+    if q_edge is not None and np.isfinite(q_edge) and float(q_edge) > 0.0:
+        q_used = float(q_edge)
+    else:
+        q_used = q_cylindrical(R, a, bt, Ip, kappa)
+    tau, branch = mix_confinement(
+        q_used, tau_bohm_s(a, bt, Te), tau_iter98l_s(Ip, bt, ne, R, a, kappa, p_abs),
+    )
+    tau = max(float(tau) * float(anom), 1.0e-6)
+    if dt > 0.0:
+        Te, Ti = _en01_temperatures(
+            Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau,
         )
-        tau = max(float(tau) * float(anom), 1.0e-4)
-        p_brem = 5.35e-37 * zeff * ne * ne * np.sqrt(max(Te, 1.0) / 1000.0)
-        p_ei = 3.6e-37 * ne * ne * (Te - Ti) / max(Te / 1000.0, 1.0e-3) ** 1.5
-        p_loss = p_brem + p_line
-        e_dens = 1.5 * E_CHARGE * ne * Te
-        if h > 0.0:
-            p_loss = min(float(p_loss), 0.5 * e_dens / h)
-            p_ei_c = float(np.clip(p_ei, -0.5 * e_dens / h, 0.5 * e_dens / h))
-        else:
-            p_ei_c = 0.0
-        q_net = p_oh / volume + float(pec_W) / volume - p_ei_c - p_loss
-        denom = 1.0 + (h / tau if h > 0.0 else 0.0)
-        neTe = (ne * Te + q_net * h / (1.5 * E_CHARGE)) / denom
-        neTe = float(np.clip(neTe, ne * 0.2, ne * 2.0e4))
-        Te = neTe / max(ne, 1.0)
-        n_i = max(float(comp["ni"]), 1.0)
-        nTi = (n_i * Ti + p_ei_c * h / (1.5 * E_CHARGE)) / denom
-        Ti = float(np.clip(nTi / n_i, 0.2, 2.0e4))
+    Te = float(np.clip(Te, 0.2, 2.0e4))
+    Ti = float(np.clip(Ti, 0.2, 2.0e4))
+    comp = _impurity_0d(Te, n_d, f_be, f_w, imp_dir)
+    ne = float(comp["ne"])
+    zeff = float(comp["zeff"])
+    p_line = float(comp["p_line"])
     return ZerodState(
         state.t_s + dt,
         float(np.clip(ne, 1e12, 5e20)), float(np.clip(Te, 0.2, 2e4)), float(np.clip(Ti, 0.2, 2e4)),
