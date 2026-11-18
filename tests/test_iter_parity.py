@@ -628,7 +628,8 @@ def test_programmed_density_be_w_and_confinement_stay_below_a_keV():
             zd, dt, 0.0, n_d_target=nd, bt_T=5.3, kappa=1.0, ip_override=ip,
             f_be=be, f_w=w, imp_dir=str(IMP),
         )
-    assert zd.n_d == pytest.approx(1.6e18)
+    assert zd.n_prog == pytest.approx(1.6e18)
+    assert zd.n_d > 0.0
     assert zd.t_s == pytest.approx(1.2)
     assert zd.Te < 500.0
     assert zd.zeff > 1.0

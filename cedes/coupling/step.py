@@ -1408,7 +1408,12 @@ def _profiles_after_equilibrium(ctx, state, ev):
         )
     finally:
         ctx.dina_after = False
-    energy = _dina_energy(ctx, state, ev, pre)
+    # equil comments out ENERGY. Before 3.5 s the temperature is en_01.
+    t_2d_ms = 1.0e3 * float(ctx.cfg.get("scenario", "t_2d_s", default=3.5))
+    if float(ctx.t_next) <= t_2d_ms + 1.0e-6:
+        energy = None
+    else:
+        energy = _dina_energy(ctx, state, ev, pre)
     ipbc = getattr(ctx, "ipbc", None)
     delta = 0.0 if ipbc is None else float(ipbc["delta"])
     i_target = None if ipbc is None or not ipbc["in_window"] else ipbc["i_target"]

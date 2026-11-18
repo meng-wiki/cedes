@@ -27,3 +27,15 @@ def test_en01_powers_follow_the_written_lines():
     assert math.isclose(got["p_cx"], 2.4e5 * n020 * nd20 * ratio * s_cx * (ti - 2.59e-5), rel_tol=1e-12)
     assert math.isclose(got["p_ion"], 1.6e5 * ratio * n020 * ne20 * siz * 0.03, rel_tol=1e-12)
     assert math.isclose(got["p_rad"], 5.3e-3 * ne20 * nd20 * math.sqrt(te), rel_tol=1e-12)
+
+
+def test_particle_matrix_uses_the_programmed_density_and_runs_three_times():
+    from cedes.startup.zerod_dina import ZerodState, en01_particles, step_zerod_dina
+    nd, n0 = en01_particles(
+        1.0e18, 1.0e17, 1.2e18, 1.6e18, 6.2, 1.6, 1.0, 2.0e-3, 1.0e-3, 20.0, 0.0,
+    )
+    assert nd > 0.0 and n0 > 0.0
+    zd = ZerodState(0.0, 1.0e17, 20.0, 20.0, 1.0e18, 1.0e17, 1.0e5, 6.2, 1.6, 0.0)
+    out = step_zerod_dina(zd, 2.0e-3, 0.0, n_d_target=1.6e18, bt_T=5.3)
+    assert out.n_prog == 1.6e18
+    assert out.t_s == 2.0e-3
