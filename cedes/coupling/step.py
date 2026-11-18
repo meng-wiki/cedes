@@ -749,7 +749,9 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         ohmic=ohmic, f_start=f_start, saw=saw, ec_heat=ec_heat, p_ec_w=p_ec_w,
         temp=temp, temp_evolve=(temp["model"] == "evolve"),
         ni_src=parse_sources(cfg.get("ni_source", default=None)),
-        bootstrap=_bootstrap_cfg(cfg), bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
+        # kbu is forced to 0 inside DIFMF_3. The dina path does not add a CEDES bootstrap either.
+        bootstrap=None if str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina" else _bootstrap_cfg(cfg),
+        bootstrap_scale=float(cfg.get("cde", "bootstrap_scale", default=1.0)),
         rho_mix=float(state.rho_mix) if saw["mode"] != "off" else 0.0,
         kin_state=KineticState(alpha_te, beta_te, state.te0, state.ne0, state.r0, state.t0_ms,
                                te_shape=f_start, ne_shape=ne_shape),
@@ -1264,6 +1266,52 @@ def _equilibrium_ff(state, geo, diffused_ff, lag: bool):
     return np.asarray(_on_geo(np.asarray(state.s_ff), np.asarray(state.ffprime), geo.s))
 
 
+def _held_noninductive(state, name, n):
+    """Array ``DIFMF_3`` adds. The stencil does not invent this profile.
+
+    ``aj0_ech`` is written in ``ip_ech_c``, which ``equil`` does not call.
+    ``aj_cd`` has no assignment under ``src/``. A value already stored on the
+    state is forwarded. The first step has no stored array.
+    """
+    arr = getattr(state, name, None)
+    if arr is None:
+        return np.zeros(n, dtype=np.float64)
+    return np.asarray(arr, dtype=np.float64)
+
+
+def _dina_diffusion(ctx, state, ev, pre):
+    """Poloidal flux from ``DIFMF_3``, sampled back onto the ρ mesh as ``u``."""
+    from cedes.cde.difmf3 import evolve_dina
+
+    out = ev["out"]
+    geo = pre["geo"]
+    kin = pre["kin"]
+    n = int(np.asarray(geo.rho).size)
+    zeff = float(ctx.knobs["zeff"])
+    ntay = int(getattr(state, "dina_ntay", 1))
+    diff = evolve_dina(
+        psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
+        R_A=float(out.R_A), Z_A=float(out.Z_A), psi_A=float(out.psi_A), psi_B=float(out.psi_B),
+        diverted=bool(out.diverted),
+        s_rho=np.asarray(geo.s), rho_s=np.asarray(geo.rho),
+        F_rho=np.asarray(geo.F), Te_rho=np.asarray(kin["Te"]), ne_rho=np.asarray(kin["ne"]),
+        q_rho=np.asarray(geo.q), eps_rho=np.asarray(geo.eps),
+        zeff=zeff, sign=float(ctx.sign), dt_ms=float(ctx.dt_ms), ip_A=float(out.Ip),
+        ntay=ntay,
+        aj0_ech=_held_noninductive(state, "aj0_ech", n),
+        aj_cd=_held_noninductive(state, "aj_cd", n),
+        dm0_prev=getattr(state, "dina_dm0", None),
+        dfmax_prev=getattr(state, "dina_dfmax", None),
+        udd=float(getattr(state, "dina_udd", 0.0)),
+        pll=getattr(state, "dina_pll", None),
+        pll0=float(getattr(state, "dina_pll0", 0.0)),
+        tpl0=float(getattr(state, "dina_tpl0", 0.0)),
+        next_=1,
+    )
+    diff["ntay_next"] = ntay + 1
+    return np.asarray(diff["u_rho"], dtype=np.float64), diff
+
+
 def _profiles_after_equilibrium(ctx, state, ev):
     """Energy and current diffusion after the equilibrium, with CEDES operators.
 
@@ -1289,7 +1337,9 @@ def _profiles_after_equilibrium(ctx, state, ev):
     u_b = -ctx.sign * float(ev["out"].psi_B)
     _a0p, _a1p, ub1, delta_new = ip_boundary(
         pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
-    u_new = np.asarray(_dirichlet_u_jit(pre["w0"], pre["w1"], ub1))
+    # The equilibrium above still used the CEDES response of the previous profiles.
+    # The profile that is stored is the DIFMF_3 update, not that response.
+    u_new, dina_diff = _dina_diffusion(ctx, state, ev, pre)
     ff_new = _ff_blend(ctx, state, pre["geo"], _ffprime_from(
         u_new, pre["geo"], pre["mass"], pre["a_conv"], pre["s_src"], pre["u_old"],
         pre["kin"]["pprime"], ctx.dt_ms))
@@ -1297,7 +1347,7 @@ def _profiles_after_equilibrium(ctx, state, ev):
     updated.update(
         geo=pre["geo"], kin=pre["kin"], ohm=pre["ohm"], u_new=u_new, ff_new=ff_new,
         mass=pre["mass"], a_conv=pre["a_conv"], s_src=pre["s_src"], i_bs=pre["i_bs"],
-        pre=pre, delta=float(delta_new),
+        pre=pre, delta=float(delta_new), dina=dina_diff,
     )
     return updated
 
@@ -1703,6 +1753,16 @@ def _finish(ctx, state, ev, outer, mix):
     new.zd_ti = float(getattr(state, "zd_ti", float("nan")))
     new.zd_ne = float(getattr(state, "zd_ne", float("nan")))
     new.zd_zeff = float(getattr(state, "zd_zeff", float("nan")))
+    dina = ev.get("dina")
+    if dina is not None:
+        new.dina_dm0 = np.asarray(dina["dm0"])
+        new.dina_dfmax = np.asarray(dina["dfmax"])
+        new.dina_ntay = int(dina["ntay_next"])
+        new.dina_udd = float(getattr(state, "dina_udd", 0.0))
+        if getattr(state, "aj0_ech", None) is not None:
+            new.aj0_ech = np.asarray(state.aj0_ech)
+        if getattr(state, "aj_cd", None) is not None:
+            new.aj_cd = np.asarray(state.aj_cd)
     if getattr(ctx, "iter_on", False):
         from cedes.coupling.iter_phys import commit as _iter_commit
         _iter_commit(new, ctx, geo, kin, float(p_ohm), float(w_th), float(w_th), dt_s,

@@ -72,7 +72,8 @@ cde:
   n_nodes: 41
   resistivity: sauter
   coefficients: configs/resistivity_sauter.yaml
-  bootstrap: sauter
+  # DIFMF_3 forces kbu = 0. This path does not add a bootstrap source.
+  bootstrap: false
 sawtooth:
   mode: kadomtsev
   trigger: qmin

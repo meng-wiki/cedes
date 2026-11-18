@@ -1,0 +1,413 @@
+"""Current diffusion as written in ``DIFMF_3_c`` (``ddunew0.f``) and ``progb``.
+
+The arguments use the units of that Fortran. Nothing here is converted into a
+new SI conductivity. ``sig_coef = 1.2 * 2/9 * 1e-7`` is the literal assignment.
+``tay_s = tay * 1e-3`` is the literal assignment. ``dm0`` is the poloidal-flux
+array that routine updates (``map.f`` sets ``dm0 = 2π psval`` before it is called).
+
+``aj0_ech`` is written only in ``ip_ech_c`` (``dina_add.f``). The 15MA ``equil``
+does not call ``ip_ech``. ``aj_cd`` is declared in ``/c_ener12/`` and is not
+assigned anywhere under ``src/``. ``DIFMF_3_c`` still does ``aj0 = aj0_ech + aj_cd``
+and this function does the same. It does not replace either array with zero.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+# ddunew0.f DIFMF_3_c, the literal coefficient.
+SIG_COEF = 1.2 * 2.0 / 9.0 * 1.0e-7
+# Same routine: coef_i = 4π/10. The tokk print in diter_1.f labels the
+# current that this factor produces as kA.
+COEF_I = 4.0 * np.pi / 10.0
+COEF = 10.0 / (4.0 * np.pi)
+
+
+def eni_sigk(te, ne_19, q, epi, zeff, rs):
+    """``sigk`` from ``eni_imp_H.f`` (the factor ``DIFMF_3`` multiplies, not ``eni_ae``).
+
+    ``qlog = 16`` is the assignment that overrides the Coulomb logarithm in that
+    routine. ``ne_19`` is ``pne``: the same file later writes ``pne * 1e19``.
+    ``te`` is ``te0`` as ``DIFMF_3`` receives it.
+    """
+    te = np.asarray(te, dtype=np.float64)
+    ne = np.asarray(ne_19, dtype=np.float64)
+    q = np.asarray(q, dtype=np.float64)
+    epi = np.maximum(np.asarray(epi, dtype=np.float64), 0.0)
+    zeff = np.asarray(zeff, dtype=np.float64)
+    n = te.size
+    sigk = np.empty(n, dtype=np.float64)
+    qlog = 16.0
+    for i in range(n):
+        if i == 0:
+            pg = ne[0]
+            tge = te[0]
+        else:
+            pg = 0.5 * (ne[i] + ne[i - 1])
+            tge = 0.5 * (te[i] + te[i - 1])
+        if tge <= 0.0:
+            tge = 1.0
+        if pg <= 0.0:
+            pg = 1.0
+        e = epi[i]
+        if e <= 0.0:
+            sigk[i] = 0.0
+            continue
+        ft = 1.0 - (1.0 - e) ** 2 / (np.sqrt(1.0 - e ** 2) * (1.0 + 1.46 * np.sqrt(e)))
+        enu = 0.6913 * qlog * rs * q[i] * pg / (tge ** 2 * e * np.sqrt(e))
+        z = zeff[i]
+        cr = 0.56 / z * (3.0 - z) / (3.0 + z)
+        xsi = 0.58 + 0.2 * z
+        ale = 3.4 / z * (1.13 + z) / (2.67 + z)
+        sigk[i] = 0.5 * ale * (1.0 - ft / (1.0 + xsi * enu)) * (1.0 - cr / (1.0 + xsi * enu))
+    return sigk
+
+
+def _progb(y, a, b, c, f, alfa, beta, n):
+    """``progb`` with ``i_b = 3``, in the order written in ``progonu.f``.
+
+    The boundary values ``alfa[n-2]`` and ``beta[n-2]`` (Fortran ``n-1``) are
+    copied into ``x2, x3`` before the recurrence overwrites them.
+    """
+    x1 = 1.0
+    x2 = -alfa[n - 2]
+    x3 = beta[n - 2]
+    for i in range(1, n - 1):
+        den = b[i] + a[i] * alfa[i - 1]
+        d1 = 1.0 / den
+        alfa[i] = -c[i] * d1
+        beta[i] = (f[i] - a[i] * beta[i - 1]) * d1
+    det = x1 * alfa[n - 2] + x2
+    if abs(det) <= 1.0e-14:
+        raise FloatingPointError(f"progb det={det}")
+    y[n - 1] = (x3 - x1 * beta[n - 2]) / det
+    for i in range(n - 2, -1, -1):
+        y[i] = alfa[i] * y[i + 1] + beta[i]
+    return y
+
+
+def difmf3(
+    *,
+    tay,
+    tpl,
+    um,
+    rs0,
+    ha,
+    c2,
+    spo,
+    vi,
+    dm0,
+    dmn,
+    pfi,
+    dfmax,
+    dfmax0,
+    f,
+    q,
+    te0,
+    zeff,
+    sigk,
+    aj0_ech,
+    aj_cd,
+    ajb,
+    ntay,
+    next_,
+    pll,
+    pll0,
+    tpl0,
+    udd,
+    ktor1=0.0,
+):
+    """One ``DIFMF_3_c`` step. Returns the updated ``dm0`` and the diagnostics it writes.
+
+    ``ktor1`` is an argument because the routine assigns ``ktor1 = 0`` only in
+    the ``ntay <= 1`` branch and does not assign it when ``ntay > 1``. The only
+    value that subroutine writes is 0.
+    """
+    te0 = np.asarray(te0, dtype=np.float64).copy()
+    sigk = np.asarray(sigk, dtype=np.float64).copy()
+    zeff = np.asarray(zeff, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    c2 = np.asarray(c2, dtype=np.float64)
+    spo = np.asarray(spo, dtype=np.float64)
+    f = np.asarray(f, dtype=np.float64)
+    pfi = np.asarray(pfi, dtype=np.float64)
+    dfmax = np.asarray(dfmax, dtype=np.float64)
+    dfmax0 = np.asarray(dfmax0, dtype=np.float64)
+    dmn = np.asarray(dmn, dtype=np.float64).copy()
+    dm0_in = np.asarray(dm0, dtype=np.float64).copy()
+    q = np.asarray(q, dtype=np.float64)
+    aj0_ech = np.asarray(aj0_ech, dtype=np.float64)
+    aj_cd = np.asarray(aj_cd, dtype=np.float64)
+    ajb = np.asarray(ajb, dtype=np.float64)
+    n = int(te0.size)
+    n1 = n - 1
+    tay_s = tay * 1.0e-3
+    if ntay > 1:
+        kuv = 1.0
+    else:
+        kuv = 0.0
+        ktor1 = 0.0
+    kbu = 0.0
+    aj0 = aj0_ech + aj_cd
+    aj0_help = kbu * ajb + kuv * aj0
+    # i_old is set to 1 in the source, so this branch is not taken.
+    # The toroidal-flux term is on when ntay > 1.
+    n_pol = 1.0 if ntay > 1 else 0.0
+    p_turb = 1.0
+    sigk[0] = sigk[1]
+    for i in range(n):
+        if abs(sigk[i]) <= 1.0e-3:
+            sigk[i] = 1.0 / zeff[i]
+    dh1 = np.zeros(n)
+    dh2 = np.zeros(n)
+    teta = np.zeros(n)
+    dh1[0] = 0.5
+    dh2[0] = 0.5
+    for i in range(1, n1):
+        dh1[i] = ha[i] / (ha[i] + ha[i + 1])
+        dh2[i] = ha[i + 1] / (ha[i] + ha[i + 1])
+        teta[i] = 2.0 / (ha[i] + ha[i + 1])
+    sig0 = np.zeros(n)
+    for i in range(n1):
+        txx = te0[i] * p_turb
+        sig0[i] = SIG_COEF * txx ** 1.5 * (dh1[i] * sigk[i + 1] + dh2[i] * sigk[i])
+    fi_dot = n_pol * (dfmax - dfmax0) / tay_s
+    alfa1 = sig0.copy()
+    alfa2 = np.zeros(n)
+    alfa3 = np.zeros(n)
+    gk = np.zeros(n)
+    fj = np.zeros(n)
+    for i in range(1, n):
+        alfa3[i] = 1.0 / (f[i] ** 2 * rs0)
+        alfa2[i] = pfi[i] * alfa3[i]
+        gk[i] = -c2[i] / f[i]
+        fj[i] = COEF_I * aj0_help[i] * spo[i] * f[i] * rs0
+    a = np.zeros(n)
+    b = np.zeros(n)
+    c = np.zeros(n)
+    fm = np.zeros(n)
+    for i in range(1, n1):
+        a[i] = (1.0 - ktor1) * fi_dot[i] * alfa1[i] * dh2[i] * alfa3[i] / ha[i] + teta[i] * gk[i] / ha[i]
+        c[i] = (
+            -(1.0 - ktor1) * fi_dot[i] * alfa1[i] * dh1[i] * alfa3[i + 1] / ha[i + 1]
+            + teta[i] * gk[i + 1] / ha[i + 1]
+        )
+        b[i] = (
+            -(1.0 - ktor1) * fi_dot[i] * alfa1[i] * dh2[i] * alfa3[i] / ha[i]
+            - teta[i] * gk[i] / ha[i]
+            + (1.0 - ktor1) * fi_dot[i] * alfa1[i] * dh1[i] * alfa3[i + 1] / ha[i + 1]
+            - teta[i] * gk[i + 1] / ha[i + 1]
+        )
+        xx = alfa1[i] * (dh2[i] * alfa2[i] + dh1[i] * alfa2[i + 1])
+        b[i] = b[i] + xx / tay_s
+        fdm = dh2[i] * fj[i] * alfa3[i] + dh1[i] * fj[i + 1] * alfa3[i + 1]
+        right = (
+            ktor1 * fi_dot[i] * alfa1[i] * dh2[i] * alfa3[i] / ha[i] * (dm0_in[i] - dm0_in[i - 1])
+            + ktor1 * fi_dot[i] * alfa1[i] * dh1[i] * alfa3[i + 1] / ha[i + 1] * (dm0_in[i + 1] - dm0_in[i])
+        )
+        fm[i] = dmn[i] * xx / tay_s + fdm + right
+    # Axis: x1*dm0(1) + x2*dm0(2) = x3. Fortran indices, stored at python 0.
+    al_cur = 1.0
+    x1 = sig0[0] / (tay_s * um) + al_cur * c2[1] / (0.25 * spo[1] * ha[1] ** 2)
+    x2 = -al_cur * c2[1] / (0.25 * spo[1] * ha[1] ** 2)
+    x3 = dmn[0] * sig0[0] / (tay_s * um) + COEF_I * aj0_help[1]
+    alfa = np.zeros(n)
+    beta = np.zeros(n)
+    alfa[0] = -x2 / x1
+    beta[0] = x3 / x1
+    if ntay <= next_:
+        alfa[n - 2] = 1.0
+        beta[n - 2] = 4.0 * np.pi / 10.0 * tpl * ha[n - 1] / c2[n - 1]
+    else:
+        x1b = pll * 10.0 * c2[n - 1] / (4.0 * np.pi * ha[n - 1])
+        alfa[n - 2] = (1.0 + x1b) / x1b
+        beta[n - 2] = (-dmn[n - 1] + udd * tay * 100.0 + pll0 * tpl0) / x1b
+    y = np.zeros(n)
+    _progb(y, a, b, c, fm, alfa, beta, n)
+    psi = np.zeros(n)
+    q_out = np.zeros(n)
+    for i in range(1, n):
+        psi[i] = (y[i] - y[i - 1]) / ha[i]
+        q_out[i] = -pfi[i] / psi[i]
+    q_out[0] = q_out[1]
+    volt = np.zeros(n)
+    for i in range(1, n):
+        d_pl = -(y[i] - dmn[i]) / (tay * 100.0)
+        d_mn = -(y[i - 1] - dmn[i - 1]) / (tay * 100.0)
+        f_pl = -(dfmax[i] - dfmax0[i]) / (tay * 100.0)
+        f_mn = -(dfmax[i - 1] - dfmax0[i - 1]) / (tay * 100.0)
+        volt[i] = 0.5 * (d_pl + d_mn) + n_pol * 0.5 * (f_pl + f_mn) / q_out[i]
+    volt[0] = volt[1]
+    return {
+        "dm0": y,
+        "psi": psi,
+        "q": q_out,
+        "volt": volt,
+        "sig0": sig0,
+        "sigk": sigk,
+        "aj0": aj0,
+        "aj0_help": aj0_help,
+        "kbu": kbu,
+        "kuv": kuv,
+        "fi_dot": fi_dot,
+    }
+
+
+def midc_shells(r_s, z_s, ha):
+    """``C2``, ``C3``, ``spo``, ``vi`` from the quadrilateral sums in ``MIDC`` (``diter_1.f``).
+
+    ``r_s, z_s`` are the surface coordinates in the same length unit as ``xpl, ypl``.
+    ``ha`` is the normalized radial spacing ``MIDC`` divides by. The periodic angle
+    grid has no duplicated endpoint, so every cell is kept; the Fortran loop drops
+    the duplicated first and last angle.
+    """
+    r_s = np.asarray(r_s, dtype=np.float64)
+    z_s = np.asarray(z_s, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    n, m = r_s.shape
+    c2 = np.zeros(n)
+    c3 = np.zeros(n)
+    spo = np.zeros(n)
+    vi = np.zeros(n)
+    for i in range(1, n):
+        area = 0.0
+        vol = 0.0
+        c2_sum = 0.0
+        c3_sum = 0.0
+        for j in range(m):
+            j0 = (j - 1) % m
+            u1, v1 = r_s[i, j], z_s[i, j]
+            u2, v2 = r_s[i - 1, j], z_s[i - 1, j]
+            u4, v4 = r_s[i, j0], z_s[i, j0]
+            u3, v3 = r_s[i - 1, j0], z_s[i - 1, j0]
+            ua = u1 - u2 + u4 - u3
+            ut = u1 - u4 + u2 - u3
+            va = v1 - v2 + v4 - v3
+            vt = v1 - v4 + v2 - v3
+            ds = 0.25 * (ua * vt - va * ut)
+            uc = 0.25 * (u1 + u2 + u3 + u4)
+            if abs(ds) < 1.0e-18 or abs(uc) < 1.0e-18:
+                continue
+            g22 = 0.25 * (ut * ut + vt * vt)
+            area += ds
+            vol += uc * ds
+            c2_sum += g22 / (uc * ds)
+            c3_sum += ds / uc
+        h = ha[i]
+        spo[i] = area / h
+        vi[i] = vol / h
+        c2[i] = c2_sum * h / (2.0 * np.pi)
+        c3[i] = c3_sum / (h * 2.0 * np.pi)
+    return c2, c3, spo, vi
+
+
+def normalized_ha(r_s, z_s):
+    """Normalized minor-radius spacing. ``ndop`` ends with ``a`` from 0 to 1 and ``sum(ha) = 1``."""
+    r_s = np.asarray(r_s, dtype=np.float64)
+    z_s = np.asarray(z_s, dtype=np.float64)
+    width = 0.5 * (r_s.max(axis=1) - r_s.min(axis=1))
+    width = np.maximum.accumulate(width)
+    edge = max(float(width[-1]), 1.0e-12)
+    a = width / edge
+    a[0] = 0.0
+    a[-1] = 1.0
+    ha = np.zeros_like(a)
+    ha[1:] = np.diff(a)
+    ha[1:] = np.maximum(ha[1:], 1.0e-8)
+    return ha
+
+
+def psval_of(psi_a, psi_b, s, diverted):
+    """Poloidal stream function on the surface label. ``map.f`` then sets ``dm0 = 2π psval``."""
+    s = np.asarray(s, dtype=np.float64)
+    edge = 0.995 if diverted else 1.0
+    psi_n = np.clip(s, 0.0, 1.0) ** 2 * edge
+    return psi_a + psi_n * (psi_b - psi_a)
+
+
+def dm0_from_psval(psval):
+    """``map.f``: ``dm0(i) = 2π psval(i)``."""
+    return 2.0 * np.pi * np.asarray(psval, dtype=np.float64)
+
+
+def _interp(s_src, y, s_dst):
+    s_src = np.asarray(s_src, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    order = np.argsort(s_src)
+    return np.interp(np.asarray(s_dst, dtype=np.float64), s_src[order], y[order])
+
+
+def evolve_dina(
+    *,
+    psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted,
+    s_rho, rho_s, F_rho, Te_rho, ne_rho, q_rho, eps_rho,
+    zeff, sign, dt_ms, ip_A, ntay,
+    aj0_ech, aj_cd,
+    dm0_prev=None, dfmax_prev=None,
+    pll=None, pll0=0.0, tpl0=0.0, udd=0.0, next_=1,
+):
+    """Run ``DIFMF_3`` on the flux surfaces and return ``u = -sign * psval`` on ``s_rho``.
+
+    ``tpl`` is ``ip_A / 1e3``. ``diter_1.f`` prints that current as kA.
+    ``udd = 0`` is the initialization in ``n_matlab_kav.f``; the later write of
+    ``udd`` inside ``DIFMF_3`` is commented out. When ``pll`` is omitted the edge
+    condition is the ``ntay <= next`` branch (edge current ``tpl``), because
+    ``pll`` is produced by ``pll_new`` / ``flux_pl`` and that mutual integral is
+    not part of this diffusion step.
+    """
+    from cedes.equilibrium.surfaces import flux_surfaces
+
+    R_s, Z_s, s_surf, _psi_n = flux_surfaces(
+        psi, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
+    )
+    R_s = np.asarray(R_s, dtype=np.float64)
+    Z_s = np.asarray(Z_s, dtype=np.float64)
+    s_surf = np.asarray(s_surf, dtype=np.float64)
+    n = s_surf.size
+    ha = normalized_ha(R_s, Z_s)
+    c2, c3, spo, vi = midc_shells(R_s, Z_s, ha)
+    f = _interp(s_rho, F_rho, s_surf)
+    f = np.where(np.abs(f) < 1.0e-8, np.sign(f[np.argmax(np.abs(f))]) * 1.0e-8, f)
+    pfi = 2.0 * np.pi * float(R_A) * c3 * f
+    dfmax = np.cumsum(pfi * ha)
+    dfmax[0] = 0.0
+    if dfmax_prev is None or np.asarray(dfmax_prev).size != n:
+        dfmax0 = dfmax.copy()
+    else:
+        dfmax0 = np.asarray(dfmax_prev, dtype=np.float64)
+    psval = psval_of(float(psi_A), float(psi_B), s_surf, bool(diverted))
+    dm0 = dm0_from_psval(psval)
+    if dm0_prev is None or np.asarray(dm0_prev).size != n:
+        dmn = dm0.copy()
+    else:
+        dmn = np.asarray(dm0_prev, dtype=np.float64)
+    te = _interp(s_rho, Te_rho, s_surf)
+    ne = _interp(s_rho, ne_rho, s_surf)
+    q = _interp(s_rho, q_rho, s_surf)
+    epi = np.clip(_interp(s_rho, eps_rho, s_surf), 0.0, 0.999)
+    z = np.full(n, float(zeff))
+    sigk = eni_sigk(te, ne / 1.0e19, q, epi, z, float(R_A))
+    if aj0_ech is None or aj_cd is None:
+        raise ValueError("DIFMF_3 adds aj0_ech and aj_cd; pass the arrays held by the caller")
+    aj0_ech = _interp(s_rho, aj0_ech, s_surf) if np.size(aj0_ech) != n else np.asarray(aj0_ech, dtype=np.float64)
+    aj_cd = _interp(s_rho, aj_cd, s_surf) if np.size(aj_cd) != n else np.asarray(aj_cd, dtype=np.float64)
+    tpl = float(ip_A) / 1.0e3
+    use_next = int(next_)
+    use_pll = 0.0 if pll is None else float(pll)
+    if pll is None:
+        use_next = max(int(ntay), int(next_))
+    out = difmf3(
+        tay=float(dt_ms), tpl=tpl, um=float(R_A), rs0=float(R_A),
+        ha=ha, c2=c2, spo=spo, vi=vi, dm0=dm0, dmn=dmn, pfi=pfi,
+        dfmax=dfmax, dfmax0=dfmax0, f=f, q=q, te0=te, zeff=z, sigk=sigk,
+        aj0_ech=aj0_ech, aj_cd=aj_cd, ajb=np.zeros(n),
+        ntay=int(ntay), next_=use_next, pll=use_pll, pll0=float(pll0),
+        tpl0=float(tpl0), udd=float(udd),
+    )
+    psval_new = out["dm0"] / (2.0 * np.pi)
+    u_s = -float(sign) * psval_new
+    u_rho = _interp(s_surf, u_s, s_rho)
+    out["u_rho"] = u_rho
+    out["dfmax"] = dfmax
+    out["s_surf"] = s_surf
+    return out
