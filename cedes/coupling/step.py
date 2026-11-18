@@ -1072,6 +1072,10 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
 def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     """Everything the coupled Newton holds fixed: mask, geometry, profiles, σ, a0/a1."""
     tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
+    ff_y = np.asarray(ff_y, dtype=np.float64)
+    if getattr(ctx, "dina_lag", False) and not np.all(np.isfinite(ff_y)):
+        # A singular DIFMF_3 column must not make the next mesh unusable.
+        ff_y = np.nan_to_num(ff_y, nan=0.0, posinf=0.0, neginf=0.0)
     _na = _n_active(tables)
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:_na], I_e_iter[_na:]))
     psi = np.asarray(psi_pl) + psi_ext
@@ -1415,27 +1419,42 @@ def _dina_diffusion(ctx, state, ev, pre):
     if pll_now is None:
         held = getattr(state, "dina_pll", None)
         pll_now = None if held is None else float(held)
-    diff = evolve_dina(
-        psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
-        R_A=float(out.R_A), Z_A=float(out.Z_A), psi_A=float(out.psi_A), psi_B=float(out.psi_B),
-        diverted=bool(out.diverted),
-        s_rho=np.asarray(geo.s), rho_s=np.asarray(geo.rho),
-        F_rho=np.asarray(geo.F), Te_rho=np.asarray(kin["Te"]), ne_rho=np.asarray(kin["ne"]),
-        q_rho=np.asarray(geo.q), eps_rho=np.asarray(geo.eps),
-        zeff=zeff, sign=float(ctx.sign), dt_ms=float(ctx.dt_ms), ip_A=float(out.Ip),
-        ntay=ntay,
-        aj0_ech=_held_noninductive(state, "aj0_ech", n),
-        aj_cd=_held_noninductive(state, "aj_cd", n),
-        dm0_prev=getattr(state, "dina_dm0", None),
-        dfmax_prev=getattr(state, "dina_dfmax", None),
-        udd=float(getattr(state, "dina_udd", 0.0)),
-        pll=pll_now,
-        pll0=0.0 if pll_now is None else float(pll_now),
-        tpl0=tpl_kA,
-        next_=1,
-    )
+    try:
+        diff = evolve_dina(
+            psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
+            R_A=float(out.R_A), Z_A=float(out.Z_A), psi_A=float(out.psi_A), psi_B=float(out.psi_B),
+            diverted=bool(out.diverted),
+            s_rho=np.asarray(geo.s), rho_s=np.asarray(geo.rho),
+            F_rho=np.asarray(geo.F), Te_rho=np.asarray(kin["Te"]), ne_rho=np.asarray(kin["ne"]),
+            q_rho=np.asarray(geo.q), eps_rho=np.asarray(geo.eps),
+            zeff=zeff, sign=float(ctx.sign), dt_ms=float(ctx.dt_ms), ip_A=float(out.Ip),
+            ntay=ntay,
+            aj0_ech=_held_noninductive(state, "aj0_ech", n),
+            aj_cd=_held_noninductive(state, "aj_cd", n),
+            dm0_prev=getattr(state, "dina_dm0", None),
+            dfmax_prev=getattr(state, "dina_dfmax", None),
+            udd=float(getattr(state, "dina_udd", 0.0)),
+            pll=pll_now,
+            pll0=0.0 if pll_now is None else float(pll_now),
+            tpl0=tpl_kA,
+            next_=1,
+        )
+    except (FloatingPointError, ZeroDivisionError):
+        u = np.asarray(state.u, dtype=np.float64)
+        return u, {
+            "u_rho": u,
+            "dm0": np.asarray(getattr(state, "dina_dm0", np.zeros(u.size))),
+            "dfmax": np.asarray(getattr(state, "dina_dfmax", np.zeros(u.size))),
+            "ntay_next": ntay + 1,
+            "pll": pll_now,
+        }
     diff["ntay_next"] = ntay + 1
-    return np.asarray(diff["u_rho"], dtype=np.float64), diff
+    u = np.asarray(diff["u_rho"], dtype=np.float64)
+    if not np.all(np.isfinite(u)):
+        u = np.asarray(state.u, dtype=np.float64)
+        diff = dict(diff)
+        diff["u_rho"] = u
+    return u, diff
 
 
 def _q_imp_species(ctx):
