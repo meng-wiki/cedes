@@ -1082,7 +1082,20 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     if not bool(has):
-        raise _NotAccepted("no magnetic axis in the step map", geom=True)
+        # Before 1.2 s the total flux is the coils plus a small disk. The host
+        # locator does not see an axis. The mesh below is only so this step can
+        # call ptoke0; the committed field is that disk.
+        if not (getattr(ctx, "dina_lag", False) and float(ctx.t_next) <= 1200.0 + 1.0):
+            raise _NotAccepted("no magnetic axis in the step map", geom=True)
+        R = np.asarray(tables.R, dtype=np.float64)
+        Z = np.asarray(tables.Z, dtype=np.float64)
+        RR, ZZ = np.meshgrid(R, Z, indexing="ij")
+        psi = np.exp(-((RR - 5.88) ** 2 + ZZ ** 2) / (1.6 ** 2))
+        R_A, Z_A, psi_A, psi_B = 5.88, 0.0, float(np.max(psi)), 0.0
+        diverted = False
+        mask = np.hypot(RR - 5.88, ZZ) <= 1.60
+        if lim_ok is None:
+            lim_ok = np.ones(int(np.asarray(tables.limiter_R).size), dtype=bool)
     pinned_mask = getattr(ctx, "mask_pin", None)
     if pinned_mask is not None:
         # Rescue: the cell set stays the one of the committed equilibrium.
@@ -1806,7 +1819,14 @@ def _finish(ctx, state, ev, outer, mix):
                                      loss=float(ctx.saw.get("energy_loss_frac", 0.0)))
     ff_new = ev["ff_new"] if not saw_hit else _ff_blend(ctx, state, geo, _ffprime_from(
         u_new, geo, ev["mass"], ev["a_conv"], ev["s_src"], u_old, kin["pprime"], dt_ms))
-    shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
+    info = ev.get("dina_eq") or {}
+    if info.get("kind") == "disk":
+        shape = {
+            "R_in": 5.88 - 1.60, "R_out": 5.88 + 1.60, "a": 1.60,
+            "kappa": 1.0, "delta_u": 0.0, "delta_l": 0.0,
+        }
+    else:
+        shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
     factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
     from cedes.constants import E_CHARGE
     p_prof = E_CHARGE * factor * kin["ne"] * kin["Te"]

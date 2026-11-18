@@ -867,9 +867,11 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     summary = {
         "n_steps": n_steps, "n_half": n_half, "n_fail": n_fail,
         "t_end_s": state.t_ms / 1e3, "wall_s": time.perf_counter() - t_wall0,
-        "ip_handover_A": float(eq.Ip), "ip_zerod_A": float(ip_breakdown_A),
+        "ip_handover_A": float(state.ip if dina else eq.Ip),
+        "ip_zerod_A": float(ip_breakdown_A),
         "passive_max_A": i_pass_max, "mode_b": mode_b, "z_ref_m": z_ref,
-        "handover_R": float(eq.R_A), "handover_Z": float(eq.Z_A),
+        "handover_R": float(state.R_A if dina else eq.R_A),
+        "handover_Z": float(state.Z_A if dina else eq.Z_A),
         "ramp_model": ramp_model, "n_static_solves": int(n_static_solves),
         "lam_tol": float(cfg.get("solver", "lam_tol", default=0.5)),
     }

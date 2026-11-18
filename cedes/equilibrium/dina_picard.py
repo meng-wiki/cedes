@@ -878,8 +878,15 @@ def equilibrium_si(
 
 
 def _fallback_axis(total_si, R, Z, sign, kind):
-    score = float(sign) * np.asarray(total_si)
-    idx = np.unravel_index(int(np.argmax(score)), score.shape)
+    if kind == "disk":
+        # The coil flux hides the disk. The axis is the ptoke0 centre, not the
+        # maximum of the total field.
+        i = int(np.argmin(np.abs(np.asarray(R) - R0_DISK_CM / 100.0)))
+        j = int(np.argmin(np.abs(np.asarray(Z) - Z0_DISK_CM / 100.0)))
+        idx = (i, j)
+    else:
+        score = float(sign) * np.asarray(total_si)
+        idx = np.unravel_index(int(np.argmax(score)), score.shape)
     psi_a = float(total_si[idx])
     mask = np.zeros_like(total_si, dtype=bool)
     if kind == "disk":
@@ -892,8 +899,10 @@ def _fallback_axis(total_si, R, Z, sign, kind):
     psi_n = np.zeros_like(total_si)
     if abs(span) > 1.0e-12:
         psi_n = np.clip((psi_a - total_si) / span, 0.0, 1.0)
+    r_a = R0_DISK_CM / 100.0 if kind == "disk" else float(R[idx[0]])
+    z_a = Z0_DISK_CM / 100.0 if kind == "disk" else float(Z[idx[1]])
     return {
-        "R_A": float(R[idx[0]]), "Z_A": float(Z[idx[1]]),
+        "R_A": r_a, "Z_A": z_a,
         "psi_A": psi_a, "psi_B": float(total_si[0, 0]),
         "diverted": False, "mask": mask, "psiN": psi_n,
         "x_points": np.zeros((4, 3)), "has_axis": True,
