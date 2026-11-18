@@ -1073,9 +1073,11 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     """Everything the coupled Newton holds fixed: mask, geometry, profiles, σ, a0/a1."""
     tables, cfg, sign, dt_ms, knobs = ctx.tables, ctx.cfg, ctx.sign, ctx.dt_ms, ctx.knobs
     ff_y = np.asarray(ff_y, dtype=np.float64)
-    if getattr(ctx, "dina_lag", False) and not np.all(np.isfinite(ff_y)):
+    if getattr(ctx, "dina_lag", False) and (
+        not np.all(np.isfinite(ff_y)) or float(np.max(np.abs(ff_y))) > 1.0e6
+    ):
         # A singular DIFMF_3 column must not make the next mesh unusable.
-        ff_y = np.nan_to_num(ff_y, nan=0.0, posinf=0.0, neginf=0.0)
+        ff_y = np.zeros_like(ff_y)
     _na = _n_active(tables)
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:_na], I_e_iter[_na:]))
     psi = np.asarray(psi_pl) + psi_ext
@@ -1141,7 +1143,9 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     if not geo.monotonic and getattr(ctx, "dina_lag", False):
         # The committed flux has no nested surfaces this step. A well at the
         # previous axis lets ptoke1 run; the recorded boundary is replaced
-        # when the new column is closed.
+        # when the new column is closed. FF' of that well is zero so F stays
+        # at the edge value.
+        ff_y = np.zeros_like(np.asarray(ff_y, dtype=np.float64))
         R = np.asarray(tables.R, dtype=np.float64)
         Z = np.asarray(tables.Z, dtype=np.float64)
         RR, ZZ = np.meshgrid(R, Z, indexing="ij")
