@@ -163,16 +163,12 @@ def del_of(pg, tge, zeff, pot):
     return 700.0 * pg ** 2 * zeff ** 2 / pot / abs(tge) ** 1.5
 
 
-def volt_inductive(dm0, dmn, tay):
-    """Inductive ``volt`` when ``ajf = 0``.
+def volt_inductive(dm0, dmn, tay, ajf=None, weight=None):
+    """``volt = -(aje + ajf) / 100 / weight`` (``ddunew0.f``).
 
-    ``DIFMF_3`` sets ``alfa = 1`` and
-    ``aje = alfa * weight / tay * (dm0 - dmn)``,
-    ``volt = -(aje + ajf) / 100 / weight``.
-    With ``ajf = 0`` the weight cancels:
-    ``volt = -(dm0 - dmn) / (100 * tay)``.
-    ``volt(1) = volt(2)``. The edge is the last interior value; ``DIFMF_3``
-    fills that point with ``inter_h0``.
+    ``aje = weight / tay * (dm0 - dmn)`` with ``alfa = 1``, so the inductive
+    piece is ``-(dm0 - dmn) / (100 * tay)``. ``ajf`` is the ``DIFMF_3`` term
+    ``ajf = -fi_dot * alfa1 * (...)``. It is zero when ``dfmax`` has not moved.
     """
     dm0 = np.asarray(dm0, dtype=np.float64)
     dmn = np.asarray(dmn, dtype=np.float64)
@@ -180,6 +176,13 @@ def volt_inductive(dm0, dmn, tay):
     if dm0.size < 3 or float(tay) == 0.0:
         return volt
     volt[1:-1] = -(dm0[1:-1] - dmn[1:-1]) / (100.0 * float(tay))
+    if ajf is not None and weight is not None:
+        aj = np.asarray(ajf, dtype=np.float64)
+        w = np.asarray(weight, dtype=np.float64)
+        ok = np.abs(w[1:-1]) > 1.0e-30
+        extra = np.zeros(dm0.size - 2)
+        extra[ok] = -aj[1:-1][ok] / (100.0 * w[1:-1][ok])
+        volt[1:-1] = volt[1:-1] + extra
     volt[0] = volt[1]
     volt[-1] = volt[-2]
     return volt
@@ -418,7 +421,7 @@ def _weights(ha):
 
 
 def energy_step(te, ti, pne, pd, pt, ph, zeff, vi, ha, ai, ha2, gra2, dxe, dxq,
-                qdg, ggen, ten, tqn, tt_ms, tay, ntay, dfmax, dfmax0, vd=None):
+                qdg, ggen, ten, tqn, tt_ms, tay, ntay, dfmax, dfmax0, vd=None, q_imp=None):
     """One call of ``ENERGY``, including the ``ENIT`` iteration up to ``nn > 200``.
 
     ``GGEN``, ``TEN`` and ``TQN`` are the values copied at the previous
@@ -464,7 +467,7 @@ def energy_step(te, ti, pne, pd, pt, ph, zeff, vi, ha, ai, ha2, gra2, dxe, dxq,
     converged = False
     while True:
         qe0, qq0, exch = electron_ion_sources(
-            te, ti, pne, pd, pt, ph, zeff, qdg, vi, ha, ai, tt_ms,
+            te, ti, pne, pd, pt, ph, zeff, qdg, vi, ha, ai, tt_ms, q_imp=q_imp,
         )
         fe = np.zeros(n)
         fq = np.zeros(n)
@@ -668,6 +671,75 @@ def _interp(s_src, y, s_dst):
     return np.interp(np.asarray(s_dst, dtype=np.float64), s_src[order], y[order])
 
 
+def q_imp_of(pne):
+    """``q_imp`` after ``zrad`` in ``eni_imp_H.f``.
+
+    ``zrad`` is not in this tree, so ``res`` is 0 and the sink is 0.
+    The prefactor that would multiply ``res`` is ``pne**2 * coef_imp * 1e6 * 6.25e-4``.
+    """
+    return np.zeros(np.asarray(pne).shape, dtype=np.float64)
+
+
+def neo_ion_dxq(te, ti, pne, pd, pt, ph, q, psi, gra1, gra2, a_m, r_m, rs0, zeff, bt_kG=53.0):
+    """Ion neoclassical ``DXQ`` from ``eni_imp_H.f``, then ``anom_i = 1``.
+
+    ``bsq`` and ``fasp`` use the surface ``GRA1`` in place of the contour sum
+    in ``diter_1.f``: ``bp0 = -psi / (2*pi*rs) * gra1``.
+    """
+    te = np.asarray(te, dtype=np.float64)
+    ti = np.asarray(ti, dtype=np.float64)
+    pne = np.asarray(pne, dtype=np.float64)
+    pd = np.asarray(pd, dtype=np.float64)
+    pt = np.asarray(pt, dtype=np.float64)
+    ph = np.asarray(ph, dtype=np.float64)
+    q = np.asarray(q, dtype=np.float64)
+    psi = np.asarray(psi, dtype=np.float64)
+    gra1 = np.asarray(gra1, dtype=np.float64)
+    gra2 = np.asarray(gra2, dtype=np.float64)
+    a_m = np.asarray(a_m, dtype=np.float64)
+    r_m = np.asarray(r_m, dtype=np.float64)
+    n = te.size
+    dxq = np.zeros(n)
+    qlog = 16.0
+    b0 = float(bt_kG)
+    for i in range(1, n):
+        if r_m[i] <= 0.0:
+            continue
+        epi = a_m[i] / r_m[i]
+        if epi <= 0.0:
+            continue
+        pg = 0.5 * (pne[i] + pne[i - 1])
+        tgi = 0.5 * (ti[i] + ti[i - 1])
+        if pg <= 0.0:
+            pg = 1.0
+        if tgi == 0.0:
+            tgi = 1.0
+        pot = (2.0 * pd[i] + 3.0 * pt[i] + ph[i]) / max(pne[i], 1.0e-12)
+        if pot <= 0.0:
+            continue
+        vii = 7.2e6 / (np.sqrt(pot) * abs(tgi) ** 1.5) * pg * qlog / 15.0
+        vti = np.sqrt(1.9 * abs(tgi) / pot) * 1.0e6
+        wi = 9.57e3 * b0 / pot * 1.0e3
+        if wi == 0.0 or vti == 0.0:
+            continue
+        ri = vti / wi
+        bp0 = -psi[i] / (2.0 * np.pi * rs0) * gra1[i]
+        if bp0 == 0.0:
+            continue
+        q_i = epi * b0 / bp0
+        di = ri ** 2 * q_i ** 2 / epi ** 1.5 * vii
+        vi0 = np.sqrt(2.0) * q[i] * rs0 * vii / (vti * epi ** 1.5)
+        bsq = b0 ** 2 / (bp0 ** 2 + (b0) ** 2)
+        fasp = 0.5 / np.sqrt(epi) * (bsq - (1.0 / bsq if bsq else 0.0))
+        pkis = (0.66 + 1.88 * np.sqrt(epi) - 1.54 * epi) * bsq
+        pki = 0.66 * (
+            pkis / 0.66 / (1.0 + 1.03 * np.sqrt(abs(vi0)) + 0.31 * vi0)
+            + 1.77 * epi ** 1.5 * vi0 * fasp / (1.0 + 0.74 * epi ** 1.5 * vi0)
+        )
+        dxq[i] = 1.0 * 1.5 * float(zeff) * pki * di * 1.0e-3 * gra2[i]
+    return dxq
+
+
 def energy_on_equilibrium(
     *,
     psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted,
@@ -727,7 +799,13 @@ def energy_on_equilibrium(
             continue
         psi_1d[i] = -pfi[i] / q[i]
     tok1 = tok1_of(geo["c2"], psi_1d, geo["s"], ai)
-    volt = volt_inductive(dm0, dmn, tay_ms)
+    from cedes.cde.difmf3 import ajf_weight
+
+    ajf, weight = ajf_weight(
+        te, ne / 1.0e19, q, f, ha, dm0, dfmax, dfmax0, tay_ms, rs0, float(zeff),
+        pfi, geo["a_m"], geo["r_m"],
+    )
+    volt = volt_inductive(dm0, dmn, tay_ms, ajf, weight)
     qdg = qdg_of(tok1, volt, geo["s"], geo["vi"])
     pne = ne / 1.0e19
     if n_d_rho is None:
@@ -743,7 +821,10 @@ def energy_on_equilibrium(
     pd, pt, pne = dens_prog_dt(pd, pt, geo["vi"], ha, pd0_p_of(tt_ms), pt0_p_of(tt_ms))
     ph = np.zeros(n)
     z = np.full(n, float(zeff))
-    dxq_neo = np.zeros(n)
+    dxq_neo = neo_ion_dxq(
+        te, ti, pne, pd, pt, ph, q, psi_1d, geo["gra1"], geo["gra2"],
+        geo["a_m"], geo["r_m"], rs0, float(zeff),
+    )
     dxe, dxq = bohm_chi(
         te, pne, q, dfmax, BT0_KG, geo["a_m"], geo["r_m"], geo["gra2"], dxq_neo,
     )
@@ -753,7 +834,17 @@ def energy_on_equilibrium(
     stepped = energy_step(
         te, ti, pne, pd, pt, ph, z, geo["vi"], ha, ai, ha2, geo["gra2"],
         dxe, dxq, qdg, ggen, ten, tqn, tt_ms, tay_ms, ntay, dfmax, dfmax0,
+        q_imp=q_imp_of(pne),
     )
+    if float(tt_ms) > 3500.0:
+        from cedes.transport.dina_zyb import mix_profiles, should_mix
+        if should_mix(q, ntay):
+            mixed = mix_profiles(
+                q, stepped["te"], stepped["ti"], ha, ai, dm0, dfmax, geo["vi"], pd, pt,
+            )
+            if mixed["hit"]:
+                stepped["te"] = mixed["te"]
+                stepped["ti"] = mixed["ti"]
     return {
         "te": _interp(s_surf, stepped["te"], s_rho),
         "ti": _interp(s_surf, stepped["ti"], s_rho),

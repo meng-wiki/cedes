@@ -337,6 +337,75 @@ def _interp(s_src, y, s_dst):
     return np.interp(np.asarray(s_dst, dtype=np.float64), s_src[order], y[order])
 
 
+def ajf_weight(te, ne19, q, f, ha, dm0, dfmax, dfmax0, tay_ms, rs0, zeff, pfi, a_m, r_m):
+    """``ajf`` and the geometric ``weight`` in ``DIFMF_3``.
+
+    ``fi_dot = n_pol * (dfmax - dfmax0) / tay_s`` with ``n_pol = 1`` once
+    ``tay`` is a real step. ``alfa3 = 1 / (f**2 * rs0)``, ``alfa1 = sig0``.
+    ``weight = dh2*alfa2 + dh1*alfa2_next`` is what cancels in
+    ``volt = -(aje + ajf) / 100 / weight`` when ``ajf`` is zero.
+    """
+    te = np.asarray(te, dtype=np.float64)
+    ne19 = np.asarray(ne19, dtype=np.float64)
+    q = np.asarray(q, dtype=np.float64)
+    f = np.asarray(f, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    dm0 = np.asarray(dm0, dtype=np.float64)
+    dfmax = np.asarray(dfmax, dtype=np.float64)
+    dfmax0 = np.asarray(dfmax0, dtype=np.float64)
+    pfi = np.asarray(pfi, dtype=np.float64)
+    a_m = np.asarray(a_m, dtype=np.float64)
+    r_m = np.asarray(r_m, dtype=np.float64)
+    n = te.size
+    ajf = np.zeros(n)
+    weight = np.ones(n)
+    if n < 3 or float(tay_ms) == 0.0:
+        return ajf, weight
+    tay_s = float(tay_ms) * 1.0e-3
+    n1 = n - 1
+    epi = np.ones(n)
+    for i in range(n):
+        if r_m[i] > 0.0:
+            epi[i] = a_m[i] / r_m[i]
+    zarr = np.full(n, float(zeff) if np.ndim(zeff) == 0 else float(np.asarray(zeff).reshape(-1)[0]))
+    sigk = eni_sigk(te, ne19, q, epi, zarr, rs0)
+    if n > 1:
+        sigk[0] = sigk[1]
+    z = float(zarr[0])
+    for i in range(n):
+        if abs(sigk[i]) <= 1.0e-3:
+            sigk[i] = 1.0 / max(z, 1.0e-6)
+    dh1 = np.zeros(n)
+    dh2 = np.zeros(n)
+    dh1[0] = dh2[0] = 0.5
+    for i in range(1, n1):
+        den = ha[i] + ha[i + 1]
+        if den == 0.0:
+            continue
+        dh1[i] = ha[i] / den
+        dh2[i] = ha[i + 1] / den
+    sig0 = np.zeros(n)
+    for i in range(n1):
+        sig0[i] = SIG_COEF * te[i] ** 1.5 * (dh1[i] * sigk[min(i + 1, n1)] + dh2[i] * sigk[i])
+    fi_dot = (dfmax - dfmax0) / tay_s
+    alfa3 = np.zeros(n)
+    alfa2 = np.zeros(n)
+    for i in range(1, n):
+        if f[i] == 0.0:
+            continue
+        alfa3[i] = 1.0 / (f[i] ** 2 * rs0)
+        alfa2[i] = pfi[i] * alfa3[i]
+    for i in range(1, n1):
+        if ha[i] == 0.0 or ha[i + 1] == 0.0:
+            continue
+        ajf[i] = -fi_dot[i] * sig0[i] * (
+            dh1[i] * alfa3[i + 1] * (dm0[i + 1] - dm0[i]) / ha[i + 1]
+            + dh2[i] * alfa3[i] * (dm0[i] - dm0[i - 1]) / ha[i]
+        )
+        weight[i] = dh2[i] * alfa2[i] + dh1[i] * alfa2[i + 1]
+    return ajf, weight
+
+
 def pll_of_boundary(psi_pl_si, R, Z, bound_R, bound_Z, tpl_kA):
     """``pl_integ``: average ``pspl`` on the boundary, then ``pll = fpl * 2π / tpl``.
 
