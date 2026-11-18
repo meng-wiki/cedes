@@ -1081,6 +1081,25 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     else:
         loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
+    if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) >= 1200.0 - 1.0e-6:
+        # neq0 follows the column with spoint. The global O-point at a few
+        # hundred kiloamperes is a coil well, and the LCFS of that well is not
+        # the gap the figure compares.
+        seed_r = float(getattr(state, "R_A", 5.88))
+        seed_z = float(getattr(state, "Z_A", 0.0))
+        if (not bool(has)) or float(np.hypot(float(R_A) - seed_r, float(Z_A) - seed_z)) > 1.60:
+            from cedes.equilibrium.dina_picard import follow_axis, _region_from_axis
+            axis_r, axis_z, axis_psi = follow_axis(
+                psi, np.asarray(tables.R), np.asarray(tables.Z), seed_r, seed_z, 1.60,
+            )
+            region = _region_from_axis(psi, tables, sign, axis_r, axis_z, axis_psi)
+            has = True
+            R_A = region["R_A"]
+            Z_A = region["Z_A"]
+            psi_A = region["psi_A"]
+            psi_B = region["psi_B"]
+            diverted = region["diverted"]
+            mask = region["mask"]
     if not bool(has):
         # Before 1.2 s the total flux is the coils plus a small disk. The host
         # locator does not see an axis. The mesh below is only so this step can

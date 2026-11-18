@@ -601,6 +601,100 @@ def _sample(R, Z, field, r, z):
     )
 
 
+def _boxd(psi, R, Z, r, z):
+    """``boxd``: value, ``d/dR``, ``d/dZ``, ``d²/dRdZ``, ``d²/dR²``, ``d²/dZ²``.
+
+    The derivatives are centred differences of ``ψ``, sampled bilinearly.
+    ``oosep_4.f`` stores them as ``pds(1)`` through ``pds(6)`` with ``pds(4)``
+    the mixed derivative and ``pds(5)``, ``pds(6)`` the pure second derivatives.
+    """
+    psi = np.asarray(psi, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    dpsi_dR = np.gradient(psi, dR, axis=0)
+    dpsi_dZ = np.gradient(psi, dZ, axis=1)
+    return (
+        _sample(R, Z, psi, r, z),
+        _sample(R, Z, dpsi_dR, r, z),
+        _sample(R, Z, dpsi_dZ, r, z),
+        _sample(R, Z, np.gradient(dpsi_dR, dZ, axis=1), r, z),
+        _sample(R, Z, np.gradient(dpsi_dR, dR, axis=0), r, z),
+        _sample(R, Z, np.gradient(dpsi_dZ, dZ, axis=1), r, z),
+    )
+
+
+def spoint_axis(psi, R, Z, r_seed, z_seed):
+    """``spoint`` with ``ksep = -1`` (``oosep_4.f``). Newton from the previous axis.
+
+    The step is limited to one cell diagonal and damped by one half, for at
+    most 100 passes. A singular Hessian stops the Fortran run. The last
+    interior point is kept so one sample does not end the discharge.
+    """
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    dxy = float(np.hypot(R[1] - R[0], Z[1] - Z[0]))
+    r = float(r_seed)
+    z = float(z_seed)
+    xerr0 = 0.0
+    yerr0 = 0.0
+    value = _sample(R, Z, np.asarray(psi), r, z)
+    for _jj in range(100):
+        if r <= float(R[1]) or r >= float(R[-2]) or z <= float(Z[1]) or z >= float(Z[-2]):
+            break
+        value, fr, fz, frz, frr, fzz = _boxd(psi, R, Z, r, z)
+        det = frr * fzz - frz * frz
+        if abs(det) < 1.0e-15:
+            break
+        xerr = (-fr * fzz + frz * fz) / det
+        yerr = (-frr * fz + fr * frz) / det
+        derr = float(np.hypot(xerr, yerr))
+        if derr > dxy:
+            scale = dxy / derr
+            xerr *= scale
+            yerr *= scale
+        r = r + 0.5 * (xerr + xerr0)
+        z = z + 0.5 * (yerr + yerr0)
+        xerr0 = xerr
+        yerr0 = yerr
+        if derr < 1.0e-7 * dxy:
+            break
+    return float(r), float(z), float(value)
+
+
+def mag_ax(psi, R, Z, um, vm):
+    """``mag_ax`` (``neq0_sep_lim_32.f``): the maximum of ``ψ`` inside half a cell of ``(um, vm)``."""
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    best = -1.0e300
+    rb = float(um)
+    zb = float(vm)
+    for i in range(8):
+        rr = float(um) - 0.5 * dR + i * dR / 7.0
+        for j in range(8):
+            zz = float(vm) - 0.5 * dZ + j * dZ / 7.0
+            val = _sample(R, Z, np.asarray(psi), rr, zz)
+            if val > best:
+                best = val
+                rb = rr
+                zb = zz
+    return rb, zb, float(best)
+
+
+def follow_axis(psi, R, Z, seed_r, seed_z, eu):
+    """Axis of one Picard pass.
+
+    ``neq0_sep_lim_32.f`` calls ``spoint`` from ``(um, vm)``. ``mag_ax`` runs
+    only when that Newton lands more than ``eu`` away, and it searches half a
+    cell around the previous axis, not the global maximum.
+    """
+    r, z, psi_a = spoint_axis(psi, R, Z, seed_r, seed_z)
+    if float(np.hypot(r - float(seed_r), z - float(seed_z))) > float(eu):
+        r, z, psi_a = mag_ax(psi, R, Z, seed_r, seed_z)
+    return r, z, psi_a
+
+
 def hold_axis(psi, R, Z, brad, bvert, rref, zref):
     """``br_bz_rus_kav``: four passes of the local gradient, accumulated into ``brad`` and ``bvert``.
 
@@ -678,6 +772,41 @@ def _region(psi_si, tables, sign):
     }
 
 
+def _region_from_axis(psi_si, tables, sign, r_m, z_m, psi_a):
+    """Closed-flux label around a ``spoint`` axis.
+
+    X-points of a distant coil extremum are dropped. The boundary is then the
+    limiter, which is the limited column ``spoint`` is following.
+    """
+    import jax.numpy as jnp
+
+    from cedes.equilibrium.boundary import lcfs_and_mask
+    from cedes.equilibrium.critical import find_critical
+
+    has, r_g, z_g, _psi_g, x_pts, valid = find_critical(
+        jnp.asarray(psi_si), jnp.asarray(tables.R), jnp.asarray(tables.Z),
+        jnp.asarray(tables.inside_limiter), float(sign),
+        x_search_region=jnp.asarray(tables.x_search_region),
+    )
+    far = (not bool(has)) or float(np.hypot(float(r_g) - r_m, float(z_g) - z_m)) > EU_CM / CM_PER_M
+    if far:
+        x_pts = jnp.zeros((4, 3))
+        valid = jnp.zeros((4,), dtype=bool)
+    psi_b, diverted, mask, psi_n = lcfs_and_mask(
+        jnp.asarray(psi_si), jnp.asarray(tables.R), jnp.asarray(tables.Z),
+        jnp.asarray(tables.inside_limiter), jnp.asarray(tables.limiter_samples),
+        True, float(r_m), float(z_m), float(psi_a), x_pts, valid, float(sign), lim_ok=None,
+    )
+    return {
+        "R_A": float(r_m), "Z_A": float(z_m), "psi_A": float(psi_a), "psi_B": float(psi_b),
+        "diverted": bool(diverted),
+        "mask": np.asarray(mask).astype(bool),
+        "psiN": np.asarray(psi_n, dtype=np.float64),
+        "x_points": np.asarray(x_pts, dtype=np.float64),
+        "has_axis": True,
+    }
+
+
 def picard(
     R_cm, Z_cm, psi_pl, psi_ext, psi_g,
     *,
@@ -708,25 +837,29 @@ def picard(
     al1 = 1.0
     n_iter = 0
     region = None
+    # equil sets rref = rmag at the start of the step. At the ptoke0 exit that
+    # axis is the disk centre, not a critical point of the coil field.
+    if not np.isfinite(rref) or rref <= 0.0:
+        rref = R0_DISK_CM
+        zref = Z0_DISK_CM
+    seed_r = float(rref)
+    seed_z = float(zref)
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
         if virtual:
-            if not np.isfinite(rref) or rref <= 0.0:
-                # The transition sets rref = rmag, zref = zmag once.
-                psi_si = psi * PSI_TO_SI
-                ok, region = _region(psi_si, tables_m, sign)
-                if ok:
-                    rref = region["R_A"] * CM_PER_M
-                    zref = region["Z_A"] * CM_PER_M
-                else:
-                    rref = RS0_CM
-                    zref = 0.0
             psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
             psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, rref, zref)
         psi_g = psi
         psi_si = psi_g * PSI_TO_SI
-        ok, region = _region(psi_si, tables_m, sign)
+        # The current is built on the spoint axis. A global O-point of the
+        # coil field is not the column.
+        axis_r, axis_z, axis_psi = follow_axis(psi_g, R, Z, seed_r, seed_z, EU_CM)
+        seed_r, seed_z = axis_r, axis_z
+        region = _region_from_axis(
+            psi_si, tables_m, sign, axis_r / CM_PER_M, axis_z / CM_PER_M, axis_psi * PSI_TO_SI,
+        )
+        ok = bool(np.any(region["mask"]))
         if not ok:
             f = np.zeros_like(pspl)
             al1 = 1.0
@@ -744,7 +877,7 @@ def picard(
             break
     return PicardState(
         psi_pl=pspl, psi_total=psi_g, brad=brad, bvert=bvert,
-        rref_cm=rref, zref_cm=zref, n_iter=n_iter, errm=errm, al1=al1,
+        rref_cm=seed_r, zref_cm=seed_z, n_iter=n_iter, errm=errm, al1=al1,
         kind="equil" if float(omega) == OMEGA_EQUIL else "equil2",
         pp=pp_w, pff=pff_w, poa=poa,
     )
@@ -760,7 +893,7 @@ def disk(R_cm, Z_cm, psi_ext, tpl, r0=R0_DISK_CM, z0=Z0_DISK_CM, eu=EU_CM):
     psi = pspl + np.asarray(psi_ext, dtype=np.float64)
     return PicardState(
         psi_pl=pspl, psi_total=psi, brad=0.0, bvert=0.0,
-        rref_cm=float("nan"), zref_cm=float("nan"), n_iter=1, errm=0.0, al1=al1,
+        rref_cm=float(r0), zref_cm=float(z0), n_iter=1, errm=0.0, al1=al1,
         kind="disk",
     )
 
@@ -803,8 +936,8 @@ def equilibrium_si(
                 np.asarray(psi_pl_si) + np.asarray(psi_ext_si), R_m, Z_m, tables, sign,
                 te, ti, ne, s_kin, rs0_cm,
             )
-        rref = RS0_CM if rref_cm is None or not np.isfinite(float(rref_cm)) else float(rref_cm)
-        zref = 0.0 if zref_cm is None or not np.isfinite(float(zref_cm)) else float(zref_cm)
+        rref = R0_DISK_CM if rref_cm is None or not np.isfinite(float(rref_cm)) else float(rref_cm)
+        zref = Z0_DISK_CM if zref_cm is None or not np.isfinite(float(zref_cm)) else float(zref_cm)
         brad_u = float(brad)
         bvert_u = float(bvert)
         if int(ntay) >= NEXT2 + 1:
@@ -822,11 +955,18 @@ def equilibrium_si(
     total_si = state.psi_total * PSI_TO_SI
     ext_si = np.asarray(psi_ext_si, dtype=np.float64)
     pl_si = total_si - ext_si
-    ok, region = _region(total_si, tables, sign)
-    # ptoke0's axis is the disk centre. A critical point of the coil field is
-    # not that axis, and it trips the vertical check before 1.2 s.
-    if not ok or state.kind == "disk":
+    if state.kind == "disk":
+        # ptoke0's axis is the disk centre. A critical point of the coil field
+        # is not that axis, and it trips the vertical check before 1.2 s.
         region = _fallback_axis(total_si, R_m, Z_m, sign, state.kind)
+    else:
+        axis_r, axis_z, axis_psi = follow_axis(
+            state.psi_total, R, Z, state.rref_cm, state.zref_cm, EU_CM,
+        )
+        region = _region_from_axis(
+            total_si, tables, sign,
+            axis_r / CM_PER_M, axis_z / CM_PER_M, axis_psi * PSI_TO_SI,
+        )
     j = j_phi_si(f_scaled, float(R[1] - R[0]), float(Z[1] - Z[0]))
     if state.kind != "disk" and region.get("mask") is not None and pp is not None:
         # The last Picard pass already applied al1. Report the current that matches tpl.
