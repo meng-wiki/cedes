@@ -514,9 +514,11 @@ def test_mode_b_gates_hold_the_limiter_and_open_vs_with_zero_velocity():
     assert np.allclose(per * n, limited)
 
 
-def test_dt_ms_has_four_edges_on_the_dina_ramp_and_legacy_is_the_default():
+def test_dt_ms_dina_keeps_tay_and_legacy_uses_ramp_and_flat():
     from cedes.iter_discharge import _dt_ms
     from cedes.coupling.step import _vs_mode
+    # ramp_ms and flat_ms stay at the old CEDES values on purpose: the dina
+    # path must ignore them. DINA 15MA keeps tay = 2 ms through the flat top.
     dina = Config(raw={
         "scenario": {"ramp_model": "dina", "t_eq_s": 1.2, "t_2d_s": 3.5, "tt_rampup_s": 75.0},
         "time": {"schedule": {"zerod_ms": 2.0, "phase_c_ms": 2.0, "ramp_ms": 8.0, "flat_ms": 50.0}},
@@ -525,8 +527,10 @@ def test_dt_ms_has_four_edges_on_the_dina_ramp_and_legacy_is_the_default():
     assert _dt_ms(1.199, dina) == 2.0
     assert _dt_ms(1.2, dina) == 2.0
     assert _dt_ms(3.499, dina) == 2.0
-    assert _dt_ms(3.5, dina) == 8.0
-    assert _dt_ms(75.0, dina) == 50.0
+    assert _dt_ms(3.5, dina) == 2.0
+    assert _dt_ms(10.0, dina) == 2.0
+    assert _dt_ms(75.0, dina) == 2.0
+    assert _dt_ms(80.0, dina) == 2.0
     legacy = Config(raw={
         "scenario": {"t_2d_s": 3.5, "tt_rampup_s": 75.0},
         "time": {"schedule": {"zerod_ms": 2.0, "ramp_ms": 8.0, "flat_ms": 50.0}},

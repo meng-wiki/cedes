@@ -121,6 +121,13 @@ def _handover(tables_j, solver, I, zd, F_edge: float, sign: float,
 
 
 def _dt_ms(t_s: float, cfg) -> float:
+    """Step length in ms.
+
+    ``ramp_model: dina`` keeps DINA's ``tay`` for the whole shot. On 15MA_40ka
+    that value is 2 ms. ``equil2`` can grow ``tay`` by 1.2 up to ``tay_simul``,
+    but only while ``next+1 < ntay < next+30``. ``next`` stays 1 and ``equil2``
+    starts at 3500 ms, so the growth does not run and the flat top stays at 2 ms.
+    """
     sched = cfg.get("time", "schedule", default={}) or {}
     t_2d = float(cfg.get("scenario", "t_2d_s", default=3.5))
     ramp = str(cfg.get("scenario", "ramp_model", default="legacy"))
@@ -128,9 +135,8 @@ def _dt_ms(t_s: float, cfg) -> float:
         t_eq = float(cfg.get("scenario", "t_eq_s", default=1.2))
         if t_s < t_eq:
             return float(sched.get("zerod_ms", 2.0))
-        if t_s < t_2d:
-            return float(sched.get("phase_c_ms", sched.get("zerod_ms", 2.0)))
-    elif t_s < t_2d:
+        return float(sched.get("phase_c_ms", sched.get("zerod_ms", 2.0)))
+    if t_s < t_2d:
         return float(sched.get("zerod_ms", 2.0))
     if t_s < float(cfg.get("scenario", "tt_rampup_s", default=75.0)):
         return float(sched.get("ramp_ms", 8.0))

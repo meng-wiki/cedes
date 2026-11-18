@@ -9,16 +9,17 @@ closure:
 time:
   t_start_ms: 0
   t_end_ms: 660000
-  dt_ms: 8.0
+  dt_ms: 2.0
   snapshot_every_ms: 5000
   # Each invocation stops before 20 minutes so it can be resumed.
   wall_budget_s: 1080
   schedule:
+    # DINA 15MA keeps tay = 2 ms. equil2's tay *= 1.2 does not run: next stays 1.
     vacuum_ms: 2
     zerod_ms: 2
     phase_c_ms: 2
-    ramp_ms: 8
-    flat_ms: 50
+    ramp_ms: 2
+    flat_ms: 2
 solver:
   engine: host
   outer: anderson
