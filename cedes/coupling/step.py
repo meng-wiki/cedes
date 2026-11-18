@@ -991,7 +991,9 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
             "p_oh": np.nan, "p_oh_full": np.nan, "p_ei": np.nan, "p_rad": np.nan, "p_edge": np.nan,
             "temp_res": 0.0, "chi_e": z, "chi_i": z, "q_oh": z, "chi_e_mid": np.nan, "chi_i_mid": np.nan,
         }
-    elif (getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False)) or ctx.post_cq:
+    elif getattr(ctx, "dina_after", False) or (
+        getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False)
+    ) or ctx.post_cq:
         Te = np.asarray(state.te, dtype=np.float64)
         Ti = np.asarray(state.ti, dtype=np.float64)
         sigma = sigma_old
@@ -1353,8 +1355,41 @@ def _dina_diffusion(ctx, state, ev, pre):
     return np.asarray(diff["u_rho"], dtype=np.float64), diff
 
 
+def _dina_energy(ctx, state, ev, pre):
+    """``ENERGY`` on the flux surfaces. A failed surface leaves the previous Te."""
+    from cedes.transport.dina_energy import energy_on_equilibrium
+
+    out = ev["out"]
+    geo = pre["geo"]
+    kin = pre["kin"]
+    try:
+        stepped = energy_on_equilibrium(
+            psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
+            R_A=float(out.R_A), Z_A=float(out.Z_A),
+            psi_A=float(out.psi_A), psi_B=float(out.psi_B), diverted=bool(out.diverted),
+            s_rho=np.asarray(geo.s),
+            te_rho=np.asarray(kin["Te"]), ti_rho=np.asarray(kin["Ti"]),
+            ne_rho=np.asarray(kin["ne"]), F_rho=np.asarray(geo.F), q_rho=np.asarray(geo.q),
+            tay_ms=float(ctx.dt_ms), ntay=int(getattr(state, "dina_ntay", 1)),
+            zeff=float(ctx.knobs["zeff"]), tt_ms=float(ctx.t_next),
+            ggen_rho=getattr(state, "dina_ggen", None),
+            ten_rho=getattr(state, "dina_ten", None),
+            tqn_rho=getattr(state, "dina_tqn", None),
+            dfmax_prev=getattr(state, "dina_dfmax_en", None),
+            dm0_prev=getattr(state, "dina_dm0_en", None),
+            n_d_rho=getattr(state, "n_d", None),
+            n_t_rho=getattr(state, "n_t", None),
+        )
+    except Exception:
+        return None
+    kin["Te"] = np.asarray(stepped["te"], dtype=np.float64)
+    kin["Ti"] = np.asarray(stepped["ti"], dtype=np.float64)
+    kin["te0"] = float(kin["Te"][0])
+    return stepped
+
+
 def _profiles_after_equilibrium(ctx, state, ev):
-    """Energy and current diffusion after the equilibrium, with CEDES operators.
+    """ENERGY and DIFMF_3 after the equilibrium.
 
     The Grad–Shafranov solve has already used the profiles on ``state``.
     The temperature, ``u`` and FF' produced here are what the next step reads.
@@ -1371,6 +1406,7 @@ def _profiles_after_equilibrium(ctx, state, ev):
         )
     finally:
         ctx.dina_after = False
+    energy = _dina_energy(ctx, state, ev, pre)
     ipbc = getattr(ctx, "ipbc", None)
     delta = 0.0 if ipbc is None else float(ipbc["delta"])
     i_target = None if ipbc is None or not ipbc["in_window"] else ipbc["i_target"]
@@ -1388,7 +1424,7 @@ def _profiles_after_equilibrium(ctx, state, ev):
     updated.update(
         geo=pre["geo"], kin=pre["kin"], ohm=pre["ohm"], u_new=u_new, ff_new=ff_new,
         mass=pre["mass"], a_conv=pre["a_conv"], s_src=pre["s_src"], i_bs=pre["i_bs"],
-        pre=pre, delta=float(delta_new), dina=dina_diff,
+        pre=pre, delta=float(delta_new), dina=dina_diff, dina_energy=energy,
     )
     # pp and pff for the next equilibrium, from the temperatures this step just stored.
     # The equilibrium above already consumed the previous step's pair.
@@ -1820,6 +1856,13 @@ def _finish(ctx, state, ev, outer, mix):
             new.aj0_ech = np.asarray(state.aj0_ech)
         if getattr(state, "aj_cd", None) is not None:
             new.aj_cd = np.asarray(state.aj_cd)
+    en = ev.get("dina_energy")
+    if en is not None:
+        new.dina_ggen = np.asarray(en["ggen"])
+        new.dina_dfmax_en = np.asarray(en["dfmax"])
+        new.dina_dm0_en = np.asarray(en["dm0"])
+        new.dina_ten = np.asarray(ev["kin"]["Te"])
+        new.dina_tqn = np.asarray(ev["kin"]["Ti"])
     eq = ev.get("dina_eq") or {}
     if eq:
         new.dina_brad = float(eq.get("brad", getattr(state, "dina_brad", 0.0)))
