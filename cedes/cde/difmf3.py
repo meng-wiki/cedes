@@ -337,6 +337,48 @@ def _interp(s_src, y, s_dst):
     return np.interp(np.asarray(s_dst, dtype=np.float64), s_src[order], y[order])
 
 
+def pll_of_boundary(psi_pl_si, R, Z, bound_R, bound_Z, tpl_kA):
+    """``pl_integ``: average ``pspl`` on the boundary, then ``pll = fpl * 2π / tpl``.
+
+    ``pll_new`` is commented out at the equilibrium call. ``pspl`` is the plasma
+    flux in the units ``write_eqdsk`` undoes with ``1e-5``. The loop starts at
+    the second boundary point, matching ``j = 2, jbound``.
+    """
+    psi = np.asarray(psi_pl_si, dtype=np.float64) / 1.0e-5
+    r_axis = np.asarray(R, dtype=np.float64).reshape(-1)
+    z_axis = np.asarray(Z, dtype=np.float64).reshape(-1)
+    br = np.asarray(bound_R, dtype=np.float64).reshape(-1)
+    bz = np.asarray(bound_Z, dtype=np.float64).reshape(-1)
+    tpl = float(tpl_kA)
+    if br.size < 2 or not np.isfinite(tpl) or abs(tpl) < 1.0e-12:
+        return None
+    if psi.ndim != 2 or r_axis.size != psi.shape[0] or z_axis.size != psi.shape[1]:
+        return None
+    samples = [_bilinear(psi, r_axis, z_axis, float(r), float(z)) for r, z in zip(br[1:], bz[1:])]
+    samples = [s for s in samples if np.isfinite(s)]
+    if not samples:
+        return None
+    return float(np.mean(samples) * 2.0 * np.pi / tpl)
+
+
+def _bilinear(psi, r_axis, z_axis, r, z):
+    i = int(np.searchsorted(r_axis, r) - 1)
+    j = int(np.searchsorted(z_axis, z) - 1)
+    i = min(max(i, 0), r_axis.size - 2)
+    j = min(max(j, 0), z_axis.size - 2)
+    dr = r_axis[i + 1] - r_axis[i]
+    dz = z_axis[j + 1] - z_axis[j]
+    tr = 0.0 if dr == 0.0 else (r - r_axis[i]) / dr
+    tz = 0.0 if dz == 0.0 else (z - z_axis[j]) / dz
+    tr = min(max(tr, 0.0), 1.0)
+    tz = min(max(tz, 0.0), 1.0)
+    v00 = psi[i, j]
+    v10 = psi[i + 1, j]
+    v01 = psi[i, j + 1]
+    v11 = psi[i + 1, j + 1]
+    return (1.0 - tr) * (1.0 - tz) * v00 + tr * (1.0 - tz) * v10 + (1.0 - tr) * tz * v01 + tr * tz * v11
+
+
 def evolve_dina(
     *,
     psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted,
@@ -350,10 +392,9 @@ def evolve_dina(
 
     ``tpl`` is ``ip_A / 1e3``. ``diter_1.f`` prints that current as kA.
     ``udd = 0`` is the initialization in ``n_matlab_kav.f``; the later write of
-    ``udd`` inside ``DIFMF_3`` is commented out. When ``pll`` is omitted the edge
-    condition is the ``ntay <= next`` branch (edge current ``tpl``), because
-    ``pll`` is produced by ``pll_new`` / ``flux_pl`` and that mutual integral is
-    not part of this diffusion step.
+    ``udd`` inside ``DIFMF_3`` is commented out. ``ntay <= next`` still uses the
+    edge current ``tpl``. After that, ``ndop1`` sets ``pll0 = pll`` and
+    ``tpl0 = tpl`` and the edge uses the ``pll`` coefficients.
     """
     from cedes.equilibrium.surfaces import flux_surfaces
 
@@ -410,4 +451,5 @@ def evolve_dina(
     out["u_rho"] = u_rho
     out["dfmax"] = dfmax
     out["s_surf"] = s_surf
+    out["pll"] = None if pll is None else float(pll)
     return out

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from cedes.cde.difmf3 import SIG_COEF, difmf3, eni_sigk, midc_shells, normalized_ha
+from cedes.cde.difmf3 import SIG_COEF, difmf3, eni_sigk, midc_shells, normalized_ha, pll_of_boundary
 
 
 def _base(aj0_ech, ntay=2):
@@ -74,3 +74,13 @@ def test_midc_shell_of_nested_circles_has_positive_area():
     assert spo[1] > 0.0 and spo[2] > 0.0
     assert vi[2] > vi[1] > 0.0
     assert c2[2] != 0.0 and c3[2] != 0.0
+
+
+def test_pll_is_the_boundary_average_of_pspl():
+    R = np.linspace(4.0, 8.0, 5)
+    Z = np.linspace(-2.0, 2.0, 5)
+    psi = np.full((5, 5), 1.0e-5)
+    bound_r = np.array([6.0, 6.2, 6.4])
+    bound_z = np.array([0.0, 0.2, -0.2])
+    pll = pll_of_boundary(psi, R, Z, bound_r, bound_z, tpl_kA=10.0)
+    assert np.isclose(pll, 2.0 * np.pi / 10.0)

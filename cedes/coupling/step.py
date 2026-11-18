@@ -1332,6 +1332,16 @@ def _dina_diffusion(ctx, state, ev, pre):
     n = int(np.asarray(geo.rho).size)
     zeff = float(ctx.knobs["zeff"])
     ntay = int(getattr(state, "dina_ntay", 1))
+    from cedes.cde.difmf3 import pll_of_boundary
+    tpl_kA = float(out.Ip) / 1.0e3
+    pll_now = pll_of_boundary(
+        np.asarray(out.psi_pl), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+        np.asarray(getattr(geo, "lcfs_R", [])), np.asarray(getattr(geo, "lcfs_Z", [])),
+        tpl_kA,
+    )
+    if pll_now is None:
+        held = getattr(state, "dina_pll", None)
+        pll_now = None if held is None else float(held)
     diff = evolve_dina(
         psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
         R_A=float(out.R_A), Z_A=float(out.Z_A), psi_A=float(out.psi_A), psi_B=float(out.psi_B),
@@ -1346,9 +1356,9 @@ def _dina_diffusion(ctx, state, ev, pre):
         dm0_prev=getattr(state, "dina_dm0", None),
         dfmax_prev=getattr(state, "dina_dfmax", None),
         udd=float(getattr(state, "dina_udd", 0.0)),
-        pll=getattr(state, "dina_pll", None),
-        pll0=float(getattr(state, "dina_pll0", 0.0)),
-        tpl0=float(getattr(state, "dina_tpl0", 0.0)),
+        pll=pll_now,
+        pll0=0.0 if pll_now is None else float(pll_now),
+        tpl0=tpl_kA,
         next_=1,
     )
     diff["ntay_next"] = ntay + 1
@@ -1862,6 +1872,10 @@ def _finish(ctx, state, ev, outer, mix):
         new.dina_dm0 = np.asarray(dina["dm0"])
         new.dina_dfmax = np.asarray(dina["dfmax"])
         new.dina_ntay = int(dina["ntay_next"])
+        if dina.get("pll") is not None:
+            new.dina_pll = float(dina["pll"])
+            new.dina_pll0 = float(dina["pll"])
+            new.dina_tpl0 = float(out.Ip) / 1.0e3
         new.dina_udd = float(getattr(state, "dina_udd", 0.0))
         if getattr(state, "aj0_ech", None) is not None:
             new.aj0_ech = np.asarray(state.aj0_ech)
