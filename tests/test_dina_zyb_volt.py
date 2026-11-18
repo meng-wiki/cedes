@@ -3,7 +3,7 @@
 import numpy as np
 
 from cedes.cde.difmf3 import ajf_weight
-from cedes.transport.dina_energy import q_imp_of, volt_inductive
+from cedes.transport.dina_energy import bsq_fasp, q_imp_of, volt_inductive
 from cedes.transport.dina_zyb import mix_profiles, should_mix
 
 
@@ -61,6 +61,29 @@ def test_ajf_moves_volt_when_dfmax_changes():
     base = volt_inductive(dm0, dm0, 2.0)
     moved = volt_inductive(dm0, dm0, 2.0, ajf, weight)
     assert not np.allclose(moved, base)
+
+
+def test_bsq_is_one_when_the_poloidal_field_vanishes():
+    # J = 2 .. M-1. Cell-centre R is um, so f*rs0/UC equals b0.
+    # The two cells have unequal area, so the signed VI does not cancel.
+    n, m = 2, 4
+    r = np.zeros((n, m))
+    z = np.zeros((n, m))
+    um = 600.0
+    r[1, 0], r[1, 1], r[1, 2] = 580.0, 620.0, 580.0
+    r[0, 0], r[0, 1], r[0, 2] = 580.0, 620.0, 580.0
+    z[1, 0], z[1, 1], z[1, 2] = 0.0, 0.0, 0.0
+    z[0, 0], z[0, 1], z[0, 2] = -2.0, -2.0, -4.0
+    ha = np.ones(n)
+    psi = np.zeros(n)
+    f = np.full(n, 10.0)
+    bsq, fasp = bsq_fasp(r, z, ha, psi, f, um, um)
+    assert np.isclose(bsq[1], 1.0)
+    assert np.isclose(fasp[1], 0.0)
+    psi[1] = 1.0e8
+    bsq_pol, fasp_pol = bsq_fasp(r, z, ha, psi, f, um, um)
+    assert abs(bsq_pol[1] - 1.0) > 1.0e-6
+    assert fasp_pol[1] != 0.0
 
 
 def test_q_imp_is_zero_without_zrad():

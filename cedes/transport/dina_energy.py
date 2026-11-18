@@ -680,11 +680,71 @@ def q_imp_of(pne):
     return np.zeros(np.asarray(pne).shape, dtype=np.float64)
 
 
-def neo_ion_dxq(te, ti, pne, pd, pt, ph, q, psi, gra1, gra2, a_m, r_m, rs0, zeff, bt_kG=53.0):
+def bsq_fasp(r_cm, z_cm, ha, psi, f, rs0, um):
+    """``bsq`` and ``fasp`` from the ``diter_1.f`` contour sum.
+
+    ``M1 = M - 1`` and the poloidal index runs ``J = 2 .. M1``.
+    ``b0 = f(2) * rs0 / um``. ``fasp = 0.5/sqrt(epi) * (bsq - bsqi)``
+    with ``bsqi`` inverted after dividing by ``VI``.
+    """
+    r_cm = np.asarray(r_cm, dtype=np.float64)
+    z_cm = np.asarray(z_cm, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    psi = np.asarray(psi, dtype=np.float64)
+    f = np.asarray(f, dtype=np.float64)
+    n, m = r_cm.shape
+    bsq = np.zeros(n)
+    fasp = np.zeros(n)
+    if m < 4 or n < 2 or f.size < 2 or float(um) == 0.0 or float(rs0) == 0.0:
+        return bsq, fasp
+    b0 = float(f[1]) * float(rs0) / float(um)
+    if b0 == 0.0:
+        return bsq, fasp
+    for i in range(1, n):
+        acc = acc_i = vol = 0.0
+        xmin, xmax = 1.0e30, -1.0e30
+        for j in range(1, m - 1):
+            u1, v1 = r_cm[i, j], z_cm[i, j]
+            u2, v2 = r_cm[i - 1, j], z_cm[i - 1, j]
+            u4, v4 = r_cm[i, j - 1], z_cm[i, j - 1]
+            u3, v3 = r_cm[i - 1, j - 1], z_cm[i - 1, j - 1]
+            xmin = min(xmin, u1)
+            xmax = max(xmax, u1)
+            ua = u1 - u2 + u4 - u3
+            ut = u1 - u4 + u2 - u3
+            va = v1 - v2 + v4 - v3
+            vt = v1 - v4 + v2 - v3
+            ds = 0.25 * (ua * vt - va * ut)
+            uc = 0.25 * (u1 + u2 + u3 + u4)
+            if ds == 0.0 or uc == 0.0:
+                continue
+            g22 = 0.25 * (ut * ut + vt * vt)
+            gg = uc * ds
+            bp_j = -np.sqrt(g22) / (2.0 * np.pi * gg) * psi[i] * ha[i]
+            bt = f[i] * float(rs0) / uc
+            acc += b0 ** 2 / (bp_j ** 2 + bt ** 2) * ds * uc
+            acc_i += (bp_j ** 2 + bt ** 2) / b0 ** 2 * ds * uc
+            vol += uc * ds
+        if vol == 0.0:
+            continue
+        bsq[i] = acc / vol
+        bsqi = acc_i / vol
+        if bsqi == 0.0:
+            continue
+        bsqi = 1.0 / bsqi
+        epi = 0.5 * (xmax - xmin) / (0.5 * (xmax + xmin)) if xmax + xmin != 0.0 else 0.0
+        if epi <= 0.0:
+            continue
+        fasp[i] = 0.5 / np.sqrt(epi) * (bsq[i] - bsqi)
+    return bsq, fasp
+
+
+def neo_ion_dxq(te, ti, pne, pd, pt, ph, q, psi, gra1, gra2, a_m, r_m, rs0, zeff,
+                bsq, fasp, bt_kG=53.0):
     """Ion neoclassical ``DXQ`` from ``eni_imp_H.f``, then ``anom_i = 1``.
 
-    ``bsq`` and ``fasp`` use the surface ``GRA1`` in place of the contour sum
-    in ``diter_1.f``: ``bp0 = -psi / (2*pi*rs) * gra1``.
+    ``bsq`` and ``fasp`` are the ``diter_1.f`` contour sums. ``bp0`` is still
+    ``-psi / (2*pi*rs) * gra1``, which is what ``Q_I`` uses.
     """
     te = np.asarray(te, dtype=np.float64)
     ti = np.asarray(ti, dtype=np.float64)
@@ -729,12 +789,10 @@ def neo_ion_dxq(te, ti, pne, pd, pt, ph, q, psi, gra1, gra2, a_m, r_m, rs0, zeff
         q_i = epi * b0 / bp0
         di = ri ** 2 * q_i ** 2 / epi ** 1.5 * vii
         vi0 = np.sqrt(2.0) * q[i] * rs0 * vii / (vti * epi ** 1.5)
-        bsq = b0 ** 2 / (bp0 ** 2 + (b0) ** 2)
-        fasp = 0.5 / np.sqrt(epi) * (bsq - (1.0 / bsq if bsq else 0.0))
-        pkis = (0.66 + 1.88 * np.sqrt(epi) - 1.54 * epi) * bsq
+        pkis = (0.66 + 1.88 * np.sqrt(epi) - 1.54 * epi) * bsq[i]
         pki = 0.66 * (
             pkis / 0.66 / (1.0 + 1.03 * np.sqrt(abs(vi0)) + 0.31 * vi0)
-            + 1.77 * epi ** 1.5 * vi0 * fasp / (1.0 + 0.74 * epi ** 1.5 * vi0)
+            + 1.77 * epi ** 1.5 * vi0 * fasp[i] / (1.0 + 0.74 * epi ** 1.5 * vi0)
         )
         dxq[i] = 1.0 * 1.5 * float(zeff) * pki * di * 1.0e-3 * gra2[i]
     return dxq
@@ -821,9 +879,10 @@ def energy_on_equilibrium(
     pd, pt, pne = dens_prog_dt(pd, pt, geo["vi"], ha, pd0_p_of(tt_ms), pt0_p_of(tt_ms))
     ph = np.zeros(n)
     z = np.full(n, float(zeff))
+    bsq, fasp = bsq_fasp(R_s * 100.0, Z_s * 100.0, ha, psi_1d, f, rs0, r0_m * 100.0)
     dxq_neo = neo_ion_dxq(
         te, ti, pne, pd, pt, ph, q, psi_1d, geo["gra1"], geo["gra2"],
-        geo["a_m"], geo["r_m"], rs0, float(zeff),
+        geo["a_m"], geo["r_m"], rs0, float(zeff), bsq, fasp,
     )
     dxe, dxq = bohm_chi(
         te, pne, q, dfmax, BT0_KG, geo["a_m"], geo["r_m"], geo["gra2"], dxq_neo,
