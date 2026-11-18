@@ -514,6 +514,17 @@ def test_mode_b_gates_hold_the_limiter_and_open_vs_with_zero_velocity():
     assert np.allclose(per * n, limited)
 
 
+def test_dina_equilibrium_keeps_the_previous_ff():
+    """The equilibrium of a lagged step does not take the FF' just diffused."""
+    from types import SimpleNamespace
+    from cedes.coupling.step import _equilibrium_ff
+    state = SimpleNamespace(s_ff=np.array([0.0, 1.0]), ffprime=np.array([2.0, 4.0]))
+    geo = SimpleNamespace(s=np.array([0.0, 0.5, 1.0]))
+    diffused = np.array([9.0, 9.0, 9.0])
+    assert np.allclose(_equilibrium_ff(state, geo, diffused, False), diffused)
+    assert np.allclose(_equilibrium_ff(state, geo, diffused, True), [2.0, 3.0, 4.0])
+
+
 def test_dt_ms_dina_keeps_tay_and_legacy_uses_ramp_and_flat():
     from cedes.iter_discharge import _dt_ms
     from cedes.coupling.step import _vs_mode

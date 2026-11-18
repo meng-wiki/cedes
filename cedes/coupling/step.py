@@ -319,7 +319,10 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
     engine = str(cfg.get("solver", "engine", default="host")).strip().lower()
     if engine not in ("host", "jax"):
         raise ValueError(f"solver.engine must be host or jax, got {engine!r}")
-    if engine == "jax" and str(cfg.get("solver", "outer", default="legacy")) == "anderson":
+    # The dina path lags transport on this host step. The JAX map still
+    # updates FF' inside the equilibrium, so it is not used for that ramp.
+    dina_lag = str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina"
+    if engine == "jax" and str(cfg.get("solver", "outer", default="legacy")) == "anderson" and not dina_lag:
         from cedes.coupling.jstep import advance_jax
         return advance_jax(
             state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, extrapolate, voltages,
@@ -367,6 +370,10 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         mix = 1.0
     else:
         raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
+    if getattr(ctx, "dina_lag", False):
+        # Equilibrium above used the profiles already on ``state``.
+        # Energy and current diffusion run once here and are stored for the next step.
+        ev = _profiles_after_equilibrium(ctx, state, ev)
     return _finish(ctx, state, ev, outer, mix)
 
 
@@ -734,6 +741,8 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         i_short=int(lay.i_short),
         iter_on=str(cfg.get("transport", "density", "model", default="ts")) == "programmed",
         phase_c=phase_c_now,
+        dina_lag=str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina",
+        dina_after=False,
         known=known, unknown=unknown,
         ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
         knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
@@ -927,11 +936,16 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
             kin_in, (state.s_ck, state.pprime_ck), inside, rho_ts,
         )
         ne = np.asarray(floor_density(kin_ne["ne"], geo.V, float(temp["ne_floor_frac"])))
-        if getattr(ctx, "iter_on", False):
+        # Equilibrium of a dina step keeps the density already on the state.
+        # iter_phys runs with the energy step, after that equilibrium.
+        lag_now = getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False)
+        if getattr(ctx, "iter_on", False) and not lag_now:
             from cedes.coupling.iter_phys import prepare as _iter_prepare
             packed = _iter_prepare(ctx, state, geo, bool(np.asarray(diverted).item() if np.ndim(diverted) == 0 else diverted))
             ne = packed["ne"]
             energy_kw = packed["energy"]
+        elif lag_now and getattr(state, "ne_c", None) is not None:
+            ne = np.asarray(state.ne_c, dtype=np.float64)
         kin_old = dict(kin_ne)
         kin_old["Te"] = np.asarray(state.te, dtype=np.float64)
         kin_old["Ti"] = np.asarray(state.ti, dtype=np.float64)
@@ -969,7 +983,7 @@ def _frozen_temperature(ctx, state, geo, R_A, Z_A, psi_A, psi_B, diverted, mask,
             "p_oh": np.nan, "p_oh_full": np.nan, "p_ei": np.nan, "p_rad": np.nan, "p_edge": np.nan,
             "temp_res": 0.0, "chi_e": z, "chi_i": z, "q_oh": z, "chi_e_mid": np.nan, "chi_i_mid": np.nan,
         }
-    elif ctx.post_cq:
+    elif (getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False)) or ctx.post_cq:
         Te = np.asarray(state.te, dtype=np.float64)
         Ti = np.asarray(state.ti, dtype=np.float64)
         sigma = sigma_old
@@ -1222,8 +1236,14 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     u_b = -sign * float(out.psi_B)
     _a0p, _a1p, ub1, delta_new = ip_boundary(pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
     u_new = np.asarray(_dirichlet_u_jit(w0, w1, ub1))
-    ff_new = _ff_blend(ctx, state, geo, _ffprime_from(
+    ff_diffused = _ff_blend(ctx, state, geo, _ffprime_from(
         u_new, geo, mass, a_conv, s_src, u_old, kin["pprime"], dt_ms))
+    # During the dina equilibrium the FF' is the one committed last step.
+    # ``_profiles_after_equilibrium`` replaces it after the solve.
+    ff_new = _equilibrium_ff(
+        state, geo, ff_diffused,
+        getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False),
+    )
     I_new = np.asarray(out.I_e if out.I_e is not None else state.I_e).copy()
     # Known circuits are prescribed; the Newton already enforces that.
     if ctx.known.size:
@@ -1235,6 +1255,51 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         "i_bs": pre["i_bs"], "pre": pre,
         "delta": float(delta_new), "ip_bc": i_target is not None,
     }
+
+
+def _equilibrium_ff(state, geo, diffused_ff, lag: bool):
+    """FF' seen by the equilibrium. A lagged step keeps the previous profile."""
+    if not lag:
+        return diffused_ff
+    return np.asarray(_on_geo(np.asarray(state.s_ff), np.asarray(state.ffprime), geo.s))
+
+
+def _profiles_after_equilibrium(ctx, state, ev):
+    """Energy and current diffusion after the equilibrium, with CEDES operators.
+
+    The Grad–Shafranov solve has already used the profiles on ``state``.
+    The temperature, ``u`` and FF' produced here are what the next step reads.
+    This function does not call the equilibrium solver again.
+    """
+    ctx.dina_after = True
+    try:
+        pre = _frozen_map(
+            ctx, state,
+            np.asarray(ev["out"].psi_pl),
+            np.asarray(ev["I_new"]),
+            np.asarray(state.s_ff),
+            np.asarray(state.ffprime),
+        )
+    finally:
+        ctx.dina_after = False
+    ipbc = getattr(ctx, "ipbc", None)
+    delta = 0.0 if ipbc is None else float(ipbc["delta"])
+    i_target = None if ipbc is None or not ipbc["in_window"] else ipbc["i_target"]
+    w_ip = 1.0 if ipbc is None else float(ipbc["w"])
+    u_b = -ctx.sign * float(ev["out"].psi_B)
+    _a0p, _a1p, ub1, delta_new = ip_boundary(
+        pre["a0"], pre["a1"], u_b, delta, i_target, w_ip)
+    u_new = np.asarray(_dirichlet_u_jit(pre["w0"], pre["w1"], ub1))
+    ff_new = _ff_blend(ctx, state, pre["geo"], _ffprime_from(
+        u_new, pre["geo"], pre["mass"], pre["a_conv"], pre["s_src"], pre["u_old"],
+        pre["kin"]["pprime"], ctx.dt_ms))
+    updated = dict(ev)
+    updated.update(
+        geo=pre["geo"], kin=pre["kin"], ohm=pre["ohm"], u_new=u_new, ff_new=ff_new,
+        mass=pre["mass"], a_conv=pre["a_conv"], s_src=pre["s_src"], i_bs=pre["i_bs"],
+        pre=pre, delta=float(delta_new),
+    )
+    return updated
 
 
 @jax.jit
@@ -1318,10 +1383,15 @@ def _outer_loop(ctx, state, extrapolate):
 
     def run_eval(x, guess, n_newton, pre=None):
         psi_pl, I_e_it, ff, v = unpack(x)
+        ff_s, ff_y = s_fix, ff
+        if getattr(ctx, "dina_lag", False) and not getattr(ctx, "dina_after", False):
+            # The unknown FF' in the outer vector is not the profile of this equilibrium.
+            ff_s = np.asarray(state.s_ff)
+            ff_y = np.asarray(state.ffprime)
         if ctx.vs_mode == "outer":
             ctx.v_phys = v
             ctx.V_e[ctx.i_vs] = v / ctx.vs_turns
-        ev = _evaluate(ctx, state, psi_pl, I_e_it, s_fix, ff, guess, False, n_newton, pre)
+        ev = _evaluate(ctx, state, psi_pl, I_e_it, ff_s, ff_y, guess, False, n_newton, pre)
         v_new = 0.0
         if ctx.vs_mode == "outer":
             v_new, pid_new = vs_voltage(ctx.pid0, float(ev["out"].Z_A), ctx.t_next, ctx.dt_ms, ctx.vs_cfg)
