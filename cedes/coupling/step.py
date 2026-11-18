@@ -1081,6 +1081,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     else:
         loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
+    host_axis = (bool(has), float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted))
     if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) >= 1200.0 - 1.0e-6:
         # neq0 follows the column with spoint. The global O-point at a few
         # hundred kiloamperes is a coil well, and the LCFS of that well is not
@@ -1093,13 +1094,14 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
                 psi, np.asarray(tables.R), np.asarray(tables.Z), seed_r, seed_z, 1.60,
             )
             region = _region_from_axis(psi, tables, sign, axis_r, axis_z, axis_psi)
-            has = True
-            R_A = region["R_A"]
-            Z_A = region["Z_A"]
-            psi_A = region["psi_A"]
-            psi_B = region["psi_B"]
-            diverted = region["diverted"]
-            mask = region["mask"]
+            if np.any(region["mask"]):
+                has = True
+                R_A = region["R_A"]
+                Z_A = region["Z_A"]
+                psi_A = region["psi_A"]
+                psi_B = region["psi_B"]
+                diverted = region["diverted"]
+                mask = region["mask"]
     if not bool(has):
         # Before 1.2 s the total flux is the coils plus a small disk. The host
         # locator does not see an axis. The mesh below is only so this step can
@@ -1119,12 +1121,19 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     if pinned_mask is not None:
         # Rescue: the cell set stays the one of the committed equilibrium.
         mask = pinned_mask
-    geo = geometry_from_equilibrium(
-        jnp.asarray(psi), tables.R, tables.Z, float(R_A), float(Z_A),
-        float(psi_A), float(psi_B), bool(diverted),
-        make_profile(ff_s, np.zeros_like(ff_y), ff_y, 1.0, state.F_edge),
-        1.0,
-    )
+    def _geo_at(r_a, z_a, p_a, p_b, div):
+        return geometry_from_equilibrium(
+            jnp.asarray(psi), tables.R, tables.Z, float(r_a), float(z_a),
+            float(p_a), float(p_b), bool(div),
+            make_profile(ff_s, np.zeros_like(ff_y), ff_y, 1.0, state.F_edge),
+            1.0,
+        )
+    geo = _geo_at(R_A, Z_A, psi_A, psi_B, diverted)
+    if not geo.monotonic and host_axis[0]:
+        # The followed column did not give nested surfaces. The host axis on
+        # this same flux still does, so the step keeps that mesh.
+        _h, R_A, Z_A, psi_A, psi_B, diverted = host_axis
+        geo = _geo_at(R_A, Z_A, psi_A, psi_B, diverted)
     if not geo.monotonic:
         raise _NotAccepted(
             f"rho_tor is not monotonic ({_mono_diag(geo, ff_y, float(psi_A), float(psi_B))})",
@@ -1472,13 +1481,22 @@ def _profiles_after_equilibrium(ctx, state, ev):
     """
     ctx.dina_after = True
     try:
-        pre = _frozen_map(
-            ctx, state,
-            np.asarray(ev["out"].psi_pl),
-            np.asarray(ev["I_new"]),
-            np.asarray(state.s_ff),
-            np.asarray(state.ffprime),
-        )
+        try:
+            pre = _frozen_map(
+                ctx, state,
+                np.asarray(ev["out"].psi_pl),
+                np.asarray(ev["I_new"]),
+                np.asarray(state.s_ff),
+                np.asarray(state.ffprime),
+            )
+        except _NotAccepted as exc:
+            # One bad column must not end the discharge. The mesh of this
+            # step stays the one the equilibrium already used.
+            n_hold = int(getattr(ctx, "n_geom_hold", 0)) + 1
+            ctx.n_geom_hold = n_hold
+            if n_hold <= 3 or n_hold % 100 == 0:
+                print(f"surface held at {float(ctx.t_next):.1f} ms: {exc}", flush=True)
+            pre = ev["pre"]
     finally:
         ctx.dina_after = False
     # equil comments out ENERGY. Before 3.5 s the temperature is en_01.
