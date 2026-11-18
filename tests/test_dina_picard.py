@@ -37,9 +37,12 @@ def test_grid_integers_are_the_parf2_pair():
     require_iter_grid(65, 129)
 
 
-def test_omega_splits_at_1_2_seconds():
+def test_omega_stays_one_through_equil_and_drops_at_3_5_seconds():
+    # 1.2 s switches the disk to a free boundary. omega stays 1 until equil2.
     assert omega_of(1.199) == OMEGA_EQUIL == 1.0
-    assert omega_of(1.2) == OMEGA_EQUIL2 == 0.33
+    assert omega_of(1.2) == OMEGA_EQUIL
+    assert omega_of(3.5) == OMEGA_EQUIL
+    assert omega_of(3.5 + 1.0e-6) == OMEGA_EQUIL2 == 0.33
 
 
 def test_pp_uses_the_literal_200e_6_and_copies_the_axis():

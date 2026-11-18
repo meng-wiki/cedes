@@ -49,9 +49,11 @@ RS0_CM = 620.0
 # equil2 initialises eps2 = 1e-5. The Picard caps in n_matlab_kav.f are 100 and 200.
 EPS2 = 1.0e-5
 MAX_ITER = 100
-# a_dina.f: equil uses omega = 1, equil2 uses omega = 0.33.
-# The 15MA driver splits them at t_end = 1.2e3 ms.
+# t_end = 1.2 s only switches equil from ptoke0 to ptoke1.
 T_EQ_S = 1.2
+# a_dina.f: tt <= tt_kavin calls equil with omega = 1; tt > tt_kavin calls equil2
+# with omega = 0.33. On this case tt_kavin is 3500 ms.
+T_2D_S = 3.5
 OMEGA_EQUIL = 1.0
 OMEGA_EQUIL2 = 0.33
 # next_in is set to 2. brad and bvert are multiplied by 0.95 when ntay >= next2+1.
@@ -73,8 +75,12 @@ def require_iter_grid(nR: int, nZ: int) -> None:
 
 
 def omega_of(t_s: float) -> float:
-    """``equil`` before 1.2 s, ``equil2`` from 1.2 s."""
-    return OMEGA_EQUIL if float(t_s) < T_EQ_S else OMEGA_EQUIL2
+    """``omega = 1`` while ``a_dina.f`` calls ``equil`` (``tt <= 3500`` ms).
+
+    ``equil2`` and ``omega = 0.33`` start only after 3.5 s. ``t_end = 1.2`` s
+    is the disk to free-boundary switch inside ``equil``, not this split.
+    """
+    return OMEGA_EQUIL if float(t_s) <= T_2D_S else OMEGA_EQUIL2
 
 
 def fp(r, r1, z, z1):
@@ -739,7 +745,8 @@ def picard(
     return PicardState(
         psi_pl=pspl, psi_total=psi_g, brad=brad, bvert=bvert,
         rref_cm=rref, zref_cm=zref, n_iter=n_iter, errm=errm, al1=al1,
-        kind="equil2" if virtual else "equil", pp=pp_w, pff=pff_w, poa=poa,
+        kind="equil" if float(omega) == OMEGA_EQUIL else "equil2",
+        pp=pp_w, pff=pff_w, poa=poa,
     )
 
 

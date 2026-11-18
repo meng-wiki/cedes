@@ -28,9 +28,13 @@
 
 ## 时间分段
 
-1.2 s 以前是 `equil`：`omega = 1`，电流是 `ptoke0` 圆盘。`n_matlab_kav.f` 里 `r0 = 588` cm，`z0 = 0`，`eu = 160` cm。边界是 `pspl = tpl * fp(r0, x, z0, y) / (2π)`，`fp` 是 `green_imas.f` 里的那个函数。
+修正：`t_end = 1200` ms 不是 `equil` / `equil2` 的分界。它只在 `equil` 内部把 `ptoke0` 换成 `ptoke1`。`a_dina.f` 在 `tt ≤ tt_kavin`（这次是 3500 ms）调用 `equil`，`omega = 1`；`tt > 3500` ms 才调用 `equil2`，`omega = 0.33`。
 
-1.2 s 起是 `equil2`：`omega = 0.33`。`a_dina.f` 里 equil 用 1、equil2 用 0.33。混合写在总场上：`psi = omega * (pspl + psext) + (1 - omega) * psi_g`。解完后 `pspl = 0.5 * (旧 + 新)`，这是 `ptoke1` 末尾那一行。收敛判据是 `errm`，`eps2 = 1e-5`。
+1.2 s 前：`ptoke0` 圆盘，`omega = 1`。`n_matlab_kav.f` 里 `r0 = 588` cm，`z0 = 0`，`eu = 160` cm。边界是 `pspl = tpl * fp(r0, x, z0, y) / (2π)`，`fp` 是 `green_imas.f` 里的那个函数。
+
+1.2 s 到 3.5 s：自由边界 Picard，`omega` 仍是 1。虚场从 1.2 s 钉上。
+
+3.5 s 之后：同一套自由边界 Picard，`omega = 0.33`。混合写在总场上：`psi = omega * (pspl + psext) + (1 - omega) * psi_g`。解完后 `pspl = 0.5 * (旧 + 新)`，这是 `ptoke1` 末尾那一行。收敛判据是 `errm`，`eps2 = 1e-5`。
 
 1.2 s 以后 `kzref = krref = 1`。虚场加在 `ψ` 上：
 
