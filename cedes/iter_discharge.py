@@ -439,7 +439,6 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     )
     tables_j = tables.to_jax()
     drive = scenario_drive(sc, t_end_s=max(t_end_s, 1.0), dt_s=0.05)
-    mode_b = str(cfg.get("scenario", "control", default="prescribed")) == "voltage"
     turns = np.asarray(sc.turns, dtype=np.float64)
     # The file has Bt < 0 and a positive plasma current. p' and FF' in the
     # free-boundary residual are positive, so the axis is a maximum of ψ and
@@ -454,6 +453,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     if ramp_model not in ("legacy", "dina"):
         raise SystemExit(f"scenario.ramp_model must be legacy or dina, got {ramp_model!r}")
     dina = ramp_model == "dina"
+    # dina drives the coils with the controller voltage. Prescribed scr_data
+    # currents stay the legacy path.
+    mode_b = dina or str(cfg.get("scenario", "control", default="prescribed")) == "voltage"
     t_eq = float(cfg.get("scenario", "t_eq_s", default=1.2))
     dt_vac = float((cfg.get("time", "schedule", default={}) or {}).get("vacuum_ms", 2.0)) * 1e-3
 
@@ -1011,11 +1013,22 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     i_ref = np.asarray(drive.coils_at(state.t_ms), dtype=np.float64)
     coil_err = i_now / 1.0e6 - i_ref / 1.0e6
     ip_ref = float(drive.scenario.ip_A(t_s))
+    if controllers.get("ramp_model") == "dina":
+        from cedes.control.dina_kmc_v8 import V8State, ip_reference_MA
+        v8 = controllers.setdefault("v8", V8State())
+        scr_MA = ip_ref / 1.0e6
+        if v8.ip_latched_MA == 0.0:
+            v8.ip_latched_MA = scr_MA
+        ip_ref = ip_reference_MA(t_s, scr_MA, v8.ip_latched_MA, 1.0) * 1.0e6
     ip_err = float(state.ip) / 1.0e6 - ip_ref / 1.0e6
     k_ref = float(sc.waveforms["elong"].at(t_s)) if "elong" in sc.waveforms else meas["kappa"]
     latched = bool(sequence.divertor_latched)
+    k_err = meas["kappa"] - k_ref
+    if dina_gate and not latched:
+        from cedes.control.dina_kmc_v8 import limiter_kappa
+        k_err = limiter_kappa(k_err)
     u = shape_input(
-        latched, meas["kappa"] - k_ref, meas["gap_err_m"], float(cd2["k_g4"]), ip_err, coil_err,
+        latched, k_err, meas["gap_err_m"], float(cd2["k_g4"]), ip_err, coil_err,
     )
     dina_gate = controllers.get("ramp_model") == "dina"
     if dina_gate and not controllers.get("supply_init"):
@@ -1093,6 +1106,19 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         gain = 0.0
         cmd[0] = 0.0
         cmd[1] = 0.0
+    if dina_gate:
+        from cedes.control.dina_kmc_v8 import DIV_VS_GAIN, V8State, c_eob_e2
+        v8 = controllers.setdefault("v8", V8State())
+        if latched:
+            gain = DIV_VS_GAIN
+            cmd[1] = float(cmd[1]) + v8.vs3_extra(float(state.Z_A), True)
+        v_cs1 = float(cmd[4]) if cmd.size > 4 else 0.0
+        v_max = 4200.0
+        if controllers.get("v_up") is not None and len(controllers["v_up"]) > 2:
+            v_max = float(controllers["v_up"][2])
+        _ipint, extra = v8.ip_integral(t_s, ip_err, latched, v_cs1, v_max)
+        cmd[2:13] = cmd[2:13] + extra
+        controllers["c_eob_e2"] = c_eob_e2(t_s, 1.0, 1.0 if not latched else DIV_VS_GAIN)
     winding = supply.step(cmd, i_now, dt_s)
     state.ctrl_trace = {
         "v": winding.copy(), "v_cmd": cmd.copy(), "gap_err_m": meas["gap_err_m"].copy(),
