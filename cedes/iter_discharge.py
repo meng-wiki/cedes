@@ -933,6 +933,7 @@ def _control_data2(path: Path) -> dict:
         "ip_rd": a[4], "trd_ref": a[5], "max_vs_lim": a[6],
         "k_g4": a[7] if len(a) > 7 else 1.0,
         "c_a_tpl1": b[0], "c_a_tpl1_eob": b[1] if len(b) > 1 else 1.5,
+        "c_a_tpl2": b[2] if len(b) > 2 else b[0],
         "c_a_tpl_min": b[3] if len(b) > 3 else 0.75,
     }
 
@@ -1012,14 +1013,18 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     i_now = np.asarray(state.I_e[:11], dtype=np.float64)
     i_ref = np.asarray(drive.coils_at(state.t_ms), dtype=np.float64)
     coil_err = i_now / 1.0e6 - i_ref / 1.0e6
+    dina_gate = controllers.get("ramp_model") == "dina"
+    # S18 is the burn-down factor. That schedule is not this path, so u_e stays 1
+    # and the Ip reference before 40 s is the live scr_data column 2.
+    u_e = 1.0
     ip_ref = float(drive.scenario.ip_A(t_s))
-    if controllers.get("ramp_model") == "dina":
+    if dina_gate:
         from cedes.control.dina_kmc_v8 import V8State, ip_reference_MA
         v8 = controllers.setdefault("v8", V8State())
         scr_MA = ip_ref / 1.0e6
         if v8.ip_latched_MA == 0.0:
             v8.ip_latched_MA = scr_MA
-        ip_ref = ip_reference_MA(t_s, scr_MA, v8.ip_latched_MA, 1.0) * 1.0e6
+        ip_ref = ip_reference_MA(t_s, scr_MA, v8.ip_latched_MA, u_e) * 1.0e6
     ip_err = float(state.ip) / 1.0e6 - ip_ref / 1.0e6
     k_ref = float(sc.waveforms["elong"].at(t_s)) if "elong" in sc.waveforms else meas["kappa"]
     latched = bool(sequence.divertor_latched)
@@ -1030,7 +1035,6 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     u = shape_input(
         latched, k_err, meas["gap_err_m"], float(cd2["k_g4"]), ip_err, coil_err,
     )
-    dina_gate = controllers.get("ramp_model") == "dina"
     if dina_gate and not controllers.get("supply_init"):
         # Start the supply lag on volt.dat so the 40 ms time constant does not
         # pull the coil voltage up from zero on the first free-boundary step.
@@ -1043,6 +1047,12 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         controllers["y_lim_frozen"] = y_lim.copy()
     if latched:
         y_div = np.asarray(controllers["div"].step(u, dt_s), dtype=np.float64)
+        if dina_gate:
+            from cedes.control.dina_kmc_v8 import c_eob_e2, divertor_voltage, eob_saturation
+            c_scale = c_eob_e2(t_s, u_e, eob_saturation(state.ip, cd2["c_a_tpl2"]))
+            y_div = divertor_voltage(y_div, u_e, c_scale)
+            controllers["c_eob_e2"] = c_scale
+            controllers["u_e"] = u_e
         w_lim = sequence.limiter_weight(t_s)
         y_shape = w_lim * controllers["y_lim_frozen"] + (1.0 - w_lim) * y_div
     else:
@@ -1118,7 +1128,12 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
             v_max = float(controllers["v_up"][2])
         _ipint, extra = v8.ip_integral(t_s, ip_err, latched, v_cs1, v_max)
         cmd[2:13] = cmd[2:13] + extra
-        controllers["c_eob_e2"] = c_eob_e2(t_s, 1.0, 1.0 if not latched else DIV_VS_GAIN)
+        if "c_eob_e2" not in controllers:
+            from cedes.control.dina_kmc_v8 import eob_saturation
+            controllers["c_eob_e2"] = c_eob_e2(
+                t_s, u_e, eob_saturation(state.ip, cd2["c_a_tpl2"]),
+            )
+            controllers["u_e"] = u_e
     winding = supply.step(cmd, i_now, dt_s)
     state.ctrl_trace = {
         "v": winding.copy(), "v_cmd": cmd.copy(), "gap_err_m": meas["gap_err_m"].copy(),
@@ -1140,6 +1155,7 @@ def _row(state, rec, sc):
     row = {
         "t_s": rec.t_ms / 1e3, "Ip": rec.Ip, "R_in": rec.R_in, "R_out": rec.R_out,
         "kappa": rec.kappa, "Z_A": rec.Z_A,
+        "z_cur": float(getattr(state, "z_cur", float("nan"))),
         "li3": rec.li3, "beta_p": rec.beta_p, "i_ves": rec.i_ves,
         "lam": rec.lam, "n_newton": rec.n_newton,
         "zd_te": float(getattr(state, "zd_te", float("nan"))),

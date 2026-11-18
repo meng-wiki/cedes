@@ -1931,6 +1931,7 @@ def _finish(ctx, state, ev, outer, mix):
     rec = StepRecord(
         t_ms=ctx.t_next, Ip=float(out.Ip), Ip_1d=float(out.Ip_1d), lam=float(out.lam),
         R_A=float(out.R_A), Z_A=float(out.Z_A), R_in=shape["R_in"], R_out=shape["R_out"],
+
         a=shape["a"], kappa=shape["kappa"], delta_u=shape["delta_u"], delta_l=shape["delta_l"],
         volume=float(geo.volume), beta_p=bp, li1=li1, li2=li2, li3=li3,
         q0=float(geo.q0), q95=float(geo.q95), te0=float(kin["te0"]), ne0=float(kin["ne0"]),
@@ -1966,6 +1967,11 @@ def _finish(ctx, state, ev, outer, mix):
         n_gmres_tot=int(getattr(ctx, "n_gmres_tot", 0)),
         n_eval_tot=int(getattr(ctx, "n_eval_tot", 0)),
     )
+    j_phi = getattr(out, "j_phi", None)
+    if j_phi is not None and getattr(out, "mask", None) is not None:
+        from cedes.equilibrium.shape import current_centre
+        _rc, _zc = current_centre(np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z), j_phi, out.mask)
+        new.z_cur = float(_zc)
     for _key, _val in temp_rec.items():
         setattr(rec, _key, _val)
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),

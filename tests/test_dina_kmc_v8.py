@@ -1,7 +1,10 @@
 """v8 controller pieces from this clone's t15_2.c."""
 
+import numpy as np
+
 from cedes.control.dina_kmc_v8 import (
-    DIV_VS_GAIN, V8State, c_eob_e2, ip_reference_MA, limiter_kappa,
+    DIV_VS_GAIN, V8State, c_eob_e2, divertor_voltage, eob_saturation,
+    ip_reference_MA, limiter_kappa,
 )
 
 
@@ -14,6 +17,17 @@ def test_ip_reference_uses_scr_data_from_40s():
 def test_c_eob_e2_is_one_after_40s_when_ue_is_low():
     assert c_eob_e2(50.0, 0.2, 0.4) == 1.0
     assert c_eob_e2(10.0, 0.2, 0.4) == 0.4
+
+
+def test_divertor_voltage_carries_ue_and_c_eob_e2():
+    y = np.array([10.0, -4.0])
+    scale = eob_saturation(1.5e6, 5.0)
+    assert abs(scale - 0.5) < 1e-12
+    got = divertor_voltage(y, 1.0, c_eob_e2(10.0, 1.0, scale))
+    assert np.allclose(got, y * 0.5)
+    held = divertor_voltage(y, 0.2, c_eob_e2(50.0, 0.2, scale))
+    assert np.allclose(held, y * 1.0 * 0.2)
+    assert ip_reference_MA(10.0, 8.0, 3.0, 1.0) == 8.0
 
 
 def test_kappa_gain_and_z_hold_and_ip_integral():

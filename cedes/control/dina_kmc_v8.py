@@ -40,6 +40,22 @@ def c_eob_e2(t_s, u_e, saturated, u_threshold=1.0):
     return float(saturated)
 
 
+def eob_saturation(ip_A, c_a_tpl2):
+    """``<S15>`` when ``u_e >= 1``: ``sat(Ip[MA] * c_a_tpl2 / 15, 0, 1)``."""
+    raw = abs(float(ip_A)) / 1.0e6 * float(c_a_tpl2) / 15.0
+    return float(np.clip(raw, 0.0, 1.0))
+
+
+def divertor_voltage(y_div, u_e, c_scale):
+    """``Divide_o = c_eob_e2 * Divcontr``, then the coil command's ``u_e``.
+
+    ``t15_2.c`` multiplies the divertor state-space output by ``c_eob_e2``.
+    ``u_e`` is the same factor the end-of-burn blocks put on the voltage.
+    Burn-down is not this path, so ``u_e`` stays 1 until that schedule.
+    """
+    return np.asarray(y_div, dtype=np.float64) * float(c_scale) * float(u_e)
+
+
 def limiter_kappa(kappa_error, gain=KAPPA_GAIN):
     """``u_c[0] = kmc_lim_kappa_gain * Add2``. Divertor input is not scaled."""
     return float(gain) * float(kappa_error)
