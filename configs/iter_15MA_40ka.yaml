@@ -75,14 +75,7 @@ cde:
   # DIFMF_3 forces kbu = 0. This path does not add a bootstrap source.
   bootstrap: false
   bootstrap_scale: 1.0
-sawtooth:
-  mode: kadomtsev
-  trigger: qmin
-  q_thr: 0.97
-  s_crit: 0.0
-  rho1_min: 0.02
-  min_period_ms: 10
-  energy_loss_frac: 0.01
+# equil does not assign q_test, so zyb does not run. Default mode is off.
 ip_fit: off
 transport:
   profiles: point

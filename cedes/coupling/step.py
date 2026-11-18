@@ -1739,6 +1739,10 @@ def _finish(ctx, state, ev, outer, mix):
     saw_until = float(getattr(state, "saw_until_ms", -1.0))
     # A crash locks the trigger for min_period_ms of physical time, including halved substeps.
     saw_locked = ctx.t_next < saw_until - 1e-9
+    # equil (n_matlab_kav.f) never assigns q_test, so a positive q does not enter zyb.
+    # This path does not run the CEDES Kadomtsev mix. EXL keeps its own setting.
+    if getattr(ctx, "dina_lag", False):
+        saw_locked = True
     if ctx.saw["mode"] == "clamp" and not saw_locked:
         u_new, rho_mix, saw_hit = saw_clamp(geo.rho, u_new, geo.Phi_b,
                                             ctx.saw["q_thr"], ctx.saw["q_after"])
