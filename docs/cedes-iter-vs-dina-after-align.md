@@ -1,6 +1,6 @@
 # CEDES for ITER 和这一版 DINA：算法还差什么
 
-写给 Meng。任务 CD-158。对照的是 `cursor/cedes-iter-dina-align-21c9`，写到控制那一笔 `bfcda56149cc6f3a90df0705a07c5ad75d58eb46` 为止。DINA 一侧是 `DINA-IMAS-standalone-workflow` 里 15MA 这条路径：`a_dina.f` 在 `tt ≤ 3500` ms 调用 `equil`（`n_matlab_kav.f`），`tt > 3500` ms 调用 `equil2`（`n_matlab_kav2.f`）。CEDES 一侧只看 `ramp_model: dina`。EXL-50U 的求解器没有改。式子按源码原样，没有另推一套 SI。
+写给 Meng。任务 CD-158。对照的是 `cursor/cedes-iter-dina-align-21c9`。DINA 一侧是 `DINA-IMAS-standalone-workflow` 里 15MA 这条路径：`a_dina.f` 在 `tt ≤ 3500` ms 调用 `equil`（`n_matlab_kav.f`），`tt > 3500` ms 调用 `equil2`（`n_matlab_kav2.f`）。CEDES 一侧只看 `ramp_model: dina`。EXL-50U 的求解器没有改。式子按源码原样，没有另推一套 SI。
 
 ## 一个时间步怎么走
 
@@ -29,7 +29,7 @@ CEDES 的 dina 路径现在是：
 
 3.5 s 以后的滞后。平衡不用本步刚算出来的 Te 和 FF'。能量和电流扩散在平衡之后。
 
-网格整数。`parf2` 是 `NZ = 129`、`NR = 65`。盒子的 R、Z 范围仍是 CEDES 的 ITER 表，没有按 DINA 的网格坐标再核过一遍。不知道两边的盒子边界是不是同一组数。
+网格。`parf2` 是 `NZ = 129`、`NR = 65`。`gridrange.flat` 是 Z −6 到 6、R 3 到 9（米）。`machines/iter/tokamak_config.dat` 的 `area` 是 `3.0 9.0`、`-6.0 6.0`。CEDES 读的是这个 `area`，`nR = 65`、`nZ = 129`。边界和网格数相同，没有改求解器，也没有改 EXL 的盒子。
 
 自由边界的差分、`pp` 的 `200e-6`、`TOKK` 的 `pff`、Picard 和 `omega` 分段、从 1.2 s 起的虚场。和上一版对照里写过的相同，没有再改。
 
@@ -45,7 +45,13 @@ CEDES 的 dina 路径现在是：
 
 `volt` 在 `ajf` 不为 0 时。同一笔提交。`ajf = -fi_dot * alfa1 * (dh1*alfa3_next*Δdm/ha_next + dh2*alfa3*Δdm/ha)`，`fi_dot = (dfmax - dfmax0) / tay_s`，`alfa3 = 1/(f**2*rs0)`，`alfa1 = sig0`。`volt = -(aje + ajf) / 100 / weight`。`dfmax` 没动时 `ajf = 0`，式子回到 `-(dm0 - dmn) / (100 * tay)`。`DIFMF_3` 写进数组的那一行 `volt` 是邻点平均加环向项，发生在计算 `ajf` 之前；这里用的是 Meng 点名的、把 `ajf` 加进去的那条。
 
-离子新经典导热。同一笔提交。`PKI`、`DI`、`VI0` 按 `eni_imp_H.f`，`anom_i = 1`，加进 `DXQ` 再加 Bohm。`bp0 = -psi / (2π rs) * GRA1`。`bsq` 和 `fasp` 没有做 `diter_1.f` 那一圈面积分，用的是这个 `bp0` 构成的一点比值。这一点和源码的面积分不是同一段循环。
+离子新经典导热。`2d7d447` 写了 `PKI`、`DI`、`VI0`，`anom_i = 1`，加进 `DXQ` 再加 Bohm。`bp0 = -psi / (2π rs) * GRA1`，这一项仍用于 `Q_I`。`bsq` 和 `fasp` 在 `39e5fc9` 改成 `diter_1.f` 的面积分：`M1 = M-1`，极向 `J = 2 .. M1`，`b0 = f(2)*rs0/um`，对 `DS*UC` 累加后除以 `VI`。`fasp = 0.5/sqrt(epi)*(bsq-bsqi)`。
+
+`q_imp`。`a49420c`。`eni_imp_H.f` 第 330 行 `call zrad(nz_imp, 1, 1, te_zrad, RES)`。`ZRAD` 在 `atsv_kav.f` 第 252 行，`k = 1` 时 `Xz = 0.16*Rad`。`Rad` 由同文件的 `AReffm` 做日冕平衡，速率读 `imp/sp{Z}.dat`。15MA 的 `imp` 指向 `machines/imp`。温度按第 235 行 `te0*1e-3`。然后 `q_imp = res(1)*pne**2*coef*1e6*6.25e-4`。3.5 s 前 `equil` 只调用 `gamma_z_read` 和 `gamma_z2_read`，所以只有 `gamma_z2`（Z = 74）这一项；`nz_imp1` 在这条路径上没有赋值，不编一个电荷。3.5 s 后 `equil2` 调用 `gamma_z1` 到 `gamma_z4`。第一种的 `coef_imp = pnal/pne`，这一步没有演化 `pnal`，所以该项是 0。表文件不在时那一种保持 0。
+
+`p_loss`。`a2b4842`。`p_loss_c` 先写下 3.2708，`get_data_in_time`（`add.f` 第 816 行）把它换成 `qlos_imp`。`_qpr` 用的是 `qlos_imp`。`qlos_imp = sel(1)*0.1 + sel(2)*0.1`，`sel` 由 `en_loss_zog` 填写。这一步没有那段，`sel` 不另编，所以这个功率是 0。
+
+粒子扩散。`zu0_w.f` 只有 `kcchp == 0` 才调用 `TP`，里面才有 `OITER` / `FITER`。`equil` 把 `kcchp` 写成 1。这棵树里的 `for002_kav` 三处 `kcchp` 都是 1。15MA 不执行这两段。CEDES 也不调用。正在执行的式子留在这里：`OITER` 是 `DIF(I) = xii(i)`；`FITER` 是 `VD(I) = -ALP1*DIF(i)/(GRA2(I)*EU)*AI(I)*GRA1(I)*KPIN`，`I` 从 3 到 N。没有为它们改代码。
 
 控制器。`bfcda56`。`ramp_model: dina` 时不再把 `scr_data` 线圈电流当成已知电流，电压走原来的 Mode B 电源，并接上这一版 `t15_2.c` 里点名的 v8：限制器 `u_c[0]` 乘 `kmc_lim_kappa_gain`（缺省 1）；X 点切换之后 VS 增益用 `kmc_div_vs_gain = 0.25`，VS3 加上 `1300 * (z_cur - z_sw)`，`z_sw` 在切换时锁存一次；Ip 积分只在切换之后做，时间常数 5 s，CS1 电压贴在轨上时冻结，再按 `kmc_ipint_gdc` 加到 11 个线圈；40 s 以前且 `u_e < 1` 时 Ip 参考是锁存值乘 `u_e`，否则用 `scr_data` 第 2 列；`t ≥ 40` s 且 `u_e < 1` 时 `c_eob_e2 = 1`。电压斜率和饱和仍是电源里已有的 `2*Vmax/Tu` 和 `±Vmax`。间隙仍是原来测得的六间隙。没有把 `t15_2.c` 整文件抄过来。爬降支路没有做。
 
@@ -53,15 +59,7 @@ CEDES 的 dina 路径现在是：
 
 ## 仍然不同的
 
-`q_imp`。`eni_imp_H.f` 先 `call zrad`，再 `q_imp = res(1)*pne**2*coef_imp*1e6*6.25e-4`。这棵树里没有 `zrad`，`res` 无法从源码得到，所以这一项仍是 0。调用位置已经留在 `QE0` 的减法上。
-
-`bsq` / `fasp` 的面积分，见上一节。`PKI` 和 `DI` 已经按式子写了。
-
-粒子扩散 `OITER` / `FITER` 没有搬。
-
-`p_loss` 用的是 `p_loss_c` 里写下的 3.2708 那张表。15MA 数据文件没有另给一张。`get_data_in_time` 会不会再改这个数，不知道。
-
-盒子的 R、Z 边界是不是和 DINA 网格同一组数，不知道。
+这一轮点名的五项里，源码能定下来的都已经按上面的结论处理。没有新的、源码里找得到却还没对齐的项写在这里。
 
 ## 故意不做的
 
