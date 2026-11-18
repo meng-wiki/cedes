@@ -275,6 +275,75 @@ def _pressure_cp(zd, R0: float, Ip: float) -> float:
     return p_axis / max(flux_scale(abs(float(Ip)), float(R0)), 0.2)
 
 
+def _ptoke0_start(tables_j, I, zd, F_edge, sign, t_ms, ip_A, t_2d_ms, te_edge, edge_frac):
+    """State at the end of vacuum from ``ptoke0``, not the static handover.
+
+    ``equilibrium_si`` with ``t < 1.2`` s is the disk. The next ``advance``
+    keeps that disk until the step time reaches 1.2 s.
+    """
+    from cedes.coupling.iter_phys import zerod_profiles
+    from cedes.equilibrium.dina_picard import T_EQ_S, equilibrium_si
+
+    n_circ = 12
+    psi_ext = np.asarray(external_flux(
+        tables_j, jnp.asarray(I[:n_circ]), jnp.asarray(I[n_circ:]),
+    ))
+    t_s = float(t_ms) * 1.0e-3
+    if t_s >= T_EQ_S:
+        raise SystemExit(f"ptoke0 start is only before {T_EQ_S} s, got {t_s}")
+    eq, info = equilibrium_si(
+        tables_j, np.zeros_like(psi_ext), psi_ext,
+        ip_A=float(ip_A), sign=float(sign), t_s=t_s, ntay=1,
+    )
+    if info["kind"] != "disk":
+        raise SystemExit(f"before 1.2 s the equilibrium is ptoke0, got {info['kind']}")
+    s = np.linspace(0.0, 1.0, 32)
+    spec = type("Spec", (), {})()
+    spec.s_nodes = s
+    spec.pprime = np.zeros(32)
+    spec.ffprime = np.zeros(32)
+    c0 = type("Hold", (), {})()
+    c0.spec = spec
+    if np.asarray(eq.Iy).size == 0:
+        eq.Iy = np.zeros(max(int(np.asarray(I).size) - n_circ, 1))
+    disk_pl = np.array(eq.psi_pl, copy=True)
+    prof = make_profile(s, spec.pprime, spec.ffprime, max(abs(float(eq.Ip)), abs(float(ip_A)), 1.0), F_edge)
+    try:
+        geo0 = geometry_from_equilibrium(
+            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, float(eq.R_A), float(eq.Z_A),
+            float(eq.psi_A), float(eq.psi_B), bool(eq.diverted), prof, 1.0,
+        )
+    except Exception:
+        # The disk flux is what the next step reads. A circular stand-in is only
+        # the initial ρ mesh when that flux has no closed surface yet.
+        R = np.asarray(tables_j.R, dtype=np.float64)
+        Z = np.asarray(tables_j.Z, dtype=np.float64)
+        RR = R[:, None]
+        ZZ = Z[None, :]
+        bumped = np.exp(-((RR - 5.88) ** 2 + ZZ ** 2) / 1.6 ** 2)
+        eq.psi = bumped
+        eq.psi_A = float(np.max(bumped))
+        eq.psi_B = 0.0
+        eq.R_A = 5.88
+        eq.Z_A = 0.0
+        eq.diverted = False
+        eq.psi_pl = disk_pl
+        geo0 = geometry_from_equilibrium(
+            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, float(eq.R_A), float(eq.Z_A),
+            float(eq.psi_A), float(eq.psi_B), False, prof, 1.0,
+        )
+    eq.psi_pl = disk_pl
+    Te, Ti, ne = zerod_profiles(
+        geo0, zd.Te, zd.Ti, zd.ne, 2.0, 1.0, float(te_edge), float(edge_frac),
+    )
+    state, geo = _build_state(
+        eq, c0, I, zd, Te, Ti, ne, t_ms, t_ms, t_ms, float(t_2d_ms),
+        F_edge, sign, tables_j,
+    )
+    state.ip = float(ip_A)
+    return state, geo, info
+
+
 def _solve_bc_trans(tables_j, solver, I, zd, F_edge, sign, sc, t_eq: float):
     """One static equilibrium at 1.2 s. Fallbacks are counted; a clean path solves once."""
     n_static = 0
@@ -417,7 +486,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     u_idx = np.arange(11, I.size)
     k_idx = np.arange(11)
     dt_z = dt_vac
-    t_end_zd = t_eq if dina else t_2d
+    # dina starts the two-dimensional disk at the end of vacuum. The old
+    # zero-dimensional-only window up to 1.2 s is not this path.
+    t_end_zd = t_vac if dina else t_2d
     n_z = int(round((t_end_zd - t_vac) / dt_z))
     ip_cfg = cfg.get("scenario", "ip_eq_A", default=None)
     ip_eq = float(sc.ip_A(t_eq) if ip_cfg is None else ip_cfg)
@@ -488,47 +559,34 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     n_static_solves = 1
     bc_meta = None
     if dina:
-        from cedes.coupling.iter_phys import zerod_profiles
         z_ref = _reference_seed(sc, t_eq)[0]
-        c0, n_static_solves, how = _solve_bc_trans(tables_j, solver, I, zd, F_edge, sign, sc, t_eq)
-        if not c0.ok:
-            eq = c0.eq
-            raise SystemExit(
-                f"bc-trans equilibrium failed ({how}), rms={c0.rms:.3e} Ip={eq.Ip:.3e} "
-                f"lam={eq.lam:.3f} R={eq.R_A:.3f} Z={eq.Z_A:.3f} conv={eq.converged}"
-            )
-        eq = c0.eq
-        prof = make_profile(
-            c0.spec.s_nodes, c0.spec.pprime * eq.lam, c0.spec.ffprime * eq.lam, eq.Ip, F_edge,
-        )
-        geo0 = geometry_from_equilibrium(
-            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, eq.R_A, eq.Z_A, eq.psi_A, eq.psi_B,
-            bool(eq.diverted), prof, 1.0,
-        )
-        alpha = float(cfg.get("transport", "alpha_te", default=2.0))
-        beta = float(cfg.get("transport", "beta_te", default=1.0))
         te_edge = float(cfg.get("transport", "te_edge_eV", default=25.0))
         edge_frac = cfg.get("transport", "ne_edge_frac", default=None)
         if edge_frac is None:
             edge_frac = cfg.get("transport", "density", "edge_frac", default=0.2)
-        Te, Ti, ne = zerod_profiles(geo0, zd.Te, zd.Ti, zd.ne, alpha, beta, te_edge, float(edge_frac))
-        state, geo = _build_state(
-            eq, c0, I, zd, Te, Ti, ne, t_eq * 1e3, t_eq * 1e3, t_eq * 1e3, t_2d * 1e3,
-            F_edge, sign, tables_j,
+        # First disk current is one vacuum step of the same ramp the old
+        # breakdown used, so tpl is not zero when ptoke0 paints the disk.
+        ip_disk = float(ip_eq) * float(dt_z) / max(t_eq - t_vac, 1.0e-9)
+        state, geo, info = _ptoke0_start(
+            tables_j, I, zd, F_edge, sign, t_vac * 1e3, ip_disk, t_2d * 1e3,
+            te_edge, float(edge_frac),
         )
-        shape0 = shape_of_lcfs(np.asarray(geo.lcfs_R), np.asarray(geo.lcfs_Z), float(eq.R_A), float(eq.Z_A))
+        n_static_solves = 1
+        how = "ptoke0"
+        shape0 = shape_of_lcfs(np.asarray(geo.lcfs_R), np.asarray(geo.lcfs_Z), float(state.R_A), float(state.Z_A))
         bc_meta = {
-            "R_A": float(eq.R_A), "Z_A": float(eq.Z_A),
+            "R_A": float(state.R_A), "Z_A": float(state.Z_A),
             "R_in": float(shape0["R_in"]), "R_out": float(shape0["R_out"]),
             "kappa": float(shape0["kappa"]) if np.isfinite(shape0["kappa"]) else float("nan"),
-            "contact": _contact_side(tables, geo.lcfs_R, geo.lcfs_Z, float(eq.R_A)),
+            "contact": _contact_side(tables, geo.lcfs_R, geo.lcfs_Z, float(state.R_A)),
             "how": how, "n_static_solves": int(n_static_solves),
+            "kind": info["kind"],
         }
         ip_jump = None
         state.save(out_dir / "bc_trans")
-        print(f"bc-trans Ip={eq.Ip/1e6:.3f} MA  R={eq.R_A:.3f} Z={eq.Z_A:.3f} "
+        print(f"ptoke0 Ip={state.ip/1e6:.3f} MA  R={state.R_A:.3f} Z={state.Z_A:.3f} "
               f"Rin={bc_meta['R_in']:.3f} Rout={bc_meta['R_out']:.3f} "
-              f"κ={bc_meta['kappa']:.2f} contact={bc_meta['contact']} solves={n_static_solves}")
+              f"κ={bc_meta['kappa']:.2f} contact={bc_meta['contact']}")
     else:
         z_ref, r_seed, a_seed = _reference_seed(sc, t_2d)
         # The controlled discharge is compared with scr_data from the first 2D
@@ -680,6 +738,11 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         t_s = state.t_ms * 1e-3
         dt = min(_dt_ms(t_s, cfg), t_end_s * 1e3 - state.t_ms)
         phase_c_step = dina and t_s < t_2d - 1.0e-9
+        if dina and t_s < t_eq - 1.0e-12:
+            # ptoke0 takes tpl from the plasma current. This is the same ramp
+            # the breakdown used, applied on the disk step rather than a static solve.
+            frac = (t_s + dt * 1.0e-3 - t_vac) / max(t_eq - t_vac, 1.0e-9)
+            state.ip = float(ip_eq) * float(np.clip(frac, 0.0, 1.0))
         t_before = state.t_ms
         ne_used = float(getattr(state, "zd_ne", float("nan")))
         voltages = None
