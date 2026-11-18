@@ -738,6 +738,9 @@ def energy_on_equilibrium(
         pt = np.zeros(n)
     else:
         pt = _interp(s_rho, n_t_rho, s_surf) / 1.0e19
+    from cedes.transport.dina_density import dens_prog_dt, pd0_p_of, pt0_p_of
+
+    pd, pt, pne = dens_prog_dt(pd, pt, geo["vi"], ha, pd0_p_of(tt_ms), pt0_p_of(tt_ms))
     ph = np.zeros(n)
     z = np.full(n, float(zeff))
     dxq_neo = np.zeros(n)
@@ -761,4 +764,7 @@ def energy_on_equilibrium(
         "nn": stepped["nn"],
         "converged": stepped["converged"],
         "qdg": qdg,
+        "ne": _interp(s_surf, pne, s_rho) * 1.0e19,
+        "n_d": _interp(s_surf, pd, s_rho) * 1.0e19,
+        "n_t": _interp(s_surf, pt, s_rho) * 1.0e19,
     }

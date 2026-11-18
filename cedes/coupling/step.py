@@ -1385,6 +1385,8 @@ def _dina_energy(ctx, state, ev, pre):
     kin["Te"] = np.asarray(stepped["te"], dtype=np.float64)
     kin["Ti"] = np.asarray(stepped["ti"], dtype=np.float64)
     kin["te0"] = float(kin["Te"][0])
+    if stepped.get("ne") is not None:
+        kin["ne"] = np.asarray(stepped["ne"], dtype=np.float64)
     return stepped
 
 
@@ -1863,6 +1865,9 @@ def _finish(ctx, state, ev, outer, mix):
         new.dina_dm0_en = np.asarray(en["dm0"])
         new.dina_ten = np.asarray(ev["kin"]["Te"])
         new.dina_tqn = np.asarray(ev["kin"]["Ti"])
+        if en.get("n_d") is not None:
+            new.n_d = np.asarray(en["n_d"])
+            new.n_t = np.asarray(en["n_t"])
     eq = ev.get("dina_eq") or {}
     if eq:
         new.dina_brad = float(eq.get("brad", getattr(state, "dina_brad", 0.0)))
