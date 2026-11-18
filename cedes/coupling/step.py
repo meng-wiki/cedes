@@ -1837,7 +1837,8 @@ def _finish(ctx, state, ev, outer, mix):
     if info.get("kind") == "disk":
         shape = {
             "R_in": 5.88 - 1.60, "R_out": 5.88 + 1.60, "a": 1.60,
-            "kappa": 1.0, "delta_u": 0.0, "delta_l": 0.0,
+            "R_geo": 5.88, "kappa": 1.0, "delta_u": 0.0, "delta_l": 0.0,
+            "Z_min": -1.60, "Z_max": 1.60,
         }
     else:
         shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
@@ -2021,8 +2022,11 @@ def _finish(ctx, state, ev, outer, mix):
     if ev["pre"].get("rho_ch") is not None:
         rec.profile["rho_ch"] = np.asarray(ev["pre"]["rho_ch"], dtype=np.float64)
     lo, hi = (1.0e3 * float(x) for x in ctx.cfg.get("solver", "ip_range_kA", default=[50.0, 800.0]))
+    # ptoke0 starts near 2 kA. The 50 kA floor is the EXL handover window.
+    if getattr(ctx, "dina_lag", False):
+        lo = min(lo, 0.5e3)
     if not (lo <= abs(out.Ip) <= hi):
-        raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.0f}–{hi/1e3:.0f} kA")
+        raise StepError(f"plasma current {out.Ip:.3e} A is outside {lo/1e3:.1f}–{hi/1e3:.0f} kA")
     if not bool(outer.get("outer_conv", True)):
         rout0 = float(getattr(ctx, "rout_prev", float("nan")))
         rout1 = float(shape["R_out"])
