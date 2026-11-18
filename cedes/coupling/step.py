@@ -1300,7 +1300,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             zref_cm=getattr(state, "dina_zref_cm", None),
         )
         out.Iy = np.asarray(state.Iy, dtype=np.float64)
-        out.I_e = np.asarray(state.I_e, dtype=np.float64)
+        out.I_e = _voltage_currents(ctx, state, out)
         out.v_vs = float(ctx.v_phys)
     else:
         out = None
@@ -1370,6 +1370,60 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
         "delta": float(delta_new), "ip_bc": i_target is not None,
         "dina_eq": dina_eq,
     }
+
+
+def _voltage_currents(ctx, state, out):
+    """Implicit Euler for the voltage-driven circuits, the same row as ``I_star``.
+
+    The dina equilibrium replaces the coupled Newton, which was the only place
+    these currents advanced. Known circuits stay on ``I_known``. A singular
+    matrix keeps the previous current.
+    """
+    I_prev = np.asarray(state.I_e, dtype=np.float64).copy()
+    u = np.asarray(getattr(ctx, "unknown", []), dtype=np.int32)
+    k = np.asarray(getattr(ctx, "known", []), dtype=np.int32)
+    dt = float(ctx.dt_ms) * 1.0e-3
+    if u.size == 0 or dt <= 0.0:
+        return I_prev
+    M = np.asarray(ctx.tables.M_ee, dtype=np.float64)
+    Mey = np.asarray(ctx.tables.M_ey, dtype=np.float64)
+    V = np.asarray(ctx.V_e, dtype=np.float64)
+    R = np.asarray(ctx.R_e, dtype=np.float64)
+    dA = float(ctx.tables.dR) * float(ctx.tables.dZ)
+    j = np.asarray(getattr(out, "j_phi", np.zeros((3, 3))))
+    Iy = (j[1:-1, 1:-1].ravel() * dA) if j.ndim == 2 and j.shape[0] > 2 else np.zeros(0)
+    n_int = min(int(Iy.size), int(Mey.shape[1]))
+    Iy = Iy[:n_int]
+    Iy_old = np.asarray(state.Iy, dtype=np.float64).ravel()
+    old = np.zeros(n_int, dtype=np.float64)
+    n_old = min(n_int, Iy_old.size)
+    if n_old:
+        old[:n_old] = Iy_old[:n_old]
+    dIy = (Iy - old) / dt
+    Muu = M[np.ix_(u, u)]
+    A = Muu / dt + np.diag(R[u])
+    A = 0.5 * (A + A.T)
+    rhs = (Muu @ I_prev[u]) / dt
+    if k.size:
+        i_k = np.asarray(ctx.I_known, dtype=np.float64).ravel()
+        n_k = min(k.size, i_k.size)
+        rhs = rhs - M[np.ix_(u, k[:n_k])] @ ((i_k[:n_k] - I_prev[k[:n_k]]) / dt)
+    if n_int:
+        rhs = rhs - Mey[np.ix_(u, np.arange(n_int))] @ dIy
+    rhs = rhs + V[u]
+    try:
+        I_u = np.linalg.solve(A, rhs)
+    except np.linalg.LinAlgError:
+        return I_prev
+    if not np.all(np.isfinite(I_u)):
+        return I_prev
+    I_e = I_prev.copy()
+    I_e[u] = I_u
+    if k.size:
+        i_k = np.asarray(ctx.I_known, dtype=np.float64).ravel()
+        n_k = min(k.size, i_k.size)
+        I_e[k[:n_k]] = i_k[:n_k]
+    return I_e
 
 
 def _equilibrium_ff(state, geo, diffused_ff, lag: bool):
@@ -2126,6 +2180,16 @@ def _finish(ctx, state, ev, outer, mix):
             raise StepError(
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
+    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
+        # tpl_cal carries the 1D edge current into the next equilibrium.
+        # The Grad–Shafranov step above still used the incoming tpl.
+        pre_ip = ev.get("pre") or {}
+        if "a0" in pre_ip and "a1" in pre_ip:
+            ub = -float(ctx.sign) * float(out.psi_B)
+            ip_1d = float(ctx.sign) * (float(pre_ip["a0"]) + float(pre_ip["a1"]) * ub)
+            if np.isfinite(ip_1d) and abs(ip_1d - float(new.ip)) < 5.0e4:
+                new.ip = float(ip_1d)
+                rec.Ip = float(ip_1d)
     return new, rec
 
 
