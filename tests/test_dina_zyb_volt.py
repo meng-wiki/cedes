@@ -86,5 +86,6 @@ def test_bsq_is_one_when_the_poloidal_field_vanishes():
     assert fasp_pol[1] != 0.0
 
 
-def test_q_imp_is_zero_without_zrad():
+def test_q_imp_is_zero_without_a_table():
     assert np.all(q_imp_of(np.ones(4)) == 0.0)
+    assert np.all(q_imp_of(np.ones(4), np.full(4, 1000.0), [("no-such-sp.dat", 0.01)]) == 0.0)

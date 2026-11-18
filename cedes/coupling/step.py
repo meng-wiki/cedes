@@ -1365,6 +1365,18 @@ def _dina_diffusion(ctx, state, ev, pre):
     return np.asarray(diff["u_rho"], dtype=np.float64), diff
 
 
+def _q_imp_species(ctx):
+    """15MA ``imp`` is ``machines/imp``. Charges follow the gamma reads that run."""
+    from cedes.transport.dina_energy import q_imp_species
+
+    cfg = ctx.cfg
+    return q_imp_species(
+        str(cfg.get("scenario", "impurity", default="")),
+        getattr(cfg, "_scenario_obj", None),
+        float(ctx.t_next),
+    )
+
+
 def _dina_energy(ctx, state, ev, pre):
     """``ENERGY`` on the flux surfaces. A failed surface leaves the previous Te."""
     from cedes.transport.dina_energy import energy_on_equilibrium
@@ -1389,6 +1401,7 @@ def _dina_energy(ctx, state, ev, pre):
             dm0_prev=getattr(state, "dina_dm0_en", None),
             n_d_rho=getattr(state, "n_d", None),
             n_t_rho=getattr(state, "n_t", None),
+            q_species=_q_imp_species(ctx),
         )
     except Exception:
         return None

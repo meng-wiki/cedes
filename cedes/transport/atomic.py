@@ -115,6 +115,78 @@ def lz_zrad(rad) -> np.ndarray:
     return 0.16 * np.asarray(rad, dtype=np.float64)
 
 
+def _hermite(x, xx, y, dy) -> float:
+    """``S_INTER3`` for one series. On a node, or outside the grid, the value is the node."""
+    xx = np.asarray(xx, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    dy = np.asarray(dy, dtype=np.float64)
+    if x <= xx[0]:
+        return float(y[0])
+    if x >= xx[-1]:
+        return float(y[-1])
+    j = int(np.searchsorted(xx, x, side="right"))
+    i = j - 1
+    dx = float(x) - float(xx[i])
+    if dx == 0.0:
+        return float(y[i])
+    dxo = float(xx[j] - xx[i])
+    if dxo == 0.0:
+        return float(0.5 * (y[i] + y[j]))
+    if dxo == dx:
+        return float(y[j])
+    u = dx / dxo - 0.5
+    a = 0.5 * (y[j] + y[i])
+    b = y[j] - y[i]
+    c = 0.5 * (dy[j] - dy[i]) * dxo
+    d = dxo * (dy[j] + dy[i]) - b - b
+    a = a - 0.25 * c
+    b = b - 0.25 * d
+    if u == 0.0:
+        return float(a)
+    return float(a + u * (b + u * (c + u * d)))
+
+
+@lru_cache(maxsize=32)
+def _sp_raw(path: str) -> tuple:
+    raw = _read_sp(Path(path))
+    return raw["Z"], raw["logt"], raw["data"]
+
+
+def zrad_k1(path: str | Path, te_keV):
+    """``ZRAD`` with ``k = 1``: ``Xz = 0.16 * Rad``.
+
+    ``Rad`` is the coronal average in ``AReffm``. ``AReffm`` writes
+    ``T10 = log10(1000*Te)`` and its comment calls ``Te`` eV; ``ZRAD``
+    passes the keV profile through unchanged. Rates come from ``sp{Z}.dat``.
+    A missing file is not replaced by a number.
+    """
+    te = np.asarray(te_keV, dtype=np.float64)
+    scalar = te.ndim == 0
+    te = np.atleast_1d(te)
+    z, logt, data = _sp_raw(str(path))
+    iy = z + 1
+    out = np.zeros(te.size, dtype=np.float64)
+    for j, te_j in enumerate(te):
+        t10 = float(np.log10(max(1000.0 * float(te_j), 1.0e-30)))
+        sif = np.array([10.0 ** _hermite(t10, logt, data[i, 0], data[i, 1]) for i in range(z)])
+        srf = np.zeros(iy)
+        for i in range(z):
+            srf[i + 1] = 10.0 ** _hermite(t10, logt, data[i + 1, 2], data[i + 1, 3])
+        radf = np.array([_hermite(t10, logt, data[i, 4], data[i, 5]) for i in range(iy)])
+        yy = np.ones(iy)
+        for i in range(1, iy):
+            den = srf[i]
+            yy[i] = yy[i - 1] * sif[i - 1] / den if den != 0.0 else 0.0
+        total = float(np.sum(yy))
+        if total == 0.0:
+            continue
+        yy /= total
+        out[j] = 0.16 * float(np.dot(yy, 10.0 ** radf))
+    if scalar:
+        return float(out[0])
+    return out
+
+
 _REFERENCE_LINE = "di" + "na"
 
 

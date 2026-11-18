@@ -671,13 +671,67 @@ def _interp(s_src, y, s_dst):
     return np.interp(np.asarray(s_dst, dtype=np.float64), s_src[order], y[order])
 
 
-def q_imp_of(pne):
-    """``q_imp`` after ``zrad`` in ``eni_imp_H.f``.
+def q_imp_of(pne, te0=None, species=None):
+    """``q_imp`` after ``zrad(..., k=1)`` in ``eni_imp_H.f``.
 
-    ``zrad`` is not in this tree, so ``res`` is 0 and the sink is 0.
-    The prefactor that would multiply ``res`` is ``pne**2 * coef_imp * 1e6 * 6.25e-4``.
+    ``te_zrad = te0*1e-3``. ``res(1) = 0.16*Rad`` from ``AReffm`` and
+    ``imp/sp{Z}.dat``. Each species adds
+    ``res * pne**2 * coef * 1e6 * 6.25e-4``. A missing table adds nothing.
+    ``species`` is ``(path, coef)``. No list means every ``res`` stays 0.
     """
-    return np.zeros(np.asarray(pne).shape, dtype=np.float64)
+    pne = np.asarray(pne, dtype=np.float64)
+    out = np.zeros(pne.shape, dtype=np.float64)
+    if te0 is None or not species:
+        return out
+    from cedes.transport.atomic import zrad_k1
+    from pathlib import Path
+
+    te_keV = np.asarray(te0, dtype=np.float64) * 1.0e-3
+    for path, coef in species:
+        if not path or not Path(path).is_file():
+            continue
+        res = np.asarray(zrad_k1(path, te_keV), dtype=np.float64)
+        out = out + res * pne ** 2 * float(coef) * 1.0e6 * 6.25e-4
+    return out
+
+
+def q_imp_species(imp_dir, scenario, tt_ms):
+    """Species whose charge and fraction the 15MA loop actually writes.
+
+    Before 3.5 s ``equil`` calls ``gamma_z_read`` and ``gamma_z2_read`` only.
+    ``nz_imp1`` is not assigned there, so that term is omitted.
+    After 3.5 s ``equil2`` calls ``gamma_z1`` through ``gamma_z4``.
+    The first term uses ``coef_imp = pnal/pne``. This step does not evolve
+    ``pnal``, so that coefficient stays 0. A missing ``sp`` file is skipped.
+    """
+    from pathlib import Path
+
+    if scenario is None:
+        return []
+    root = Path(str(imp_dir or ""))
+    gamma = getattr(scenario, "gamma", {})
+
+    def frac(name):
+        if name not in gamma:
+            return None
+        return float(gamma[name].at(float(tt_ms)))
+
+    def add(found, z, coef):
+        if z is None or coef is None:
+            return
+        path = root / f"sp{int(z)}.dat"
+        if path.is_file():
+            found.append((str(path), float(coef)))
+
+    found = []
+    if float(tt_ms) <= 3500.0:
+        add(found, 74, frac("gamma_z2"))
+    else:
+        add(found, 4, frac("gamma_z1"))
+        add(found, 74, frac("gamma_z2"))
+        add(found, 18, frac("gamma_z3"))
+        add(found, getattr(scenario, "z_imp4", None), frac("gamma_z4"))
+    return found
 
 
 def bsq_fasp(r_cm, z_cm, ha, psi, f, rs0, um):
@@ -806,6 +860,7 @@ def energy_on_equilibrium(
     ggen_rho=None, ten_rho=None, tqn_rho=None,
     dfmax_prev=None, dm0_prev=None,
     n_d_rho=None, n_t_rho=None,
+    q_species=None,
 ):
     """Run ``ENERGY`` on the flux surfaces and return ``Te``, ``Ti`` on ``s_rho``.
 
@@ -893,7 +948,7 @@ def energy_on_equilibrium(
     stepped = energy_step(
         te, ti, pne, pd, pt, ph, z, geo["vi"], ha, ai, ha2, geo["gra2"],
         dxe, dxq, qdg, ggen, ten, tqn, tt_ms, tay_ms, ntay, dfmax, dfmax0,
-        q_imp=q_imp_of(pne),
+        q_imp=q_imp_of(pne, te, q_species),
     )
     if float(tt_ms) > 3500.0:
         from cedes.transport.dina_zyb import mix_profiles, should_mix
