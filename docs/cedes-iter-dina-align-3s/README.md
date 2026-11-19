@@ -30,3 +30,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-loop-c.png`，history 在 `runs/dina-align-3s-loop-1214/history.csv`。代码 `e4ed323`。1.214 s 的 Ip 相对误差是 0.537，超过 0.5，积分停住。末行 Ip = 53338 A，参考 115273 A，Rmin = 4.105 m，Rmax = 8.199 m，kappa = 1.081，z_cur = 0.031 m。
 
 四个有参考量的时间平均相对误差：Ip 0.045，Rmin 0.037，Rmax 0.037，kappa 0.081。四者平均 0.050。停住那一步的 Ip 相对误差是 0.537。1.204 s 起 tpl_tor 从 101 kA 往下降，参考在往上升。z_cur 没有 Z 参考，末端 0.031 m。
+
+## pspl 存 Picard 的数组之后
+
+图是 `dina-align-3s-pspl.png`，history 在 `runs/dina-align-3s-pspl/history.csv`。代码 `1c0531b`。1.206 s 的 Ip 相对误差是 32.9，超过 0.5，积分停住。末行 Ip = −3.398e6 A，参考 106545 A，Rmin = 4.107 m，Rmax = 8.019 m，kappa = 1.117，z_cur = 0.213 m。
+
+四个有参考量的时间平均相对误差：Ip 0.631，Rmin 0.039，Rmax 0.039，kappa 0.106。四者平均 0.204。pll 回到 L·I 的量级之后，1.204 s 少掉的约 4.5 Wb 外磁通把 tpl_tor 打到 −3.4 MA。

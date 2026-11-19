@@ -142,3 +142,5 @@ tpl_tor 停在 101 kA，或掉到 35 kA，是同一条边界条件少了线圈�
 `pl_integ` 平均的是数组 `pspl`，`pll = fpl·2π/tpl`。`break_new` 写明 `pll·tpl·1e-5` 是伏秒。R = 5.88 m、a = 1.60 m 时 `fp` 给出 pll ≈ 1280，这个乘积约 1.3 Wb，就是 L·I。CEDES 平均的是 `psi_total − psi_ext`。虚拟场加在总磁通上，这条差在边界上停在约 42 Wb，不随 tpl 变，pll 就从 2.61e5 升到 5e5。外磁通少的那 4.5 Wb 仍只进 `fdd = 2π·mean(psext)`，不混进 pspl。pll 改成对 Picard 解出的 `pspl` 取平均。
 
 只改平均还不够。第一次自由边界把 Picard 跑满 20 次，pspl 的最大值是 2.33e4，约 0.23 Wb，和 `fp` 同一量级。写回下一步的却是 `psi_total − psi_ext`。虚拟场留在这个差里，下一步把它当成 pspl，最大值变成 5.3e6，约 53 Wb，pll = 1.31e5。下一步的等离子体磁通改存 Picard 的 `pspl`，不存 `psi_total − psi_ext`。
+
+按这个再跑，1.202 s 的 tpl_tor 仍是 101 kA，1.206 s 的 Ip 是 −3.398e6 A，参考 106545 A。pspl 不再停在 42 Wb。1.204 s 的 CS1 仍从 24 MA 跳到 46 MA，外磁通少约 4.5 Wb，除以现在的 L·I 之后边缘电流到了 −3.4 MA。
