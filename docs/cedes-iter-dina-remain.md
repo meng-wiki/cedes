@@ -144,3 +144,9 @@ tpl_tor 停在 101 kA，或掉到 35 kA，是同一条边界条件少了线圈�
 只改平均还不够。第一次自由边界把 Picard 跑满 20 次，pspl 的最大值是 2.33e4，约 0.23 Wb，和 `fp` 同一量级。写回下一步的却是 `psi_total − psi_ext`。虚拟场留在这个差里，下一步把它当成 pspl，最大值变成 5.3e6，约 53 Wb，pll = 1.31e5。下一步的等离子体磁通改存 Picard 的 `pspl`，不存 `psi_total − psi_ext`。
 
 按这个再跑，1.202 s 的 tpl_tor 仍是 101 kA，1.206 s 的 Ip 是 −3.398e6 A，参考 106545 A。pspl 不再停在 42 Wb。1.204 s 的 CS1 仍从 24 MA 跳到 46 MA，外磁通少约 4.5 Wb，除以现在的 L·I 之后边缘电流到了 −3.4 MA。
+
+这一步 CS1 从 24.09 MA 到 45.98 MA，是线圈方程把等离子体磁通放大了匝数倍。`gen` 解 `(L + R·tay·1e5) t_gen = L·t_gen0 − (plasma − plasma0) + v·100·tay`。`plasma(k)` 是 `Σ F·fluxarr·coef1`，这一步等离子体在该线圈上的磁通。`time_gen` 在步末才把 `plasma0` 和 `t_gen0` 换成刚解出的值，同一步里的几次 `ptoke1` 都对着步初的那一对。`L` 就是 `pmj`，不再除以 `turn.dat`。
+
+几何文件里 CS、PF 的 `nt` 都是 1。`M_ee`、`M_ey` 已经是这套单匝电感，电流按安匝存，电阻除过 `N²`，电压除过 `N`。`_voltage_currents` 又把 `M_ee` 除以 `N_i N_j`、把 `M_ey` 除以 `N`。CS1 的 `N` 是 554，同样的磁通变化把电流放大 554 倍。1.204 s 磁面从 Rmax 8.39 m 收到 5.87 m，线圈上的等离子体磁通变了零点几 Wb，单匝电感约 6.5 µH，放大前只是几十 kA，放大后 CS1 增加约 22 MA，24 MA 变成 46 MA。
+
+`out.Iy` 还被写成上一步的 `state.Iy`，步末没有把这一步的网格电流存下来。下一步减掉的不是 `gen` 的 `plasma − plasma0`，而是相对初始圆盘的整段磁通。`M_ee`、`M_ey` 不再除 `turn.dat`。这一步的网格电流改存 `j·dA`，同一步里的旧电流仍用步初的那一份。
