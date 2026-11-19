@@ -1651,6 +1651,16 @@ def _dina_diffusion(ctx, state, ev, pre):
     if pll_now is None:
         held = getattr(state, "dina_pll", None)
         pll_now = None if held is None else float(held)
+    line = getattr(ctx, "dina_polyline", None)
+    if line is not None and np.asarray(line[0]).size >= 8:
+        # pl_integ averages pspl on the boundary line, not on the grid edge.
+        pll_line = pll_of_boundary(
+            np.asarray(out.psi_pl), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+            np.asarray(line[0]), np.asarray(line[1]),
+            tpl_kA,
+        )
+        if pll_line is not None:
+            pll_now = pll_line
     try:
         diff = evolve_dina(
             psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
@@ -1667,7 +1677,6 @@ def _dina_diffusion(ctx, state, ev, pre):
             dfmax_prev=getattr(state, "dina_dfmax", None),
             udd=float(getattr(state, "dina_udd", 0.0)),
             pll=pll_now,
-            # ndop1 copies pll0=pll and tpl0=tpl after DIFMF, for the next step.
             # The values inside this call are the ones that copy left behind.
             # Before that copy exists, break_new has pll0 = L_p and tpl0 = the ramp.
             pll0=_dina_prev_pll(state),
