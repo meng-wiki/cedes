@@ -42,3 +42,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-coil.png`，history 在 `runs/dina-align-3s-coil/history.csv`。代码 `1180535`。1.222 s 的 Ip 相对误差是 0.514，超过 0.5，积分停住。末行 Ip = 60209 A，参考 124000 A，Rmin = 4.108 m，Rmax = 6.705 m，kappa = 1.096，z_cur = 0.756 m。
 
 四个有参考量的时间平均相对误差：Ip 0.041，Rmin 0.034，Rmax 0.053，kappa 0.074。四者平均 0.050。CS1 停在 59.77 MA，不再从 24 MA 跳到 46 MA。Ip 从 1.208 s 的 110 kA 降到 1.222 s 的 60 kA，参考在往上走。z_cur 没有 Z 参考，末端 0.756 m。
+
+## 真空段电感也不再除以匝数之后
+
+图是 `dina-align-3s-vac.png`，history 在 `runs/dina-align-3s-vac/history.csv`。代码 `411e144`。1.218 s 的 Ip 相对误差是 0.517，超过 0.5，积分停住。末行 Ip = 57754 A，参考 119636 A，Rmin = 4.105 m，Rmax = 8.392 m，kappa = 1.823，z_cur = 0.481 m。
+
+四个有参考量的时间平均相对误差：Ip 0.055，Rmin 0.036，Rmax 0.042，kappa 0.181。四者平均 0.079。CS1 在 1.102 s 是 22.67 MA，1.218 s 是 22.81 MA，`scr_data` 在 1.2 s 是 20.4 MA，不再翻倍。1.204 s 起边界贴上限制器，z_cur 一度到 3.19 m，Ip 从 101 kA 降到 58 kA。z_cur 没有 Z 参考。
