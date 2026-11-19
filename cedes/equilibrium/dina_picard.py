@@ -1301,9 +1301,9 @@ def equilibrium_si(
 ):
     """Run the disk or the free-boundary Picard and return an ``EqResult`` in SI.
 
-    ``ψ`` stored as ``psi_pl`` is the total poloidal flux minus the coil flux, so
-    adding ``psi_ext`` again recovers the mixed field, including the virtual
-    field after 1.2 s. The limiter mask pin is not used as that boundary.
+    ``psi`` is the total flux, including the virtual field. ``psi_pl`` is the
+    Picard array ``pspl``: the next step and ``pl_integ`` both read that array,
+    not ``psi - psi_ext``.
     """
     R_m = np.asarray(tables.R, dtype=np.float64)
     Z_m = np.asarray(tables.Z, dtype=np.float64)
@@ -1340,7 +1340,9 @@ def equilibrium_si(
         f_scaled = np.zeros_like(psi_pl)
     total_si = state.psi_total * PSI_TO_SI
     ext_si = np.asarray(psi_ext_si, dtype=np.float64)
-    pl_si = total_si - ext_si
+    # The next ptoke1 and pl_integ both read pspl. psi_total - psi_ext still
+    # contains the virtual field, which is not the plasma flux.
+    pl_si = np.asarray(state.psi_pl, dtype=np.float64) * PSI_TO_SI
     if state.kind == "disk":
         # ptoke0's axis is the disk centre. A critical point of the coil field
         # is not that axis, and it trips the vertical check before 1.2 s.
