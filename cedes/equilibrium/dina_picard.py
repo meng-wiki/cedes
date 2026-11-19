@@ -1045,15 +1045,21 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
     sample that can sit off the extremum. The limiter flood is not this set.
     """
     n_theta = int(pom.size)
-    th = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
     RR, ZZ = np.meshgrid(np.asarray(R), np.asarray(Z), indexing="ij")
     ang = np.arctan2(ZZ - float(z_a), RR - float(r_a)) % (2.0 * np.pi)
     rad = np.hypot(RR - float(r_a), ZZ - float(z_a))
-    # pomin has a radius on every angle. The gap is that radius, not the wall.
-    src = np.concatenate([th, th + 2.0 * np.pi])
-    yy = np.concatenate([pom, pom])
-    pom_ang = np.interp(ang, src, yy)
-    geom = rad <= pom_ang
+    # A radius exists only on angles that hit a chain segment. The wedge
+    # between a hit and a miss is not the wall, and it is not the last radius.
+    dth = 2.0 * np.pi / n_theta
+    pos = ang / dth
+    i0 = np.floor(pos).astype(np.int64) % n_theta
+    frac = pos - np.floor(pos)
+    i1 = (i0 + 1) % n_theta
+    p0 = np.asarray(pom, dtype=np.float64)[i0]
+    p1 = np.asarray(pom, dtype=np.float64)[i1]
+    ok = np.isfinite(p0) & np.isfinite(p1)
+    pom_ang = (1.0 - frac) * np.where(ok, p0, 0.0) + frac * np.where(ok, p1, 0.0)
+    geom = ok & (rad <= pom_ang)
     if not np.any(geom):
         return geom, np.ones(psi.shape, dtype=np.float64), float("nan")
     core = psi[geom]
@@ -1158,46 +1164,62 @@ def _axis_chain(pts, r_a, z_a, delta0):
 
 
 def _pom_of_chain(chain, r_a, z_a, n_theta, close):
-    """``pomin_pet_r``: one radius on every angle, from the chain.
+    """Radius of the ray that hits a segment between two chain points.
 
-    ``feeti`` interpolates radius against angle between neighbouring chain
-    points. An angle outside that span keeps the last interpolated radius.
-    Neither value is the limiter distance. ``close`` is unused: the tenth open
-    chain is still sampled on all ``ntet`` angles.
+    ``feeti`` writes a value only when the sample angle lies between two
+    neighbouring chain angles. The radius here is that ray–segment hit, so
+    the point lies on the segment and its R lies between the two endpoints.
+    An angle with no such pair stays unset. The previous radius is not kept,
+    and one end is not copied onto another angle. The closing segment is
+    used only when the chain ends already meet.
     """
-    del close
-    x = chain[:, 0] - float(r_a)
-    z = chain[:, 1] - float(z_a)
-    ang = np.arctan2(z, x)
-    tet = np.empty(ang.shape, dtype=np.float64)
-    tet[0] = float(ang[0])
-    for i in range(1, ang.size):
-        t = float(ang[i])
-        if t < tet[i - 1]:
-            t += 2.0 * np.pi
-        tet[i] = t
-    ro = np.hypot(x, z)
-    keep = np.concatenate([[True], np.diff(tet) > 1.0e-9])
-    tet = tet[keep]
-    ro = ro[keep]
+    pts = np.asarray(chain, dtype=np.float64)
+    if pts.shape[0] < 2:
+        return None
+    if close and float(np.hypot(pts[0, 0] - pts[-1, 0], pts[0, 1] - pts[-1, 1])) > 1.0e-9:
+        pts = np.vstack([pts, pts[:1]])
     n = int(n_theta)
     th = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
-    span0 = float(tet[0])
-    span1 = float(tet[-1])
-    targets = th.copy()
-    targets = np.where(targets < span0, targets + 2.0 * np.pi, targets)
-    targets = np.where(targets > span1, targets - 2.0 * np.pi, targets)
-    inside = (targets >= span0 - 1.0e-9) & (targets <= span1 + 1.0e-9)
-    pom = np.empty(n, dtype=np.float64)
-    cwk = float(ro[0])
-    for j in np.argsort(th):
-        if inside[j]:
-            cwk = float(np.interp(float(targets[j]), tet, ro))
-        pom[j] = cwk
-    # tet(1) = tet(m-1), pom(ntet) = pom(2): the stored loop is closed.
-    if n > 2:
-        pom[0] = pom[n - 2]
-        pom[n - 1] = pom[1]
+    pom = np.full(n, np.nan, dtype=np.float64)
+    r_a = float(r_a)
+    z_a = float(z_a)
+    for i in range(pts.shape[0] - 1):
+        x0 = float(pts[i, 0] - r_a)
+        z0 = float(pts[i, 1] - z_a)
+        x1 = float(pts[i + 1, 0] - r_a)
+        z1 = float(pts[i + 1, 1] - z_a)
+        a0 = float(np.arctan2(z0, x0))
+        a1 = float(np.arctan2(z1, x1))
+        da = (a1 - a0 + np.pi) % (2.0 * np.pi) - np.pi
+        if abs(da) < 1.0e-12:
+            continue
+        rel = (th - a0 + np.pi) % (2.0 * np.pi) - np.pi
+        if da > 0.0:
+            sel = (rel >= -1.0e-9) & (rel <= da + 1.0e-9)
+        else:
+            sel = (rel <= 1.0e-9) & (rel >= da - 1.0e-9)
+        if not np.any(sel):
+            continue
+        ex = x1 - x0
+        ez = z1 - z0
+        dx = np.cos(th[sel])
+        dz = np.sin(th[sel])
+        den = dx * ez - dz * ex
+        good = np.abs(den) > 1.0e-14
+        s = np.full(dx.shape, np.nan, dtype=np.float64)
+        t = np.full(dx.shape, np.nan, dtype=np.float64)
+        s[good] = (x0 * ez - z0 * ex) / den[good]
+        t[good] = (x0 * dz[good] - z0 * dx[good]) / den[good]
+        hit = good & (s > 1.0e-8) & (t >= -1.0e-8) & (t <= 1.0 + 1.0e-8)
+        if not np.any(hit):
+            continue
+        idx = np.flatnonzero(sel)[hit]
+        s_hit = s[hit]
+        cur = pom[idx]
+        take = ~np.isfinite(cur) | (s_hit < cur)
+        pom[idx[take]] = s_hit[take]
+    if not np.any(np.isfinite(pom)):
+        return None
     return pom
 
 
@@ -1261,12 +1283,17 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
     mask, psi_n, _psi_a = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom)
     th = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
-    line_r = float(r_a) + pom * np.cos(th)
-    line_z = float(z_a) + pom * np.sin(th)
-    plasma_boundary.last_line = (
-        np.concatenate([line_r, line_r[:1]]),
-        np.concatenate([line_z, line_z[:1]]),
-    )
+    ok = np.isfinite(pom)
+    if np.count_nonzero(ok) < 2:
+        return mask, psi_n, float(psi_b), r_b, z_b, False
+    line_r = float(r_a) + pom[ok] * np.cos(th[ok])
+    line_z = float(z_a) + pom[ok] * np.sin(th[ok])
+    # Close the stored loop only when every angle already has a segment hit.
+    # A missing angle is not joined to the wall and not joined across the gap.
+    if bool(np.all(ok)) and line_r.size >= 4:
+        line_r = np.concatenate([line_r, line_r[:1]])
+        line_z = np.concatenate([line_z, line_z[:1]])
+    plasma_boundary.last_line = (line_r, line_z)
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 
