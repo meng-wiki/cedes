@@ -1207,8 +1207,9 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     _na = _n_active(tables)
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:_na], I_e_iter[_na:]))
     psi = np.asarray(psi_pl) + psi_ext
-    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) <= 1200.0 + 1.0:
-        # ptoke0's edge is the geometric circle. An iso-psi of the coil field is not.
+    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) < 1200.0:
+        # ptoke0's written surface is the geometric circle. An iso-psi of the coil field is not.
+        # At 1.2 s the traced field stays psi_pl + psi_ext, the total flux ptoke0 left in psi_g.
         R = np.asarray(tables.R, dtype=np.float64)
         Z = np.asarray(tables.Z, dtype=np.float64)
         RR, ZZ = np.meshgrid(R, Z, indexing="ij")
@@ -1221,23 +1222,26 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     host_axis = (bool(has), float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted))
     if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) >= 1200.0 - 1.0e-6:
-        # The equilibrium already chose the psi_b contact. Do not trace a second LCFS.
-        from cedes.equilibrium.dina_picard import plasma_boundary
+        # First free boundary and every later one: psi_A and psi_B are samples of this
+        # same total flux. The previous disk step's psi_A is a different number.
+        from cedes.equilibrium.dina_picard import _sample, plasma_boundary
         axis_r = float(getattr(state, "R_A", 5.88))
         axis_z = float(getattr(state, "Z_A", 0.0))
-        psi_A = float(getattr(state, "psi_A", psi_A))
-        psi_B = float(getattr(state, "psi_B", psi_B))
+        if not np.isfinite(axis_r) or not np.isfinite(axis_z):
+            axis_r, axis_z = 5.88, 0.0
         bmask, _bn, bpsi, _br, _bz, bdiv = plasma_boundary(
             psi, np.asarray(tables.R), np.asarray(tables.Z), tables.inside_limiter,
             tables.limiter_R, tables.limiter_Z, axis_r, axis_z, sign,
         )
-        if np.any(bmask):
+        psi_axis = float(_sample(np.asarray(tables.R), np.asarray(tables.Z), np.asarray(psi), axis_r, axis_z))
+        if np.any(bmask) and np.isfinite(bpsi) and np.isfinite(psi_axis):
             has = True
             R_A, Z_A = axis_r, axis_z
-            psi_A = float(psi_A)
-            psi_B = float(bpsi) if np.isfinite(bpsi) else float(psi_B)
+            psi_A = psi_axis
+            psi_B = float(bpsi)
             diverted = bool(bdiv)
             mask = bmask
+            host_axis = (True, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted))
     if not bool(has):
         # The host locator sees no axis. EXL rejects the step. On the dina
         # path the mesh is a well at the previous column so ptoke1 still runs.
