@@ -1450,8 +1450,11 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             zref_cm=getattr(state, "dina_zref_cm", None),
             max_iter=int(getattr(ctx, "dina_passes", 20) or 20),
         )
-        out.Iy = np.asarray(state.Iy, dtype=np.float64)
         out.I_e = _voltage_currents(ctx, state, out)
+        # gen's plasma0 is this step's cell current, copied after the solve.
+        # The old value stays state.Iy, which is the current at the step start.
+        iy_new = _cell_current(ctx, out)
+        out.Iy = iy_new if iy_new.size else np.asarray(state.Iy, dtype=np.float64)
         out.v_vs = float(ctx.v_phys)
     else:
         out = None
@@ -1523,12 +1526,25 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
     }
 
 
+def _cell_current(ctx, out) -> np.ndarray:
+    """Interior cell current in amperes, the same order as ``M_ey``."""
+    dA = float(ctx.tables.dR) * float(ctx.tables.dZ)
+    j = np.asarray(getattr(out, "j_phi", np.zeros((3, 3))))
+    if j.ndim != 2 or j.shape[0] <= 2:
+        return np.zeros(0, dtype=np.float64)
+    return np.asarray(j[1:-1, 1:-1].ravel() * dA, dtype=np.float64)
+
+
 def _voltage_currents(ctx, state, out):
     """Implicit Euler for the voltage-driven circuits, the same row as ``I_star``.
 
     The dina equilibrium replaces the coupled Newton, which was the only place
     these currents advanced. Known circuits stay on ``I_known``. A singular
     matrix keeps the previous current.
+
+    ``M_ee`` and ``M_ey`` are already the single-turn matrices: the geometry
+    file stores ``nt = 1`` and the real turn count only scales ``R`` and ``V``.
+    ``gen`` uses that ``L`` as ``pmj`` and does not divide it by ``turn.dat``.
     """
     I_step = getattr(ctx, "dina_I_step", None)
     if I_step is not None:
@@ -1542,18 +1558,9 @@ def _voltage_currents(ctx, state, out):
         return I_prev
     M = np.asarray(ctx.tables.M_ee, dtype=np.float64)
     Mey = np.asarray(ctx.tables.M_ey, dtype=np.float64)
-    if getattr(ctx, "dina_lag", False):
-        # M_ee is the winding matrix and I is ampere-turns. R and V are already
-        # single-turn, so the inductance has to be divided by N_i N_j as well.
-        from cedes.circuits import reduced_inductance, reduced_plasma_mutual
-        n_turn = np.asarray(getattr(ctx, "turns", np.ones(M.shape[0])), dtype=np.float64)
-        M = reduced_inductance(M, n_turn)
-        Mey = reduced_plasma_mutual(Mey, n_turn)
     V = np.asarray(ctx.V_e, dtype=np.float64)
     R = np.asarray(ctx.R_e, dtype=np.float64)
-    dA = float(ctx.tables.dR) * float(ctx.tables.dZ)
-    j = np.asarray(getattr(out, "j_phi", np.zeros((3, 3))))
-    Iy = (j[1:-1, 1:-1].ravel() * dA) if j.ndim == 2 and j.shape[0] > 2 else np.zeros(0)
+    Iy = _cell_current(ctx, out)
     n_int = min(int(Iy.size), int(Mey.shape[1]))
     Iy = Iy[:n_int]
     Iy_old = np.asarray(state.Iy, dtype=np.float64).ravel()
