@@ -1664,11 +1664,23 @@ def _dina_diffusion(ctx, state, ev, pre):
     )
     # tpl_cal sets udd = -(fdd-fdd0)/(tay*100) before DIFMF. The first step
     # has no stored fdd0, so that voltage is zero until the copy exists.
+    # The two averages in one difference stay on the polyline fdd0 used.
+    # The current line can jump by decimetres; that jump is not the coil voltage.
     fdd0 = getattr(state, "dina_fdd0", None)
-    if fdd is None or fdd0 is None or not np.isfinite(float(fdd0)):
+    prev_line = getattr(state, "dina_fdd_line", None)
+    fdd_delta = None
+    if (
+        fdd0 is not None and np.isfinite(float(fdd0)) and prev_line is not None
+        and np.asarray(prev_line[0]).size >= 2
+    ):
+        fdd_delta = fdd_of_boundary(
+            np.asarray(psi_ext), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+            np.asarray(prev_line[0]), np.asarray(prev_line[1]),
+        )
+    if fdd_delta is None or fdd0 is None or not np.isfinite(float(fdd0)):
         udd = 0.0
     else:
-        udd = -(float(fdd) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
+        udd = -(float(fdd_delta) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
     try:
         diff = evolve_dina(
             psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
@@ -1700,6 +1712,8 @@ def _dina_diffusion(ctx, state, ev, pre):
     diff["ntay_next"] = ntay + 1
     diff["fdd"] = None if fdd is None else float(fdd)
     diff["udd"] = float(udd)
+    diff["fdd_line"] = (np.asarray(bound_R, dtype=np.float64).copy(),
+                        np.asarray(bound_Z, dtype=np.float64).copy())
     u = np.asarray(diff["u_rho"], dtype=np.float64)
     if not np.all(np.isfinite(u)):
         raise StepError("DIFMF_3 returned a non-finite u")
@@ -2271,6 +2285,8 @@ def _finish(ctx, state, ev, outer, mix):
             new.dina_tpl0 = float(out.Ip) / 1.0e3
         if dina.get("fdd") is not None and np.isfinite(float(dina["fdd"])):
             new.dina_fdd0 = float(dina["fdd"])
+        if dina.get("fdd_line") is not None:
+            new.dina_fdd_line = dina["fdd_line"]
         new.dina_udd = float(dina.get("udd", getattr(state, "dina_udd", 0.0)))
         if getattr(state, "aj0_ech", None) is not None:
             new.aj0_ech = np.asarray(state.aj0_ech)
