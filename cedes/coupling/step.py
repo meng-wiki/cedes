@@ -1599,14 +1599,12 @@ def _held_noninductive(state, name, n):
     return np.asarray(arr, dtype=np.float64)
 
 
-def _dina_prev_pll(state) -> float:
-    """``pll0`` left by the previous step. The breakdown value is ``L_p``."""
+def _dina_prev_pll(state):
+    """``pll0`` left by the previous step, or ``None`` before that copy exists."""
     val = getattr(state, "dina_pll0", None)
-    if val is not None and np.isfinite(float(val)) and float(val) != 0.0:
-        return float(val)
-    r_m = 5.88
-    a_m = 1.60
-    return 4.0 * np.pi * r_m * (np.log(8.0 * r_m / a_m) - 1.5) / 10.0
+    if val is None or not np.isfinite(float(val)) or float(val) == 0.0:
+        return None
+    return float(val)
 
 
 def _dina_prev_tpl(state, tpl_kA: float) -> float:
@@ -1678,8 +1676,10 @@ def _dina_diffusion(ctx, state, ev, pre):
             udd=float(getattr(state, "dina_udd", 0.0)),
             pll=pll_now,
             # The values inside this call are the ones that copy left behind.
-            # Before that copy exists, break_new has pll0 = L_p and tpl0 = the ramp.
-            pll0=_dina_prev_pll(state),
+            # The first free-boundary step has no copy yet. L_p is 13.9 and the
+            # pll on this line is not that number, so the edge current collapses.
+            # That step uses its own pll; later steps use the stored pair.
+            pll0=(pll_now if _dina_prev_pll(state) is None else _dina_prev_pll(state)),
             tpl0=_dina_prev_tpl(state, tpl_kA),
             next_=1,
             bound_R=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[0]),
