@@ -1073,6 +1073,7 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     # spoint from the seed. Farther than eu, mag_ax stays within half a cell.
     eu = 1.60 if float(np.nanmax(np.abs(R))) < 50.0 else 160.0
     r_a, z_a, psi_mag = follow_axis(psi, R, Z, r_a, z_a, eu)
+    plasma_boundary.last_axis = (float(r_a), float(z_a), float(psi_mag))
     t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z, n_theta)
     if not np.any(valid):
         empty = np.zeros(psi.shape, dtype=bool)
@@ -1349,16 +1350,11 @@ def equilibrium_si(
         axis_z = float(state.zref_cm)
         axis_psi = _sample(R, Z, state.psi_total, axis_r, axis_z)
         if state.mask is not None and np.any(state.mask) and np.isfinite(state.psi_b):
-            mask_m = np.asarray(state.mask).astype(bool)
             psi_b_si = float(state.psi_b) * PSI_TO_SI
-            vals = total_si[mask_m]
-            pts = np.argwhere(mask_m)
-            kext = int(np.argmax(np.abs(vals - psi_b_si)))
-            ii, jj = int(pts[kext, 0]), int(pts[kext, 1])
             region = {
-                "R_A": float(R_m[ii]),
-                "Z_A": float(Z_m[jj]),
-                "psi_A": float(vals[kext]),
+                "R_A": axis_r / CM_PER_M,
+                "Z_A": axis_z / CM_PER_M,
+                "psi_A": float(axis_psi) * PSI_TO_SI,
                 "psi_B": psi_b_si,
                 "diverted": False,
                 "mask": np.asarray(state.mask).astype(bool),

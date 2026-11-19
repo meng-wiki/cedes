@@ -1229,14 +1229,20 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
             tables.limiter_R, tables.limiter_Z, axis_r, axis_z, sign,
         )
         if np.any(bmask) and np.isfinite(bpsi):
-            pts = np.argwhere(bmask)
-            vals = np.asarray(psi)[bmask]
-            kext = int(np.argmax(np.abs(vals - float(bpsi))))
-            ii, jj = int(pts[kext, 0]), int(pts[kext, 1])
             has = True
-            R_A = float(np.asarray(tables.R)[ii])
-            Z_A = float(np.asarray(tables.Z)[jj])
-            psi_A = float(vals[kext])
+            axis = getattr(plasma_boundary, "last_axis", None)
+            if axis is not None and np.isfinite(axis[0]) and np.isfinite(axis[1]) and np.isfinite(axis[2]):
+                R_A = float(axis[0])
+                Z_A = float(axis[1])
+                psi_A = float(axis[2])
+            else:
+                pts = np.argwhere(bmask)
+                vals = np.asarray(psi)[bmask]
+                kext = int(np.argmax(np.abs(vals - float(bpsi))))
+                ii, jj = int(pts[kext, 0]), int(pts[kext, 1])
+                R_A = float(np.asarray(tables.R)[ii])
+                Z_A = float(np.asarray(tables.Z)[jj])
+                psi_A = float(vals[kext])
             psi_B = float(bpsi)
             diverted = bool(bdiv)
             mask = bmask
