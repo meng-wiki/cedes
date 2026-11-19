@@ -33,3 +33,27 @@ Ip 积分器的系数和 5 s 时间常数已经按未提交的 `t15_2.c` 接上�
 ## 输运跨不过的数
 
 `_dina_energy` 在 Te、Ti 不是有限数时丢掉这一拍，平衡继续用上一拍温度。DINA 的 ENERGY 没有这道丢弃。`_dina_diffusion` 在 `progb` 失败或 u 不是有限数时保留上一拍的 u，tpl 也不更新。1.2–3.5 s 的 en_01 里，CEDES 把 Te、Ti 夹在 0.2–2×10^4 eV；`en_01_c` 没有这个上下限。
+
+## 实施
+
+按上面 8 条改 `iter_15MA_40ka` 这条路径，再从 t = 0 积到 5 s。燃尽（`tt_dw`、CS1 锁存、termination）和 EXL-50U 的 yaml 不动。输出写 `runs/dina-align-5s`，不碰已有的 10 s、30 s history。
+
+每一步等离子体电流和 `scr_data` 第 2 列比。相对误差 `|Ip−Ip_ref|/max(|Ip_ref|, 1 A) > 0.5` 就停。0–1.1 s 还没有圆盘，`scr_data` 这一列是 1 kA 的占位，不拿真空电流 0 去比；比较从圆盘第一步开始。
+
+1. 圆盘边界。`_fallback_axis` 在圆盘上把 `ψ_B` 改成半径 160 cm 圆周的磁通（外中平面取样），不再用网格角点。掩膜仍是这个圆。进时间循环前的几何用这个 `ψ_B`。`psi_pl` 仍是 `ptoke0` 的盘磁通。
+
+2. 真空电路。`_dina_voltage_vacuum` 里的 `feedforward_volts` 是绕组电压，M、R 已经按匝数约化；自由边界步先做 `reduced_voltage`。真空步同样先除以匝数。`tcont2 = 2 s`，垂直通道在 3.5 s 前关闭，所以 0–1.1 s 的形状和垂直反馈是 0。从第 3 个 2 ms 步起仍走同一套电源（对应 `i_en>2` 之后 `get_contr_signals` 写 `vchopper`），初值放在 `volt.dat` 上。
+
+3. 偏滤器切换。dina 路径不再用 `|Ip|≥Ip_div`。边界点离开限幅器折线超过 5 mm，并且在 `z_cur` 之下，连续 5 次控制调用后锁存，之后不退回。5 s 内参考 Ip 远低于 3.3 MA，这次积分预期不会碰到，代码仍按未提交的 `t15_2` 改。
+
+4. 垂直电压。未锁存时两路仍是 `sat(Ip·c_a_tpl1/15, 0, max_VS_lim)`。锁存后 VS1 用上限 1 的同一饱和，VS3 乘 0.25，再加 `1300·(z_cur−z_sw)`。`z_sw` 在锁存后第一次调用记下。垂直块的输入改成 `z_cur` 的差分和 VS3 电流，不再把 `(Z_A−z_ref)/0.012` 折进速度。3.5 s 前这两路保持 0。
+
+5. Ip 积分器。系数和 5 s 时间常数不动。冻结改看上一拍已经限幅的 CS1 绕组电压是否贴轨，不看本拍尚未进电源的指令。
+
+6. 形状限幅。`configs/iter_15MA_40ka.yaml` 写 `control.shape_limit: dina`。`run()` 在 `ramp_model: dina` 且配置没写这项时也用 `dina`：乘匝数、按 `2·Vcspf_up/Tu` 限速、再夹到 `Vcspf_up`。不再默认 `clip500`。
+
+7. 辅助功率。ENERGY 里 `emoe` 初值 `0.2×6.25×10^8`，`emoq` 初值 0。每步 `del = exp(−Δt/0.2)·del + (1−exp(−Δt/0.2))·(βp−βp_flat)·(−1000)`。`del>0` 或 `βp≤βp_flat` 时 `del=0`。然后 `emoe`、`emoq` 都加上 `del·PNOR`，下限 0。`βp_flat` 从 0.5 起，按 `victor_imp_new1_H.f` 在 `βp` 超过 0.5 之后沿用的爬升；5 s 内若 `βp` 还没过 0.5，目标保持 0.5。爬降段（`tt>tt_dw`）不接。
+
+8. 去掉静默夹持。en_01 的三次子步不再把 Te、Ti 夹进 0.2–2×10^4 eV。ENERGY 得到非有限温度时不再换成上一拍。DIFMF 的 `progb` 失败或 u 非有限时不再换成上一拍 u；这一步按现有 `StepError` 停。
+
+另外两处读源码时看到的求解差别一起改。dina 步不再把上一拍的 ψ 按时间外推后送进 `ptoke1`，混合只留在 Picard 的 `omega` 里。dina 路径的外层 Anderson 关掉，同一 dt 最多做 4 次不动点，对应 `int_tok≤3` 时 `it1` 仍强迫再解 `ptoke1`；输运和 DIFMF 仍在这轮平衡之后只做一次。
