@@ -1561,7 +1561,7 @@ def _dina_energy(ctx, state, ev, pre):
     te = np.asarray(stepped["te"], dtype=np.float64)
     ti = np.asarray(stepped["ti"], dtype=np.float64)
     # An overflowed ENERGY step is not a temperature. Keep the previous one.
-    if not (np.all(np.isfinite(te)) and np.all(np.isfinite(ti)) and float(np.max(te)) < 1.0e5):
+    if not (np.all(np.isfinite(te)) and np.all(np.isfinite(ti))):
         return None
     kin["Te"] = te
     kin["Ti"] = ti
@@ -2186,18 +2186,14 @@ def _finish(ctx, state, ev, outer, mix):
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
-        # tpl_cal carries the 1D edge current into the next equilibrium.
-        # The Grad–Shafranov step above still used the incoming tpl.
-        pre_ip = ev.get("pre") or {}
-        if "a0" in pre_ip and "a1" in pre_ip:
-            ub = -float(ctx.sign) * float(out.psi_B)
-            ip_1d = float(ctx.sign) * (float(pre_ip["a0"]) + float(pre_ip["a1"]) * ub)
-            # One step may not jump by more than 50 kA. A finite target inside
-            # the machine current is approached at that rate.
-            if np.isfinite(ip_1d) and 0.0 < ip_1d < 20.0e6:
-                stepped = float(np.clip(ip_1d, float(new.ip) - 5.0e4, float(new.ip) + 5.0e4))
-                new.ip = stepped
-                rec.Ip = stepped
+        # ndop1 writes tpl = tpl_tor after the diffusion when ntay > next.
+        # next is 1. The equilibrium above still used the incoming tpl.
+        dina_diff = ev.get("dina") or {}
+        tpl_kA = dina_diff.get("tpl_kA")
+        ntay = int(getattr(state, "dina_ntay", 1))
+        if tpl_kA is not None and ntay > 1 and np.isfinite(float(tpl_kA)):
+            new.ip = float(tpl_kA) * 1.0e3
+            rec.Ip = new.ip
     return new, rec
 
 

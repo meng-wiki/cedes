@@ -275,6 +275,35 @@ def _pressure_cp(zd, R0: float, Ip: float) -> float:
     return p_axis / max(flux_scale(abs(float(Ip)), float(R0)), 0.2)
 
 
+def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt):
+    """0 to 1.1 s with ``volt.dat`` on every conductor.
+
+    The t = 0 row of ``scr_data`` is the initial current. Later rows are not
+    imposed. The same implicit Euler as the free-boundary circuit is used,
+    with no plasma mutual.
+    """
+    n_e = int(np.asarray(tables.M_ee).shape[0])
+    n_coil = min(11, n_e)
+    I = np.zeros(n_e, dtype=np.float64)
+    I[:n_coil] = np.asarray(drive.coils_at(float(t_v[0]) * 1.0e3), dtype=np.float64)[:n_coil]
+    M = np.asarray(tables.M_ee, dtype=np.float64)
+    R_base = np.asarray(tables.R_e, dtype=np.float64).copy()
+    rows = [I.copy()]
+    for t_next in np.asarray(t_v, dtype=np.float64)[1:]:
+        R_phys = R_base.copy()
+        n_res = min(12, R_phys.size)
+        R_phys[:n_res] = R_phys[:n_res] + np.asarray(sc.pfres_ohm(float(t_next)), dtype=np.float64)[:n_res]
+        R_e = reduced_resistance(R_phys, turns)
+        V = np.zeros(n_e, dtype=np.float64)
+        V[:n_coil] = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)[:n_coil]
+        A = M / float(dt) + np.diag(R_e)
+        A = 0.5 * (A + A.T)
+        rhs = (M @ I) / float(dt) + V
+        I = np.linalg.solve(A, rhs)
+        rows.append(np.asarray(I, dtype=np.float64).copy())
+    return np.vstack(rows)
+
+
 def _ptoke0_start(tables_j, I, zd, F_edge, sign, t_ms, ip_A, t_2d_ms, te_edge, edge_frac):
     """State at the end of vacuum from ``ptoke0``, not the static handover.
 
@@ -300,8 +329,9 @@ def _ptoke0_start(tables_j, I, zd, F_edge, sign, t_ms, ip_A, t_2d_ms, te_edge, e
     s = np.linspace(0.0, 1.0, 32)
     spec = type("Spec", (), {})()
     spec.s_nodes = s
-    spec.pprime = np.zeros(32)
-    spec.ffprime = np.zeros(32)
+    # Fresh DINA start stores ppx = pffx = 1e-10, not a zero profile.
+    spec.pprime = np.full(32, 1.0e-10)
+    spec.ffprime = np.full(32, 1.0e-10)
     c0 = type("Hold", (), {})()
     c0.spec = spec
     if np.asarray(eq.Iy).size == 0:
@@ -323,7 +353,8 @@ def _ptoke0_start(tables_j, I, zd, F_edge, sign, t_ms, ip_A, t_2d_ms, te_edge, e
         bumped = np.exp(-((RR - 5.88) ** 2 + ZZ ** 2) / 1.6 ** 2)
         eq.psi = bumped
         eq.psi_A = float(np.max(bumped))
-        eq.psi_B = 0.0
+        # The contour at eu = 1.6 m is the disk edge. psi_B = 0 makes the whole box the plasma.
+        eq.psi_B = float(np.exp(-1.0))
         eq.R_A = 5.88
         eq.Z_A = 0.0
         eq.diverted = False
@@ -466,7 +497,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
     R_phys[:12] += sc.pfres_ohm(0.0)
     R_e = reduced_resistance(R_phys, turns)
-    I_all = integrate(tables.M_ee, R_e, I_known, dt_vac, known=tuple(range(11)))
+    if dina:
+        # volt.dat drives every conductor. scr currents are the t = 0 initial
+        # value, not a prescribed trajectory.
+        I_all = _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt_vac)
+    else:
+        I_all = integrate(tables.M_ee, R_e, I_known, dt_vac, known=tuple(range(11)))
     i_pass_max = float(np.max(np.abs(I_all[:, 12:])))
     print(f"vacuum 0–{t_vac:.2f}s  max |I_passive| = {i_pass_max:.3e} A")
 
@@ -479,9 +515,15 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     init_vals = sc.codeparam.get("init_values", [0.001, 0.002, 0.002])
     # init.dat stores p, Te, Ti in DINA units (keV for temperature).
     Te0 = float(init_vals[1]) * 1.0e3 if len(init_vals) > 1 else 2.0
-    n0 = 1.0e17
+    if dina:
+        # n_d.dat column is in 10^19 m^-3. At 1.1 s that node is 0.16.
+        n_m3 = float(sc.waveforms["n_d"].at(t_vac)) * 1.0e19
+        n_e0, n_d0, n_neut = n_m3, n_m3, n_m3
+    else:
+        n0 = 1.0e17
+        n_e0, n_d0, n_neut = n0 * 1e-3, n0 * 1e-3, n0
     zd = ZerodState(
-        t_vac, n0 * 1e-3, max(Te0, 1.0), max(Te0, 1.0), n0 * 1e-3, n0,
+        t_vac, n_e0, max(Te0, 1.0), max(Te0, 1.0), n_d0, n_neut,
         0.0 if dina else 1.0, R0, a0, Z0,
     )
     I = I_all[-1].copy()
@@ -566,9 +608,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         edge_frac = cfg.get("transport", "ne_edge_frac", default=None)
         if edge_frac is None:
             edge_frac = cfg.get("transport", "density", "edge_frac", default=0.2)
-        # First disk current is one vacuum step of the same ramp the old
-        # breakdown used, so tpl is not zero when ptoke0 paints the disk.
-        ip_disk = float(ip_eq) * float(dt_z) / max(t_eq - t_vac, 1.0e-9)
+        # n_matlab_kav.f holds tpl at 1 kA and then adds 2 kA each 2 ms.
+        # At the end of vacuum, t = 1.1 s, that value is 1 kA.
+        from cedes.dina.a_dina import _upstream_tpl_A
+        ip_disk = _upstream_tpl_A(t_vac)
+        if ip_disk is None:
+            ip_disk = 1000.0
         state, geo, info = _ptoke0_start(
             tables_j, I, zd, F_edge, sign, t_vac * 1e3, ip_disk, t_2d * 1e3,
             te_edge, float(edge_frac),
@@ -741,10 +786,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         dt = min(_dt_ms(t_s, cfg), t_end_s * 1e3 - state.t_ms)
         phase_c_step = dina and t_s < t_2d - 1.0e-9
         if dina and t_s < t_eq - 1.0e-12:
-            # ptoke0 takes tpl from the plasma current. This is the same ramp
-            # the breakdown used, applied on the disk step rather than a static solve.
-            frac = (t_s + dt * 1.0e-3 - t_vac) / max(t_eq - t_vac, 1.0e-9)
-            state.ip = float(ip_eq) * float(np.clip(frac, 0.0, 1.0))
+            # ptoke0 takes tpl from the plasma current. The schedule is
+            # 1 kA at 1.100 s, then +2 kA per 2 ms, 101 kA at 1.200 s.
+            from cedes.dina.a_dina import _upstream_tpl_A
+            nxt = _upstream_tpl_A(t_s + dt * 1.0e-3)
+            if nxt is not None:
+                state.ip = float(nxt)
         t_before = state.t_ms
         ne_used = float(getattr(state, "zd_ne", float("nan")))
         voltages = None

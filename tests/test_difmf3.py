@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from cedes.cde.difmf3 import SIG_COEF, difmf3, eni_sigk, midc_shells, normalized_ha, pll_of_boundary
+from cedes.cde.difmf3 import (
+    COEF, SIG_COEF, difmf3, eni_sigk, midc_shells, normalized_ha, pll_of_boundary, tpl_edge_kA,
+)
 
 
 def _base(aj0_ech, ntay=2):
@@ -26,6 +29,12 @@ def _base(aj0_ech, ntay=2):
         ajb=np.full(n, 5.0), ntay=ntay, next_=1, pll=0.3, pll0=0.3, tpl0=15.0e3,
         udd=0.0,
     )
+
+
+def test_tpl_edge_is_minus_coef_c2_psi():
+    c2 = np.array([0.0, -1.2, -1.6])
+    psi = np.array([0.0, 0.4, 0.8])
+    assert tpl_edge_kA(c2, psi) == pytest.approx(-COEF * c2[-1] * psi[-1])
 
 
 def test_sig_coef_is_the_fortran_literal():

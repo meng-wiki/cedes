@@ -424,19 +424,12 @@ def test_breakdown_known_ip_is_linear_and_matches_the_passive_circuit():
     series = np.vstack([I0[known], I1_known])
     got = integrate(M, R, series, dt, known=tuple(known))
     assert np.allclose(Iu, got[1, unknown], rtol=1e-8, atol=1e-6)
-    # Linear Ip, 1.1 s → 1.2 s, ends at 100 kA.
-    ip_eq = 1.0e5
-    t_vac, t_eq = 1.1, 1.2
-    n_z = int(round((t_eq - t_vac) / dt))
-    t = t_vac
-    Ip = 0.0
-    for _ in range(n_z):
-        t_next = t + dt
-        Ip = ip_eq * (t_next - t_vac) / (t_eq - t_vac)
-        t = t_next
-    assert t == pytest.approx(1.2)
-    assert Ip == pytest.approx(1.0e5)
-    assert abs(Ip - 1.0e5) / 1.0e5 <= 0.001
+    # DINA breakdown: 1 kA at 1.100 s, +2 kA each 2 ms, 101 kA at 1.200 s.
+    from cedes.dina.a_dina import _upstream_tpl_A
+    assert _upstream_tpl_A(1.100) == 1000.0
+    assert _upstream_tpl_A(1.102) == 3000.0
+    assert _upstream_tpl_A(1.198) == 99000.0
+    assert _upstream_tpl_A(1.200) == 101000.0
 
 
 def test_zerod_profiles_match_the_volume_averages():

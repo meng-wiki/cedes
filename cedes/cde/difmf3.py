@@ -23,6 +23,14 @@ COEF_I = 4.0 * np.pi / 10.0
 COEF = 10.0 / (4.0 * np.pi)
 
 
+def tpl_edge_kA(c2, psi) -> float:
+    """``tpl_cal_c``: ``tpl = -coef * c2(n) * psi(n)``, in kA.
+
+    ``c2`` and ``psi`` are the DIFMF arrays. The last entry is the boundary.
+    """
+    return -COEF * float(np.asarray(c2, dtype=np.float64)[-1]) * float(np.asarray(psi, dtype=np.float64)[-1])
+
+
 def eni_sigk(te, ne_19, q, epi, zeff, rs):
     """``sigk`` from ``eni_imp_H.f`` (the factor ``DIFMF_3`` multiplies, not ``eni_ae``).
 
@@ -520,5 +528,7 @@ def evolve_dina(
     out["u_rho"] = u_rho
     out["dfmax"] = dfmax
     out["s_surf"] = s_surf
+    out["c2"] = c2
+    out["tpl_kA"] = tpl_edge_kA(c2, out["psi"])
     out["pll"] = None if pll is None else float(pll)
     return out
