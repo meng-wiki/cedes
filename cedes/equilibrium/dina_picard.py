@@ -1100,80 +1100,76 @@ def _level_crossings(psi, R, Z, aval):
     return np.vstack(pieces)
 
 
-def _closed_level_chain(pts, r_a, z_a, delta0):
-    """Nearest-neighbour chain. Closed when the ends lie within ``delta0``."""
+def _axis_chain(pts, r_a, z_a, delta0):
+    """``sort``: the chain that starts at the crossing nearest the axis.
+
+    The next point is accepted only while it lies within ``delta0``. The ends
+    may stay farther apart; ``bound_coor`` still hands that chain to ``pomin``.
+    """
     n = int(pts.shape[0])
-    if n < 8:
+    if n < 4:
         return None
+    d0 = (pts[:, 0] - float(r_a)) ** 2 + (pts[:, 1] - float(z_a)) ** 2
+    start = int(np.argmin(d0))
     used = np.zeros(n, dtype=bool)
-    best = None
-    best_r = np.inf
-    link = (2.5 * float(delta0)) ** 2
-    for start in range(n):
-        if used[start]:
-            continue
-        used[start] = True
-        order = [start]
-        for forward in (True, False):
-            cur = order[-1] if forward else order[0]
-            while True:
-                d = (pts[:, 0] - pts[cur, 0]) ** 2 + (pts[:, 1] - pts[cur, 1]) ** 2
-                d[used] = np.inf
-                j = int(np.argmin(d))
-                if not np.isfinite(d[j]) or d[j] > link:
-                    break
-                used[j] = True
-                if forward:
-                    order.append(j)
-                else:
-                    order.insert(0, j)
-                cur = j
-        chain = pts[np.asarray(order, dtype=np.int32)]
-        if chain.shape[0] < 8:
-            continue
-        gap = float(np.hypot(chain[0, 0] - chain[-1, 0], chain[0, 1] - chain[-1, 1]))
-        if gap > float(delta0):
-            continue
-        x = chain[:, 0]
-        y = chain[:, 1]
-        x2 = np.roll(x, -1)
-        y2 = np.roll(y, -1)
-        den = y2 - y
-        cross = ((y > z_a) != (y2 > z_a)) & (
-            r_a < np.where(np.abs(den) > 1.0e-14, (x2 - x) * (z_a - y) / np.where(np.abs(den) > 1.0e-14, den, 1.0), x) + x
-        )
-        if int(np.count_nonzero(cross)) % 2 == 0:
-            continue
-        mean_r = float(np.mean(np.hypot(x - r_a, y - z_a)))
-        if mean_r < best_r:
-            best_r = mean_r
-            best = chain
-    return best
+    used[start] = True
+    order = [start]
+    link = float(delta0) ** 2
+    while True:
+        cur = order[-1]
+        d = (pts[:, 0] - pts[cur, 0]) ** 2 + (pts[:, 1] - pts[cur, 1]) ** 2
+        d[used] = np.inf
+        j = int(np.argmin(d))
+        if not np.isfinite(d[j]) or d[j] > link:
+            break
+        used[j] = True
+        order.append(j)
+    while True:
+        cur = order[0]
+        d = (pts[:, 0] - pts[cur, 0]) ** 2 + (pts[:, 1] - pts[cur, 1]) ** 2
+        d[used] = np.inf
+        j = int(np.argmin(d))
+        if not np.isfinite(d[j]) or d[j] > link:
+            break
+        used[j] = True
+        order.insert(0, j)
+    if len(order) < 4:
+        return None
+    return pts[np.asarray(order, dtype=np.int32)]
 
 
 def _pom_of_chain(chain, r_a, z_a, n_theta):
-    """``pomin_pet_r``: ray length from the axis to the closed level-set curve."""
+    """``pomin_pet_r``: radius versus angle along the chain, including an open one.
+
+    Angles that the chain does not cover take the radius of the nearer end.
+    They are not set to the limiter distance.
+    """
+    x = chain[:, 0] - float(r_a)
+    z = chain[:, 1] - float(z_a)
+    ang = np.arctan2(z, x)
+    tet = np.empty(ang.shape, dtype=np.float64)
+    tet[0] = float(ang[0])
+    for i in range(1, ang.size):
+        t = float(ang[i])
+        if t - tet[i - 1] < 0.0:
+            t += 2.0 * np.pi
+        tet[i] = t
+    ro = np.hypot(x, z)
+    if np.any(np.diff(tet) <= 0.0):
+        order = np.argsort(tet, kind="mergesort")
+        tet = tet[order]
+        ro = ro[order]
+        keep = np.concatenate([[True], np.diff(tet) > 1.0e-9])
+        tet = tet[keep]
+        ro = ro[keep]
     th = np.linspace(0.0, 2.0 * np.pi, int(n_theta), endpoint=False)
-    ct = np.cos(th)
-    st = np.sin(th)
-    x1 = chain[:, 0]
-    z1 = chain[:, 1]
-    x2 = np.roll(x1, -1)
-    z2 = np.roll(z1, -1)
-    dx = x2 - x1
-    dz = z2 - z1
-    det = st[:, None] * dx[None, :] - ct[:, None] * dz[None, :]
-    rx = x1[None, :] - float(r_a)
-    rz = z1[None, :] - float(z_a)
-    ok = np.abs(det) > 1.0e-12
-    t = np.where(ok, (dx[None, :] * rz - dz[None, :] * rx) / np.where(ok, det, 1.0), np.inf)
-    u = np.where(ok, (ct[:, None] * rz - st[:, None] * rx) / np.where(ok, det, 1.0), np.nan)
-    good = ok & (t > 1.0e-6) & (u >= -1.0e-6) & (u <= 1.0 + 1.0e-6)
-    t = np.where(good, t, np.inf)
-    tmin = np.min(t, axis=1)
-    if not np.all(np.isfinite(tmin)):
-        return None
-    return tmin
+    span0 = float(tet[0])
+    span1 = float(tet[-1])
+    targets = th.copy()
+    targets = np.where(targets < span0, targets + 2.0 * np.pi, targets)
+    targets = np.where(targets > span1, targets - 2.0 * np.pi, targets)
+    targets = np.clip(targets, span0, span1)
+    return np.interp(targets, tet, ro)
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
@@ -1205,22 +1201,24 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         return empty, np.ones(psi.shape), psi_sep, r_b, z_b, False
     # pbound = psep + e_sep*(pmag - psep), e_sep = 5e-3. bound_coor then
     # adds 1e-2*delaval when the traced line does not close, at most 10 times.
-    # The line is the fluxcont chain, not a ray extended to the limiter.
+    # inte>10 still calls pomin on that last chain.
     psi_b = psi_sep
     delaval = float(psi_mag - psi_sep)
     aval = psi_sep + 5.0e-3 * delaval
     delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
-    pom = None
-    for _try in range(11):
+    chain = None
+    for _try in range(10):
         pts = _level_crossings(psi, R, Z, aval)
-        chain = _closed_level_chain(pts, r_a, z_a, delta0)
-        if chain is not None:
-            pom = _pom_of_chain(chain, r_a, z_a, n_theta)
-        if pom is not None:
+        grown = _axis_chain(pts, r_a, z_a, delta0)
+        if grown is not None:
+            chain = grown
             psi_b = float(aval)
-            break
-        pom = None
-        aval = aval + 1.0e-2 * delaval
+            gap = float(np.hypot(chain[0, 0] - chain[-1, 0], chain[0, 1] - chain[-1, 1]))
+            if gap <= delta0:
+                break
+        if _try < 9:
+            aval = aval + 1.0e-2 * delaval
+    pom = None if chain is None else _pom_of_chain(chain, r_a, z_a, n_theta)
     if pom is None:
         if float(np.nanmax(np.abs(R))) < 50.0:
             print(
