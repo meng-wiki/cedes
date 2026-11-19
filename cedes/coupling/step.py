@@ -1218,24 +1218,35 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) >= 1200.0 - 1.0e-6:
         # First free boundary and every later one: psi_A and psi_B are samples of this
         # same total flux. The previous disk step's psi_A is a different number.
-        from cedes.equilibrium.dina_picard import _sample, plasma_boundary
+        from cedes.equilibrium.dina_picard import plasma_boundary
         axis_r = float(getattr(state, "R_A", 5.88))
         axis_z = float(getattr(state, "Z_A", 0.0))
         if not np.isfinite(axis_r) or not np.isfinite(axis_z):
             axis_r, axis_z = 5.88, 0.0
+        ctx.dina_polyline = None
         bmask, _bn, bpsi, _br, _bz, bdiv = plasma_boundary(
             psi, np.asarray(tables.R), np.asarray(tables.Z), tables.inside_limiter,
             tables.limiter_R, tables.limiter_Z, axis_r, axis_z, sign,
         )
-        psi_axis = float(_sample(np.asarray(tables.R), np.asarray(tables.Z), np.asarray(psi), axis_r, axis_z))
-        if np.any(bmask) and np.isfinite(bpsi) and np.isfinite(psi_axis):
+        if np.any(bmask) and np.isfinite(bpsi):
+            pts = np.argwhere(bmask)
+            vals = np.asarray(psi)[bmask]
+            kext = int(np.argmax(np.abs(vals - float(bpsi))))
+            ii, jj = int(pts[kext, 0]), int(pts[kext, 1])
             has = True
-            R_A, Z_A = axis_r, axis_z
-            psi_A = psi_axis
+            R_A = float(np.asarray(tables.R)[ii])
+            Z_A = float(np.asarray(tables.Z)[jj])
+            psi_A = float(vals[kext])
             psi_B = float(bpsi)
             diverted = bool(bdiv)
             mask = bmask
             host_axis = (True, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted))
+            line = getattr(plasma_boundary, "last_line", None)
+            if line is not None:
+                ctx.dina_polyline = (
+                    np.asarray(line[0], dtype=np.float64).copy(),
+                    np.asarray(line[1], dtype=np.float64).copy(),
+                )
     if not bool(has):
         # The host locator sees no axis. EXL rejects the step. On the dina
         # path the mesh is a well at the previous column so ptoke1 still runs.
@@ -2121,7 +2132,11 @@ def _finish(ctx, state, ev, outer, mix):
             "Z_min": -1.60, "Z_max": 1.60,
         }
     else:
-        shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
+        line = getattr(ctx, "dina_polyline", None)
+        if line is not None and np.asarray(line[0]).size >= 4:
+            shape = shape_of_lcfs(line[0], line[1], out.R_A, out.Z_A)
+        else:
+            shape = shape_of_lcfs(geo.lcfs_R, geo.lcfs_Z, out.R_A, out.Z_A)
     factor = pressure_factor(knobs["ti_over_te"], knobs["zeff"], knobs["z_imp"])
     from cedes.constants import E_CHARGE
     p_prof = E_CHARGE * factor * kin["ne"] * kin["Te"]
@@ -2338,6 +2353,8 @@ def _finish(ctx, state, ev, outer, mix):
         if tpl_kA is not None and ntay > 1 and np.isfinite(float(tpl_kA)):
             new.dina_tpl_tor = float(tpl_kA)
             new.dina_tpl0 = float(tpl_kA)
+            # Next ptoke1 reads this tpl. This step's Ip stays out.Ip.
+            new.ip = float(tpl_kA) * 1.0e3
     return new, rec
 
 

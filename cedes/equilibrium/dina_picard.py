@@ -1062,6 +1062,7 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
     Z = np.asarray(Z, dtype=np.float64)
+    plasma_boundary.last_line = None
     n_theta = 90
     t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z, n_theta)
     if not np.any(valid):
@@ -1088,6 +1089,11 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
     mask, psi_n, _psi_a = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom)
+    th = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
+    plasma_boundary.last_line = (
+        float(r_a) + pom * np.cos(th),
+        float(z_a) + pom * np.sin(th),
+    )
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 
@@ -1326,11 +1332,17 @@ def equilibrium_si(
         axis_z = float(state.zref_cm)
         axis_psi = _sample(R, Z, state.psi_total, axis_r, axis_z)
         if state.mask is not None and np.any(state.mask) and np.isfinite(state.psi_b):
+            mask_m = np.asarray(state.mask).astype(bool)
+            psi_b_si = float(state.psi_b) * PSI_TO_SI
+            vals = total_si[mask_m]
+            pts = np.argwhere(mask_m)
+            kext = int(np.argmax(np.abs(vals - psi_b_si)))
+            ii, jj = int(pts[kext, 0]), int(pts[kext, 1])
             region = {
-                "R_A": axis_r / CM_PER_M,
-                "Z_A": axis_z / CM_PER_M,
-                "psi_A": float(axis_psi) * PSI_TO_SI,
-                "psi_B": float(state.psi_b) * PSI_TO_SI,
+                "R_A": float(R_m[ii]),
+                "Z_A": float(Z_m[jj]),
+                "psi_A": float(vals[kext]),
+                "psi_B": psi_b_si,
                 "diverted": False,
                 "mask": np.asarray(state.mask).astype(bool),
                 "psiN": np.asarray(state.psi_n, dtype=np.float64),
