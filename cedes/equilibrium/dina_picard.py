@@ -957,36 +957,131 @@ def _mask_side(psi, inside, r_a, z_a, R, Z, psi_b, sign):
     return mask, psi_a
 
 
-def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
-    """One boundary for the current and the reported surface.
+def _sample_many(R, Z, field, r, z):
+    """Bilinear sample of ``field`` at many ``(r, z)`` points. Same stencil as ``_sample``."""
+    r = np.asarray(r, dtype=np.float64)
+    z = np.asarray(z, dtype=np.float64)
+    dR = float(R[1] - R[0])
+    dZ = float(Z[1] - Z[0])
+    x = np.clip((r - float(R[0])) / dR, 0.0, R.size - 1.001)
+    y = np.clip((z - float(Z[0])) / dZ, 0.0, Z.size - 1.001)
+    i = np.minimum(x.astype(np.int64), R.size - 2)
+    j = np.minimum(y.astype(np.int64), Z.size - 2)
+    tx = x - i
+    ty = y - j
+    return (
+        (1.0 - tx) * (1.0 - ty) * field[i, j]
+        + tx * (1.0 - ty) * field[i + 1, j]
+        + (1.0 - tx) * ty * field[i, j + 1]
+        + tx * ty * field[i + 1, j + 1]
+    )
 
-    ``psi_b`` walks rays from the axis to the limiter and takes the shortest
-    hit, which is the contact ``separatrix1`` keeps when the column touches
-    the wall. The mask is the connected set on the axis side of that value.
+
+def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
+    """First crossing of ``psi_b`` on each ray, not past the limiter.
+
+    ``bound_coor`` turns that crossing into ``xbound, ybound``. A ray that
+    never meets the value does not run out to the wall. Returns the ray
+    length of the polyline, or ``None`` when too few rays close.
+    """
+    th = np.linspace(0.0, 2.0 * np.pi, int(n_theta), endpoint=False)
+    n_samp = 80
+    s = np.linspace(0.0, 1.0, n_samp)
+    reach = np.where(valid, t_lim, 0.0)
+    dist = s[None, :] * reach[:, None]
+    xs = float(r_a) + dist * np.cos(th)[:, None]
+    zs = float(z_a) + dist * np.sin(th)[:, None]
+    vals = _sample_many(R, Z, psi, xs, zs)
+    psi_a = float(vals[0, 0]) if np.isfinite(vals[0, 0]) else float(_sample(R, Z, psi, r_a, z_a))
+    span = psi_a - float(psi_b)
+    side = (vals - float(psi_b)) * span
+    pom = np.full(int(n_theta), np.nan)
+    for k in range(int(n_theta)):
+        if not valid[k]:
+            continue
+        hit = np.nonzero(side[k] <= 0.0)[0]
+        if hit.size == 0:
+            continue
+        i1 = int(hit[0])
+        if i1 == 0:
+            pom[k] = 0.0
+            continue
+        i0 = i1 - 1
+        s0 = float(side[k, i0])
+        s1 = float(side[k, i1])
+        frac = 0.0 if s0 == s1 else s0 / (s0 - s1)
+        pom[k] = float(dist[k, i0] + frac * (dist[k, i1] - dist[k, i0]))
+    good = np.isfinite(pom)
+    if int(np.count_nonzero(good)) < max(int(n_theta) // 3, 4):
+        return None, psi_a
+    idx = np.arange(int(n_theta))
+    src = np.concatenate([idx[good] - int(n_theta), idx[good], idx[good] + int(n_theta)])
+    yy = np.concatenate([pom[good], pom[good], pom[good]])
+    pom = np.interp(idx, src, yy)
+    return pom, psi_a
+
+
+def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_a, psi_b, pom):
+    """Cells inside the iso-ψ polyline and between ``psi_a`` and ``psi_b``.
+
+    ``cur_dens`` keeps a cell only when ``(ψ − pbound)(ψ − pmag) ≤ 0`` and the
+    point lies inside the boundary line. The limiter flood is not that set.
+    """
+    n_theta = int(pom.size)
+    th = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
+    RR, ZZ = np.meshgrid(np.asarray(R), np.asarray(Z), indexing="ij")
+    ang = np.arctan2(ZZ - float(z_a), RR - float(r_a)) % (2.0 * np.pi)
+    rad = np.hypot(RR - float(r_a), ZZ - float(z_a))
+    src = np.concatenate([th, th + 2.0 * np.pi])
+    yy = np.concatenate([pom, pom])
+    pom_ang = np.interp(ang, src, yy)
+    between = (psi - float(psi_b)) * (psi - float(psi_a)) <= 0.0
+    wall = np.asarray(inside) > 0.5 if inside is not None else np.ones(psi.shape, dtype=bool)
+    mask = (rad <= pom_ang) & between & wall
+    den = float(psi_b) - float(psi_a)
+    if abs(den) < 1.0e-30:
+        den = 1.0e-30
+    psi_n = np.clip((psi - float(psi_a)) / den, 0.0, 1.0)
+    psi_n = np.where(mask, psi_n, 1.0)
+    return mask, psi_n
+
+
+def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
+    """Iso-ψ polyline of the shortest limiter ray, and the current inside it.
+
+    ``psi_b`` is ψ at the shortest hit (``separatrix1`` when the column touches
+    the wall). ``bound_coor`` walks that value. The column is the interior of
+    the resulting line, not every limiter cell on the axis side of ``psi_b``.
     """
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
     Z = np.asarray(Z, dtype=np.float64)
-    t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z)
+    n_theta = 90
+    t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z, n_theta)
     if not np.any(valid):
-        mask, psi_n, psi_b = _column_mask(psi, R, Z, inside, r_a, z_a, sign)
-        return mask, psi_n, psi_b, float(r_a), float(z_a), False
+        empty = np.zeros(psi.shape, dtype=bool)
+        return empty, np.ones(psi.shape), float("nan"), float(r_a), float(z_a), False
     k = int(np.argmin(np.where(valid, t, np.inf)))
     r_b = float(rr[k])
     z_b = float(zz[k])
-    psi_b = _sample(R, Z, psi, r_b, z_b)
-    if not np.isfinite(psi_b):
-        mask, psi_n, psi_b = _column_mask(psi, R, Z, inside, r_a, z_a, sign)
-        return mask, psi_n, psi_b, r_b, z_b, False
-    mask, psi_a = _mask_side(psi, inside, r_a, z_a, R, Z, psi_b, sign)
-    if not np.any(mask):
-        mask, psi_n, psi_b = _column_mask(psi, R, Z, inside, r_a, z_a, sign)
-        return mask, psi_n, psi_b, r_b, z_b, False
-    den = float(psi_b) - float(psi_a)
-    if abs(den) < 1.0e-30:
-        den = 1.0e-30
-    psi_n = np.clip((psi - psi_a) / den, 0.0, 1.0)
-    psi_n = np.where(mask, psi_n, 1.0)
+    psi_b = float(_sample(R, Z, psi, r_b, z_b))
+    psi_a = float(_sample(R, Z, psi, r_a, z_a))
+    if not np.isfinite(psi_b) or not np.isfinite(psi_a):
+        empty = np.zeros(psi.shape, dtype=bool)
+        return empty, np.ones(psi.shape), psi_b, r_b, z_b, False
+    # bound_coor steps the contour inward when the traced line does not close.
+    aval = psi_b
+    pom = None
+    for _try in range(10):
+        pom, psi_a = _isoflux_polyline(psi, R, Z, r_a, z_a, aval, t, valid, n_theta)
+        if pom is not None:
+            psi_b = float(aval)
+            break
+        aval = aval + 0.01 * (psi_a - aval)
+    if pom is None:
+        empty = np.zeros(psi.shape, dtype=bool)
+        return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
+    mask, psi_n = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_a, psi_b, pom)
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 

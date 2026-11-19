@@ -360,9 +360,8 @@ def _dina_plant_profiles(state, ev):
     if diff.get("dm0") is not None:
         state.dina_dm0 = np.array(diff["dm0"], copy=True)
         state.dina_dfmax = np.array(diff["dfmax"], copy=True)
-    tpl = diff.get("tpl_kA")
-    if tpl is not None and np.isfinite(float(tpl)):
-        state.ip = float(tpl) * 1.0e3
+    # tpl_tor is written after this step. Another ptoke1 in the same step
+    # still uses the breakdown-ramp tpl already on state.ip.
     state.u = np.array(ev["u_new"], copy=True)
 
 
@@ -384,7 +383,6 @@ def _dina_cycle(ctx, state, extrapolate):
         state.dina_bvert = float(getattr(state, "dina_bvert", 0.0) or 0.0) * BRAD_DECAY
     zmag0_cm = float(state.Z_A) * 100.0
     zvel0 = float(getattr(state, "dina_zvel", 0.0) or 0.0)
-    tpl_in = float(state.ip) / 1.0e3
     dt_ms = max(float(ctx.dt_ms), 1.0e-9)
     ev = None
     int_2000 = 0
@@ -407,14 +405,10 @@ def _dina_cycle(ctx, state, extrapolate):
             d_zvel = abs(zvel - zvel0) / (abs(zvel) + 0.1)
             retry_z = d_zvel > 5.0e-2 and int_2000 < 15
             ev = _profiles_after_equilibrium(ctx, state, ev)
-            diff = ev.get("dina") or {}
-            tpl = diff.get("tpl_kA")
-            if tpl is None or not np.isfinite(float(tpl)):
-                tpl = float(ev["out"].Ip) / 1.0e3
-            err_tpl = abs(float(tpl) - tpl_in) / max(abs(float(tpl)), 1.0e-12)
-            retry_t = err_tpl > 1.0e-3 and int_2000 < 10
+            # ndop1's tpl_tor is not the tpl of this step's ptoke1, so a change
+            # in the edge current does not send the equilibrium around again.
             ctx.dina_zvel = float(zvel)
-            if not (retry_z or retry_t):
+            if not retry_z:
                 break
             _dina_plant_profiles(state, ev)
     finally:
@@ -2336,14 +2330,14 @@ def _finish(ctx, state, ev, outer, mix):
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
-        # ndop1 writes tpl = tpl_tor after the diffusion when ntay > next.
-        # next is 1. The equilibrium above still used the incoming tpl.
+        # ndop1 writes tpl = tpl_tor after this solve, once ntay > next.
+        # That value is not this step's Ip. The equilibrium used the ramp tpl.
         dina_diff = ev.get("dina") or {}
         tpl_kA = dina_diff.get("tpl_kA")
         ntay = int(getattr(state, "dina_ntay", 1))
         if tpl_kA is not None and ntay > 1 and np.isfinite(float(tpl_kA)):
-            new.ip = float(tpl_kA) * 1.0e3
-            rec.Ip = new.ip
+            new.dina_tpl_tor = float(tpl_kA)
+            new.dina_tpl0 = float(tpl_kA)
     return new, rec
 
 
