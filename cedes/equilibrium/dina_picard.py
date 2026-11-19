@@ -1012,7 +1012,10 @@ def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
         frac = 0.0 if s0 == s1 else s0 / (s0 - s1)
         pom[k] = float(dist[k, i0] + frac * (dist[k, i1] - dist[k, i0]))
     good = np.isfinite(pom)
-    if int(np.count_nonzero(good)) < max(int(n_theta) // 3, 4):
+    _isoflux_polyline.last_ngood = int(np.count_nonzero(good))
+    # fluxcont keeps a partial level set. Eight rays are enough to close it
+    # by angle; fewer than that is not a column.
+    if _isoflux_polyline.last_ngood < 8:
         return None, psi_a
     idx = np.arange(int(n_theta))
     src = np.concatenate([idx[good] - int(n_theta), idx[good], idx[good] + int(n_theta)])
@@ -1087,13 +1090,19 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     aval = psi_sep + 5.0e-3 * (psi_mag - psi_sep)
     pom = None
     psi_a = psi_mag
-    for _try in range(10):
+    for _try in range(20):
         pom, psi_a = _isoflux_polyline(psi, R, Z, r_a, z_a, aval, t, valid, n_theta)
         if pom is not None:
             psi_b = float(aval)
             break
-        aval = aval + 0.01 * (psi_mag - psi_sep)
+        aval = aval + 0.05 * (psi_mag - psi_sep)
     if pom is None:
+        if float(np.nanmax(np.abs(R))) < 50.0:
+            print(
+                f"polyline open n={getattr(_isoflux_polyline, 'last_ngood', 0)} "
+                f"axis=({r_a:.3f},{z_a:.3f}) pmag={psi_mag:.4g} psep={psi_sep:.4g}",
+                flush=True,
+            )
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
     mask, psi_n, _psi_a = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom)
