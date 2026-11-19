@@ -414,28 +414,45 @@ def ajf_weight(te, ne19, q, f, ha, dm0, dfmax, dfmax0, tay_ms, rs0, zeff, pfi, a
     return ajf, weight
 
 
-def pll_of_boundary(psi_pl_si, R, Z, bound_R, bound_Z, tpl_kA):
-    """``pl_integ``: average ``pspl`` on the boundary, then ``pll = fpl * 2π / tpl``.
+def _boundary_mean(psi_si, R, Z, bound_R, bound_Z):
+    """Mean of a flux on the boundary, in the units ``write_eqdsk`` undoes with ``1e-5``.
 
-    ``pll_new`` is commented out at the equilibrium call. ``pspl`` is the plasma
-    flux in the units ``write_eqdsk`` undoes with ``1e-5``. The loop starts at
-    the second boundary point, matching ``j = 2, jbound``.
+    The loop starts at the second boundary point, matching ``j = 2, jbound``.
     """
-    psi = np.asarray(psi_pl_si, dtype=np.float64) / 1.0e-5
+    psi = np.asarray(psi_si, dtype=np.float64) / 1.0e-5
     r_axis = np.asarray(R, dtype=np.float64).reshape(-1)
     z_axis = np.asarray(Z, dtype=np.float64).reshape(-1)
     br = np.asarray(bound_R, dtype=np.float64).reshape(-1)
     bz = np.asarray(bound_Z, dtype=np.float64).reshape(-1)
-    tpl = float(tpl_kA)
-    if br.size < 2 or not np.isfinite(tpl) or abs(tpl) < 1.0e-12:
-        return None
-    if psi.ndim != 2 or r_axis.size != psi.shape[0] or z_axis.size != psi.shape[1]:
+    if br.size < 2 or psi.ndim != 2 or r_axis.size != psi.shape[0] or z_axis.size != psi.shape[1]:
         return None
     samples = [_bilinear(psi, r_axis, z_axis, float(r), float(z)) for r, z in zip(br[1:], bz[1:])]
     samples = [s for s in samples if np.isfinite(s)]
     if not samples:
         return None
-    return float(np.mean(samples) * 2.0 * np.pi / tpl)
+    return float(np.mean(samples))
+
+
+def pll_of_boundary(psi_pl_si, R, Z, bound_R, bound_Z, tpl_kA):
+    """``pl_integ``: average ``pspl`` on the boundary, then ``pll = fpl * 2π / tpl``.
+
+    ``pll_new`` is commented out at the equilibrium call.
+    """
+    tpl = float(tpl_kA)
+    if not np.isfinite(tpl) or abs(tpl) < 1.0e-12:
+        return None
+    mean = _boundary_mean(psi_pl_si, R, Z, bound_R, bound_Z)
+    if mean is None:
+        return None
+    return float(mean * 2.0 * np.pi / tpl)
+
+
+def fdd_of_boundary(psi_ext_si, R, Z, bound_R, bound_Z):
+    """``pl_integ``'s second pass: ``fdd = 2π`` times the mean of ``psext`` on the boundary."""
+    mean = _boundary_mean(psi_ext_si, R, Z, bound_R, bound_Z)
+    if mean is None:
+        return None
+    return float(mean * 2.0 * np.pi)
 
 
 def _bilinear(psi, r_axis, z_axis, r, z):

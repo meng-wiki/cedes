@@ -1639,26 +1639,36 @@ def _dina_diffusion(ctx, state, ev, pre):
     kin = pre["kin"]
     n = int(np.asarray(geo.rho).size)
     zeff = float(ctx.knobs["zeff"])
-    from cedes.cde.difmf3 import pll_of_boundary
+    from cedes.cde.difmf3 import fdd_of_boundary, pll_of_boundary
     tpl_kA = float(out.Ip) / 1.0e3
+    bound_R = np.asarray(getattr(geo, "lcfs_R", []))
+    bound_Z = np.asarray(getattr(geo, "lcfs_Z", []))
+    line = getattr(ctx, "dina_polyline", None)
+    if line is not None and np.asarray(line[0]).size >= 8:
+        # pl_integ averages on the boundary line, not on the grid edge.
+        bound_R = np.asarray(line[0])
+        bound_Z = np.asarray(line[1])
     pll_now = pll_of_boundary(
         np.asarray(out.psi_pl), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-        np.asarray(getattr(geo, "lcfs_R", [])), np.asarray(getattr(geo, "lcfs_Z", [])),
-        tpl_kA,
+        bound_R, bound_Z, tpl_kA,
     )
     if pll_now is None:
         held = getattr(state, "dina_pll", None)
         pll_now = None if held is None else float(held)
-    line = getattr(ctx, "dina_polyline", None)
-    if line is not None and np.asarray(line[0]).size >= 8:
-        # pl_integ averages pspl on the boundary line, not on the grid edge.
-        pll_line = pll_of_boundary(
-            np.asarray(out.psi_pl), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-            np.asarray(line[0]), np.asarray(line[1]),
-            tpl_kA,
-        )
-        if pll_line is not None:
-            pll_now = pll_line
+    psi_ext = getattr(out, "psi_ext", None)
+    if psi_ext is None:
+        psi_ext = np.asarray(out.psi) - np.asarray(out.psi_pl)
+    fdd = fdd_of_boundary(
+        np.asarray(psi_ext), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+        bound_R, bound_Z,
+    )
+    # tpl_cal sets udd = -(fdd-fdd0)/(tay*100) before DIFMF. The first step
+    # has no stored fdd0, so that voltage is zero until the copy exists.
+    fdd0 = getattr(state, "dina_fdd0", None)
+    if fdd is None or fdd0 is None or not np.isfinite(float(fdd0)):
+        udd = 0.0
+    else:
+        udd = -(float(fdd) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
     try:
         diff = evolve_dina(
             psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
@@ -1673,7 +1683,7 @@ def _dina_diffusion(ctx, state, ev, pre):
             aj_cd=_held_noninductive(state, "aj_cd", n),
             dm0_prev=getattr(state, "dina_dm0", None),
             dfmax_prev=getattr(state, "dina_dfmax", None),
-            udd=float(getattr(state, "dina_udd", 0.0)),
+            udd=float(udd),
             pll=pll_now,
             # The values inside this call are the ones that copy left behind.
             # The first free-boundary step has no copy yet. L_p is 13.9 and the
@@ -1688,6 +1698,8 @@ def _dina_diffusion(ctx, state, ev, pre):
     except (FloatingPointError, ZeroDivisionError) as exc:
         raise StepError(f"DIFMF_3 failed: {exc}") from exc
     diff["ntay_next"] = ntay + 1
+    diff["fdd"] = None if fdd is None else float(fdd)
+    diff["udd"] = float(udd)
     u = np.asarray(diff["u_rho"], dtype=np.float64)
     if not np.all(np.isfinite(u)):
         raise StepError("DIFMF_3 returned a non-finite u")
@@ -2257,7 +2269,9 @@ def _finish(ctx, state, ev, outer, mix):
             new.dina_pll = float(dina["pll"])
             new.dina_pll0 = float(dina["pll"])
             new.dina_tpl0 = float(out.Ip) / 1.0e3
-        new.dina_udd = float(getattr(state, "dina_udd", 0.0))
+        if dina.get("fdd") is not None and np.isfinite(float(dina["fdd"])):
+            new.dina_fdd0 = float(dina["fdd"])
+        new.dina_udd = float(dina.get("udd", getattr(state, "dina_udd", 0.0)))
         if getattr(state, "aj0_ech", None) is not None:
             new.aj0_ech = np.asarray(state.aj0_ech)
         if getattr(state, "aj_cd", None) is not None:
