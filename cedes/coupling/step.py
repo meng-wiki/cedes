@@ -1451,10 +1451,9 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             max_iter=int(getattr(ctx, "dina_passes", 20) or 20),
         )
         out.I_e = _voltage_currents(ctx, state, out)
-        # gen's plasma0 is this step's cell current, copied after the solve.
-        # The old value stays state.Iy, which is the current at the step start.
-        iy_new = _cell_current(ctx, out)
-        out.Iy = iy_new if iy_new.size else np.asarray(state.Iy, dtype=np.float64)
+        # state.Iy is the passive-current vector, not the plasma grid. plasma0
+        # is dina_Iy, written in _finish after this step, as time_gen does.
+        out.Iy = np.asarray(state.Iy, dtype=np.float64)
         out.v_vs = float(ctx.v_phys)
     else:
         out = None
@@ -1563,7 +1562,13 @@ def _voltage_currents(ctx, state, out):
     Iy = _cell_current(ctx, out)
     n_int = min(int(Iy.size), int(Mey.shape[1]))
     Iy = Iy[:n_int]
-    Iy_old = np.asarray(state.Iy, dtype=np.float64).ravel()
+    # gen differences plasma against plasma0 from the previous step. state.Iy
+    # is the passive vector and is not that grid.
+    if getattr(ctx, "dina_lag", False):
+        held = getattr(state, "dina_Iy", None)
+        Iy_old = np.zeros(0, dtype=np.float64) if held is None else np.asarray(held, dtype=np.float64).ravel()
+    else:
+        Iy_old = np.asarray(state.Iy, dtype=np.float64).ravel()
     old = np.zeros(n_int, dtype=np.float64)
     n_old = min(n_int, Iy_old.size)
     if n_old:
@@ -2343,6 +2348,12 @@ def _finish(ctx, state, ev, outer, mix):
         new.dina_bvert = float(getattr(state, "dina_bvert", 0.0))
         new.dina_rref_cm = float(getattr(state, "dina_rref_cm", float("nan")))
         new.dina_zref_cm = float(getattr(state, "dina_zref_cm", float("nan")))
+    if getattr(ctx, "dina_lag", False):
+        iy_new = _cell_current(ctx, out)
+        if iy_new.size:
+            new.dina_Iy = iy_new
+        elif getattr(state, "dina_Iy", None) is not None:
+            new.dina_Iy = np.asarray(state.dina_Iy)
     if getattr(ctx, "iter_on", False):
         from cedes.coupling.iter_phys import commit as _iter_commit
         _iter_commit(new, ctx, geo, kin, float(p_ohm), float(w_th), float(w_th), dt_s,
