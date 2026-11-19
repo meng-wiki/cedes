@@ -1021,11 +1021,12 @@ def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
     return pom, psi_a
 
 
-def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_a, psi_b, pom):
-    """Cells inside the iso-ψ polyline and between ``psi_a`` and ``psi_b``.
+def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
+    """Cells inside the iso-ψ polyline and between the boundary and the axis value.
 
-    ``cur_dens`` keeps a cell only when ``(ψ − pbound)(ψ − pmag) ≤ 0`` and the
-    point lies inside the boundary line. The limiter flood is not that set.
+    ``cur_dens`` keeps a cell when ``(ψ − pbound)(ψ − pmag) ≤ 0`` and the point
+    lies in the boundary line. ``pmag`` is the extremum inside that line, not a
+    sample that can sit off the extremum. The limiter flood is not this set.
     """
     n_theta = int(pom.size)
     th = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
@@ -1035,15 +1036,20 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_a, psi_b, pom):
     src = np.concatenate([th, th + 2.0 * np.pi])
     yy = np.concatenate([pom, pom])
     pom_ang = np.interp(ang, src, yy)
-    between = (psi - float(psi_b)) * (psi - float(psi_a)) <= 0.0
     wall = np.asarray(inside) > 0.5 if inside is not None else np.ones(psi.shape, dtype=bool)
-    mask = (rad <= pom_ang) & between & wall
-    den = float(psi_b) - float(psi_a)
+    geom = (rad <= pom_ang) & wall
+    if not np.any(geom):
+        return geom, np.ones(psi.shape, dtype=np.float64), float("nan")
+    core = psi[geom]
+    psi_a = float(core[int(np.argmax(np.abs(core - float(psi_b))))])
+    between = (psi - float(psi_b)) * (psi - psi_a) <= 0.0
+    mask = geom & between
+    den = float(psi_b) - psi_a
     if abs(den) < 1.0e-30:
         den = 1.0e-30
-    psi_n = np.clip((psi - float(psi_a)) / den, 0.0, 1.0)
+    psi_n = np.clip((psi - psi_a) / den, 0.0, 1.0)
     psi_n = np.where(mask, psi_n, 1.0)
-    return mask, psi_n
+    return mask, psi_n, psi_a
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
@@ -1081,7 +1087,7 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     if pom is None:
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
-    mask, psi_n = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_a, psi_b, pom)
+    mask, psi_n, _psi_a = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom)
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 
