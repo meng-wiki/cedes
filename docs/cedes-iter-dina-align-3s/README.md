@@ -48,3 +48,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-vac.png`，history 在 `runs/dina-align-3s-vac/history.csv`。代码 `411e144`。1.218 s 的 Ip 相对误差是 0.517，超过 0.5，积分停住。末行 Ip = 57754 A，参考 119636 A，Rmin = 4.105 m，Rmax = 8.392 m，kappa = 1.823，z_cur = 0.481 m。
 
 四个有参考量的时间平均相对误差：Ip 0.055，Rmin 0.036，Rmax 0.042，kappa 0.181。四者平均 0.079。CS1 在 1.102 s 是 22.67 MA，1.218 s 是 22.81 MA，`scr_data` 在 1.2 s 是 20.4 MA，不再翻倍。1.204 s 起边界贴上限制器，z_cur 一度到 3.19 m，Ip 从 101 kA 降到 58 kA。z_cur 没有 Z 参考。
+
+## 开着的等值线链仍用来读 pom 之后
+
+图是 `dina-align-3s-pomin.png`，history 在 `runs/dina-align-3s-pomin/history.csv`。代码 `963a171`。1.234 s 的 Ip 相对误差是 0.502，超过 0.5，积分停住。末行 Ip = 68308 A，参考 137091 A，Rmin = 3.728 m，Rmax = 8.802 m，kappa = 0.972，z_cur = −1.781 m。
+
+四个有参考量的时间平均相对误差：Ip 0.080，Rmin 0.059，Rmax 0.060，kappa 0.101。四者平均 0.075。1.200 s 起边界伸到限制器外面，R = 3.647–8.746 m，限制器是 3.942–8.394 m。Ip 从 101 kA 降到 68 kA，参考在往上走。z_cur 没有 Z 参考。
