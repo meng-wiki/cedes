@@ -1052,6 +1052,39 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
     return mask, psi_n, psi_a
 
 
+def _local_axis(psi, R, Z, inside, r0, z0):
+    """Cell of the local extremum inside the limiter, starting at (r0, z0).
+
+    ``spoint`` leaves ``rmag, zmag``. The iso-ψ is drawn from that axis.
+    """
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    psi = np.asarray(psi, dtype=np.float64)
+    i = int(np.clip(np.argmin(np.abs(R - float(r0))), 1, R.size - 2))
+    j = int(np.clip(np.argmin(np.abs(Z - float(z0))), 1, Z.size - 2))
+    nbr = 0.25 * (psi[i + 1, j] + psi[i - 1, j] + psi[i, j + 1] + psi[i, j - 1])
+    climb_max = float(psi[i, j]) >= float(nbr)
+    for _step in range(int(psi.size)):
+        best = None
+        base = float(psi[i, j])
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ii, jj = i + di, j + dj
+            if not (0 <= ii < psi.shape[0] and 0 <= jj < psi.shape[1]):
+                continue
+            if inside is not None and float(inside[ii, jj]) <= 0.5:
+                continue
+            val = float(psi[ii, jj])
+            up = val > base if climb_max else val < base
+            if not up:
+                continue
+            if best is None or (val > best[0] if climb_max else val < best[0]):
+                best = (val, ii, jj)
+        if best is None:
+            break
+        i, j = best[1], best[2]
+    return float(R[i]), float(Z[j]), float(psi[i, j])
+
+
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     """Iso-ψ polyline of the shortest limiter ray, and the current inside it.
 
@@ -1064,6 +1097,8 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     Z = np.asarray(Z, dtype=np.float64)
     plasma_boundary.last_line = None
     n_theta = 90
+    # Rays leave the magnetic axis, not the disk centre passed in as a seed.
+    r_a, z_a, psi_mag = _local_axis(psi, R, Z, inside, r_a, z_a)
     t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z, n_theta)
     if not np.any(valid):
         empty = np.zeros(psi.shape, dtype=bool)
@@ -1071,20 +1106,22 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     k = int(np.argmin(np.where(valid, t, np.inf)))
     r_b = float(rr[k])
     z_b = float(zz[k])
-    psi_b = float(_sample(R, Z, psi, r_b, z_b))
-    psi_a = float(_sample(R, Z, psi, r_a, z_a))
-    if not np.isfinite(psi_b) or not np.isfinite(psi_a):
+    psi_sep = float(_sample(R, Z, psi, r_b, z_b))
+    if not np.isfinite(psi_sep) or not np.isfinite(psi_mag):
         empty = np.zeros(psi.shape, dtype=bool)
-        return empty, np.ones(psi.shape), psi_b, r_b, z_b, False
-    # bound_coor steps the contour inward when the traced line does not close.
-    aval = psi_b
+        return empty, np.ones(psi.shape), psi_sep, r_b, z_b, False
+    # pbound = psep + e_sep*(pmag - psep), e_sep = 5e-3. bound_coor then
+    # steps another 1e-2*delaval when the traced line does not close.
+    psi_b = psi_sep
+    aval = psi_sep + 5.0e-3 * (psi_mag - psi_sep)
     pom = None
+    psi_a = psi_mag
     for _try in range(10):
         pom, psi_a = _isoflux_polyline(psi, R, Z, r_a, z_a, aval, t, valid, n_theta)
         if pom is not None:
             psi_b = float(aval)
             break
-        aval = aval + 0.01 * (psi_a - aval)
+        aval = aval + 0.01 * (psi_mag - psi_sep)
     if pom is None:
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
