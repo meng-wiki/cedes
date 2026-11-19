@@ -24,3 +24,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-loop-b.png`，history 是重跑的 `runs/dina-align-3s-loop/history.csv`。代码 `bdc50e9`。1.206 s 的 Ip 相对误差是 0.669，超过 0.5，积分停住。末行 Ip = 35298 A，参考 106545 A，Rmin = 4.105 m，Rmax = 8.349 m，kappa = 1.024，z_cur = 0.104 m。
 
 四个有参考量的时间平均相对误差：Ip 0.023，Rmin 0.039，Rmax 0.036，kappa 0.091。四者平均 0.047。这个平均被 1.2 s 以前的击穿段拉低。停住那一步的 Ip 相对误差是 0.669，电流从 101 kA 掉到 35 kA，参考在往上走。
+
+## udd 和电路基线之后
+
+图是 `dina-align-3s-loop-c.png`，history 在 `runs/dina-align-3s-loop-1214/history.csv`。代码 `e4ed323`。1.214 s 的 Ip 相对误差是 0.537，超过 0.5，积分停住。末行 Ip = 53338 A，参考 115273 A，Rmin = 4.105 m，Rmax = 8.199 m，kappa = 1.081，z_cur = 0.031 m。
+
+四个有参考量的时间平均相对误差：Ip 0.045，Rmin 0.037，Rmax 0.037，kappa 0.081。四者平均 0.050。停住那一步的 Ip 相对误差是 0.537。1.204 s 起 tpl_tor 从 101 kA 往下降，参考在往上升。z_cur 没有 Z 参考，末端 0.031 m。
