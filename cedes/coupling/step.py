@@ -1690,6 +1690,8 @@ def _dina_diffusion(ctx, state, ev, pre):
         udd = 0.0
     else:
         udd = -(float(fdd_delta) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
+    pll0_use = pll_now if _dina_prev_pll(state) is None else _dina_prev_pll(state)
+    tpl0_use = _dina_prev_tpl(state, tpl_kA)
     try:
         diff = evolve_dina(
             psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
@@ -1710,8 +1712,8 @@ def _dina_diffusion(ctx, state, ev, pre):
             # The first free-boundary step has no copy yet. L_p is 13.9 and the
             # pll on this line is not that number, so the edge current collapses.
             # That step uses its own pll; later steps use the stored pair.
-            pll0=(pll_now if _dina_prev_pll(state) is None else _dina_prev_pll(state)),
-            tpl0=_dina_prev_tpl(state, tpl_kA),
+            pll0=pll0_use,
+            tpl0=tpl0_use,
             next_=1,
             bound_R=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[0]),
             bound_Z=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[1]),

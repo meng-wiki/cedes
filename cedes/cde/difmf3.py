@@ -538,11 +538,14 @@ def evolve_dina(
     else:
         dfmax0 = np.asarray(dfmax_prev, dtype=np.float64)
     psval = psval_of(float(psi_A), float(psi_B), s_surf, bool(diverted))
-    dm0 = dm0_from_psval(psval)
+    # map.f stores dm0 = 2π psval in the units write_eqdsk undoes with 1e-5.
+    # pll*tpl and fdd are already in those units. An SI dm0 leaves -dmn too
+    # small to cancel pll0*tpl0, and tpl then follows pll0/pll.
+    dm0 = dm0_from_psval(psval) / 1.0e-5
     if dm0_prev is None or np.asarray(dm0_prev).size != n:
         dmn = dm0.copy()
     else:
-        dmn = np.asarray(dm0_prev, dtype=np.float64)
+        dmn = np.asarray(dm0_prev, dtype=np.float64) / 1.0e-5
     te = _interp(s_rho, Te_rho, s_surf)
     ne = _interp(s_rho, ne_rho, s_surf)
     q = _interp(s_rho, q_rho, s_surf)
@@ -566,6 +569,10 @@ def evolve_dina(
         ntay=int(ntay), next_=use_next, pll=use_pll, pll0=float(pll0),
         tpl0=float(tpl0), udd=float(udd),
     )
+    out["tpl_kA"] = tpl_edge_kA(c2, out["psi"])
+    # The tridiagonal ran in the Fortran units. u and the stored dm0 stay SI.
+    out["dm0"] = out["dm0"] * 1.0e-5
+    out["psi"] = out["psi"] * 1.0e-5
     psval_new = out["dm0"] / (2.0 * np.pi)
     u_s = -float(sign) * psval_new
     u_rho = _interp(s_surf, u_s, s_rho)
@@ -573,6 +580,5 @@ def evolve_dina(
     out["dfmax"] = dfmax
     out["s_surf"] = s_surf
     out["c2"] = c2
-    out["tpl_kA"] = tpl_edge_kA(c2, out["psi"])
     out["pll"] = None if pll is None else float(pll)
     return out
