@@ -72,3 +72,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-pts.png`，history 在 `runs/dina-align-3s-pts/history.csv`。代码 `4edb032`。1.204 s 的 Ip 相对误差是 17.457，超过 0.5，积分停住。末行 Ip = −1.717e6 A，参考 104364 A，Rmin = 4.180 m，Rmax = 7.969 m，kappa = 1.288，z_cur = 0.562 m。
 
 四个有参考量的时间平均相对误差：Ip 0.345，Rmin 0.045，Rmax 0.045，kappa 0.225。四者平均 0.165。1.200 s 的等值线只留下 R = 5.087–5.870 m 的一段，1.202 s 收成 R = 4.115–4.172 m、kappa 8.637。缺口没有接到壁上。Ip 在 1.204 s 打到 −1.72 MA。z_cur 没有 Z 参考。没有进 10 s。
+
+## 134 个角度都插上半径之后
+
+图是 `dina-align-3s-ntet.png`，history 在 `runs/dina-align-3s-ntet/history.csv`。代码 `f533c5a`。1.208 s 的 Ip 相对误差是 0.744，超过 0.5，积分停住。末行 Ip = 27820 A，参考 108727 A，Rmin = 4.101 m，Rmax = 7.669 m，kappa = 0.985，z_cur = −0.028 m。
+
+四个有参考量的时间平均相对误差：Ip 0.030，Rmin 0.053，Rmax 0.038，kappa 0.093。四者平均 0.054。1.200 s 的边界是闭合的 R = 4.578–6.336 m、kappa 0.997，不再是一段。1.202 s 的 Rmin 到 2.645 m，半径是链上插出来的，不是限制器。Ip 从 101 kA 降到 28 kA。z_cur 没有 Z 参考。没有进 10 s。
