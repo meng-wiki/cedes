@@ -288,7 +288,7 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None):
     I[:n_coil] = np.asarray(drive.coils_at(float(t_v[0]) * 1.0e3), dtype=np.float64)[:n_coil]
     M = np.asarray(tables.M_ee, dtype=np.float64)
     R_base = np.asarray(tables.R_e, dtype=np.float64).copy()
-    from cedes.circuits import reduced_inductance, reduced_voltage
+    from cedes.circuits import reduced_voltage
     from cedes.control.power_supply import PowerSupply
 
     # gen's own i_en returns on the first call. Later steps use this supply,
@@ -323,10 +323,11 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None):
         n_turn = np.asarray(turns, dtype=np.float64)
         for i in range(n_coil):
             V[i] = reduced_voltage(float(winding[i]), float(n_turn[i]))
-        M_use = reduced_inductance(M, n_turn)
-        A = M_use / float(dt) + np.diag(R_e)
+        # M_ee is already the single-turn matrix. gen uses pmj and does not
+        # divide it by turn.dat. R is R/N^2 and V is V/N.
+        A = M / float(dt) + np.diag(R_e)
         A = 0.5 * (A + A.T)
-        rhs = (M_use @ I) / float(dt) + V
+        rhs = (M @ I) / float(dt) + V
         I = np.linalg.solve(A, rhs)
         rows.append(np.asarray(I, dtype=np.float64).copy())
     return np.vstack(rows)
