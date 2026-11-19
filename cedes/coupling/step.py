@@ -1657,8 +1657,13 @@ def _dina_diffusion(ctx, state, ev, pre):
         # pl_integ averages on the boundary line, not on the grid edge.
         bound_R = np.asarray(line[0])
         bound_Z = np.asarray(line[1])
+    # pl_integ averages pspl. psi_pl on the result is psi_total - psi_ext, which
+    # still contains the virtual field and does not scale with tpl.
+    psi_pll = getattr(out, "pspl_si", None)
+    if psi_pll is None:
+        psi_pll = out.psi_pl
     pll_now = pll_of_boundary(
-        np.asarray(out.psi_pl), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+        np.asarray(psi_pll), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
         bound_R, bound_Z, tpl_kA,
     )
     if pll_now is None:

@@ -1413,6 +1413,10 @@ def equilibrium_si(
     )
     result.rsep_m = float(region.get("rsep_m", float("nan")))
     result.zsep_m = float(region.get("zsep_m", float("nan")))
+    # pl_integ averages the plasma array pspl, not psi_g - psext. The virtual
+    # field is added only to the total flux, and that difference stays near the
+    # coil flux instead of L·I.
+    result.pspl_si = np.asarray(state.psi_pl, dtype=np.float64) * PSI_TO_SI
     info = {
         "kind": state.kind,
         "omega": omega_of(t_s),
