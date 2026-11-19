@@ -375,6 +375,10 @@ def _dina_cycle(ctx, state, extrapolate):
     from cedes.equilibrium.dina_picard import BRAD_DECAY, EPS2, NEXT2
 
     saved = _dina_snapshot(state)
+    # gen() multiplies a_gen by t_gen0, the current at the start of this
+    # step. time_gen copies t_gen onto t_gen0 only after the step. The
+    # passes inside this step must not each take another Euler step.
+    ctx.dina_I_step = np.array(state.I_e, copy=True)
     # One ptoke1 pass per call. The loop below is the driver's it1, not a second Picard.
     ctx.dina_passes = 1
     ntay = int(getattr(state, "dina_ntay", 1))
@@ -413,6 +417,7 @@ def _dina_cycle(ctx, state, extrapolate):
             _dina_plant_profiles(state, ev)
     finally:
         _dina_restore(state, saved)
+        ctx.dina_I_step = None
     outer = {
         "n_outer": int(n_eq), "outer_conv": True, "outer_res": float(ev["out"].resid),
         "picard": True, "n_newton_tot": int(n_eq),
@@ -1525,7 +1530,11 @@ def _voltage_currents(ctx, state, out):
     these currents advanced. Known circuits stay on ``I_known``. A singular
     matrix keeps the previous current.
     """
-    I_prev = np.asarray(state.I_e, dtype=np.float64).copy()
+    I_step = getattr(ctx, "dina_I_step", None)
+    if I_step is not None:
+        I_prev = np.asarray(I_step, dtype=np.float64).copy()
+    else:
+        I_prev = np.asarray(state.I_e, dtype=np.float64).copy()
     u = np.asarray(getattr(ctx, "unknown", []), dtype=np.int32)
     k = np.asarray(getattr(ctx, "known", []), dtype=np.int32)
     dt = float(ctx.dt_ms) * 1.0e-3
