@@ -476,7 +476,8 @@ def evolve_dina(
     zeff, sign, dt_ms, ip_A, ntay,
     aj0_ech, aj_cd,
     dm0_prev=None, dfmax_prev=None,
-    pll=None, pll0=0.0, tpl0=0.0, udd=0.0, next_=1,
+    pll=None, pll0=0.0, tpl0=0.0,     udd=0.0, next_=1,
+    bound_R=None, bound_Z=None,
 ):
     """Run ``DIFMF_3`` on the flux surfaces and return ``u = -sign * psval`` on ``s_rho``.
 
@@ -486,14 +487,21 @@ def evolve_dina(
     edge current ``tpl``. After that, ``ndop1`` sets ``pll0 = pll`` and
     ``tpl0 = tpl`` and the edge uses the ``pll`` coefficients.
     """
+    from cedes.equilibrium.profiles import N_S
     from cedes.equilibrium.surfaces import flux_surfaces
 
-    R_s, Z_s, s_surf, _psi_n = flux_surfaces(
-        psi, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
-    )
-    R_s = np.asarray(R_s, dtype=np.float64)
-    Z_s = np.asarray(Z_s, dtype=np.float64)
-    s_surf = np.asarray(s_surf, dtype=np.float64)
+    if bound_R is not None and np.asarray(bound_R).size >= 8:
+        # The ψ_A, ψ_B ray trace lands on the grid edge when those two values
+        # are close. The shells are the iso-ψ polyline, scaled from the axis.
+        s_surf = np.linspace(0.0, 1.0, N_S)
+        R_s, Z_s = _nested_contour(bound_R, bound_Z, float(R_A), float(Z_A), s_surf)
+    else:
+        R_s, Z_s, s_surf, _psi_n = flux_surfaces(
+            psi, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
+        )
+        R_s = np.asarray(R_s, dtype=np.float64)
+        Z_s = np.asarray(Z_s, dtype=np.float64)
+        s_surf = np.asarray(s_surf, dtype=np.float64)
     n = s_surf.size
     ha = normalized_ha(R_s, Z_s)
     c2, c3, spo, vi = midc_shells(R_s, Z_s, ha)

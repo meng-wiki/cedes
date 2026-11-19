@@ -1652,6 +1652,8 @@ def _dina_diffusion(ctx, state, ev, pre):
             pll0=0.0 if pll_now is None else float(pll_now),
             tpl0=tpl_kA,
             next_=1,
+            bound_R=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[0]),
+            bound_Z=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[1]),
         )
     except (FloatingPointError, ZeroDivisionError) as exc:
         raise StepError(f"DIFMF_3 failed: {exc}") from exc
