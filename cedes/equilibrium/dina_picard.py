@@ -977,12 +977,14 @@ def _sample_many(R, Z, field, r, z):
     )
 
 
-def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
-    """First crossing of ``psi_b`` on each ray, not past the limiter.
+def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta, allow_open=False):
+    """Ray lengths of the ``psi_b`` level set, from the closed curve only.
 
-    ``bound_coor`` turns that crossing into ``xbound, ybound``. A ray that
-    never meets the value does not run out to the wall. Returns the ray
-    length of the polyline, or ``None`` when too few rays close.
+    ``fluxcont`` keeps the level-set points. ``pomin_pet_r`` reads ``pom`` off
+    that curve. A ray that meets the value only on the limiter is not part of
+    the curve, except the single shortest ray, which is the contact. Missing
+    angles are not filled out to the wall. An angular gap larger than one ray
+    means the curve did not close (``dist > delta0`` in ``bound_coor``).
     """
     th = np.linspace(0.0, 2.0 * np.pi, int(n_theta), endpoint=False)
     n_samp = 80
@@ -995,8 +997,9 @@ def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
     psi_a = float(vals[0, 0]) if np.isfinite(vals[0, 0]) else float(_sample(R, Z, psi, r_a, z_a))
     span = psi_a - float(psi_b)
     side = (vals - float(psi_b)) * span
-    pom = np.full(int(n_theta), np.nan)
-    for k in range(int(n_theta)):
+    n_theta = int(n_theta)
+    pom = np.full(n_theta, np.nan)
+    for k in range(n_theta):
         if not valid[k]:
             continue
         hit = np.nonzero(side[k] <= 0.0)[0]
@@ -1011,19 +1014,26 @@ def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
         s1 = float(side[k, i1])
         frac = 0.0 if s0 == s1 else s0 / (s0 - s1)
         pom[k] = float(dist[k, i0] + frac * (dist[k, i1] - dist[k, i0]))
-    good = np.isfinite(pom)
-    _isoflux_polyline.last_ngood = int(np.count_nonzero(good))
-    # fluxcont keeps a partial level set. Eight rays are enough to close it
-    # by angle; fewer than that is not a column.
+    # delta0 = 1.2 * cell diagonal. A hit this close to the wall is the wall.
+    cell = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
+    on_wall = valid & np.isfinite(pom) & (pom >= np.asarray(t_lim, dtype=np.float64) - cell)
+    use = np.isfinite(pom) & ~on_wall
+    if np.any(valid):
+        k_contact = int(np.argmin(np.where(valid, t_lim, np.inf)))
+        if not np.isfinite(pom[k_contact]):
+            pom[k_contact] = float(t_lim[k_contact])
+        use[k_contact] = True
+    _isoflux_polyline.last_ngood = int(np.count_nonzero(use))
     if _isoflux_polyline.last_ngood < 8:
         return None, psi_a
-    idx = np.arange(int(n_theta))
-    src = np.concatenate([idx[good] - int(n_theta), idx[good], idx[good] + int(n_theta)])
-    yy = np.concatenate([pom[good], pom[good], pom[good]])
+    idx_hit = np.flatnonzero(use)
+    gaps = np.diff(np.concatenate([idx_hit, idx_hit[:1] + n_theta]))
+    if (not allow_open) and int(gaps.max()) > 2:
+        return None, psi_a
+    idx = np.arange(n_theta)
+    src = np.concatenate([idx_hit - n_theta, idx_hit, idx_hit + n_theta])
+    yy = np.concatenate([pom[use], pom[use], pom[use]])
     pom = np.interp(idx, src, yy)
-    # The interpolated angle must not run past the limiter.
-    cap = np.where(valid, t_lim, np.nanmax(t_lim[valid]))
-    pom = np.minimum(pom, cap)
     return pom, psi_a
 
 
@@ -1086,17 +1096,21 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), psi_sep, r_b, z_b, False
     # pbound = psep + e_sep*(pmag - psep), e_sep = 5e-3. bound_coor then
-    # steps another 1e-2*delaval when the traced line does not close.
+    # adds 1e-2*delaval when the traced line does not close, at most 10 times.
     psi_b = psi_sep
-    aval = psi_sep + 5.0e-3 * (psi_mag - psi_sep)
+    delaval = float(psi_mag - psi_sep)
+    aval = psi_sep + 5.0e-3 * delaval
     pom = None
     psi_a = psi_mag
-    for _try in range(20):
-        pom, psi_a = _isoflux_polyline(psi, R, Z, r_a, z_a, aval, t, valid, n_theta)
+    for _try in range(11):
+        pom, psi_a = _isoflux_polyline(
+            psi, R, Z, r_a, z_a, aval, t, valid, n_theta,
+            allow_open=(_try == 10),
+        )
         if pom is not None:
             psi_b = float(aval)
             break
-        aval = aval + 0.05 * (psi_mag - psi_sep)
+        aval = aval + 1.0e-2 * delaval
     if pom is None:
         if float(np.nanmax(np.abs(R))) < 50.0:
             print(
