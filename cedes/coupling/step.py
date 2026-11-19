@@ -1649,8 +1649,18 @@ def _dina_diffusion(ctx, state, ev, pre):
             dfmax_prev=getattr(state, "dina_dfmax", None),
             udd=float(getattr(state, "dina_udd", 0.0)),
             pll=pll_now,
-            pll0=0.0 if pll_now is None else float(pll_now),
-            tpl0=tpl_kA,
+            # ndop1 copies pll0=pll and tpl0=tpl after DIFMF, for the next step.
+            # The values inside this call are the ones that copy left behind.
+            pll0=(
+                0.0 if getattr(state, "dina_pll0", None) is None
+                or not np.isfinite(float(state.dina_pll0))
+                else float(state.dina_pll0)
+            ),
+            tpl0=(
+                0.0 if getattr(state, "dina_tpl0", None) is None
+                or not np.isfinite(float(state.dina_tpl0))
+                else float(state.dina_tpl0)
+            ),
             next_=1,
             bound_R=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[0]),
             bound_Z=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[1]),
