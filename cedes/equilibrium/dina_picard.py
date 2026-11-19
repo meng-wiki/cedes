@@ -1068,6 +1068,114 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
     return mask, psi_n, psi_a
 
 
+def _level_crossings(psi, R, Z, aval):
+    """Grid-edge crossings of one value. ``fluxcont`` collects the same points."""
+    aval = float(aval)
+    psi = np.asarray(psi, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    pieces = []
+    a = psi[:-1, :]
+    b = psi[1:, :]
+    den = b - a
+    hit = (aval - a) * (aval - b) < 0.0
+    frac = np.zeros(a.shape, dtype=np.float64)
+    frac[hit] = (aval - a[hit]) / den[hit]
+    rr = R[:-1, None] + frac * (R[1:, None] - R[:-1, None])
+    zz = np.broadcast_to(Z[None, :], rr.shape)
+    if np.any(hit):
+        pieces.append(np.column_stack([rr[hit], np.broadcast_to(zz, rr.shape)[hit]]))
+    a = psi[:, :-1]
+    b = psi[:, 1:]
+    den = b - a
+    hit = (aval - a) * (aval - b) < 0.0
+    frac = np.zeros(a.shape, dtype=np.float64)
+    frac[hit] = (aval - a[hit]) / den[hit]
+    zz = Z[None, :-1] + frac * (Z[None, 1:] - Z[None, :-1])
+    rr = np.broadcast_to(R[:, None], zz.shape)
+    if np.any(hit):
+        pieces.append(np.column_stack([np.broadcast_to(rr, zz.shape)[hit], zz[hit]]))
+    if not pieces:
+        return np.zeros((0, 2), dtype=np.float64)
+    return np.vstack(pieces)
+
+
+def _closed_level_chain(pts, r_a, z_a, delta0):
+    """Nearest-neighbour chain. Closed when the ends lie within ``delta0``."""
+    n = int(pts.shape[0])
+    if n < 8:
+        return None
+    used = np.zeros(n, dtype=bool)
+    best = None
+    best_r = np.inf
+    link = (2.5 * float(delta0)) ** 2
+    for start in range(n):
+        if used[start]:
+            continue
+        used[start] = True
+        order = [start]
+        for forward in (True, False):
+            cur = order[-1] if forward else order[0]
+            while True:
+                d = (pts[:, 0] - pts[cur, 0]) ** 2 + (pts[:, 1] - pts[cur, 1]) ** 2
+                d[used] = np.inf
+                j = int(np.argmin(d))
+                if not np.isfinite(d[j]) or d[j] > link:
+                    break
+                used[j] = True
+                if forward:
+                    order.append(j)
+                else:
+                    order.insert(0, j)
+                cur = j
+        chain = pts[np.asarray(order, dtype=np.int32)]
+        if chain.shape[0] < 8:
+            continue
+        gap = float(np.hypot(chain[0, 0] - chain[-1, 0], chain[0, 1] - chain[-1, 1]))
+        if gap > float(delta0):
+            continue
+        x = chain[:, 0]
+        y = chain[:, 1]
+        x2 = np.roll(x, -1)
+        y2 = np.roll(y, -1)
+        den = y2 - y
+        cross = ((y > z_a) != (y2 > z_a)) & (
+            r_a < np.where(np.abs(den) > 1.0e-14, (x2 - x) * (z_a - y) / np.where(np.abs(den) > 1.0e-14, den, 1.0), x) + x
+        )
+        if int(np.count_nonzero(cross)) % 2 == 0:
+            continue
+        mean_r = float(np.mean(np.hypot(x - r_a, y - z_a)))
+        if mean_r < best_r:
+            best_r = mean_r
+            best = chain
+    return best
+
+
+def _pom_of_chain(chain, r_a, z_a, n_theta):
+    """``pomin_pet_r``: ray length from the axis to the closed level-set curve."""
+    th = np.linspace(0.0, 2.0 * np.pi, int(n_theta), endpoint=False)
+    ct = np.cos(th)
+    st = np.sin(th)
+    x1 = chain[:, 0]
+    z1 = chain[:, 1]
+    x2 = np.roll(x1, -1)
+    z2 = np.roll(z1, -1)
+    dx = x2 - x1
+    dz = z2 - z1
+    det = st[:, None] * dx[None, :] - ct[:, None] * dz[None, :]
+    rx = x1[None, :] - float(r_a)
+    rz = z1[None, :] - float(z_a)
+    ok = np.abs(det) > 1.0e-12
+    t = np.where(ok, (dx[None, :] * rz - dz[None, :] * rx) / np.where(ok, det, 1.0), np.inf)
+    u = np.where(ok, (ct[:, None] * rz - st[:, None] * rx) / np.where(ok, det, 1.0), np.nan)
+    good = ok & (t > 1.0e-6) & (u >= -1.0e-6) & (u <= 1.0 + 1.0e-6)
+    t = np.where(good, t, np.inf)
+    tmin = np.min(t, axis=1)
+    if not np.all(np.isfinite(tmin)):
+        return None
+    return tmin
+
+
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     """Iso-ψ polyline of the shortest limiter ray, and the current inside it.
 
@@ -1097,25 +1205,27 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         return empty, np.ones(psi.shape), psi_sep, r_b, z_b, False
     # pbound = psep + e_sep*(pmag - psep), e_sep = 5e-3. bound_coor then
     # adds 1e-2*delaval when the traced line does not close, at most 10 times.
+    # The line is the fluxcont chain, not a ray extended to the limiter.
     psi_b = psi_sep
     delaval = float(psi_mag - psi_sep)
     aval = psi_sep + 5.0e-3 * delaval
+    delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
     pom = None
-    psi_a = psi_mag
     for _try in range(11):
-        pom, psi_a = _isoflux_polyline(
-            psi, R, Z, r_a, z_a, aval, t, valid, n_theta,
-            allow_open=(_try == 10),
-        )
+        pts = _level_crossings(psi, R, Z, aval)
+        chain = _closed_level_chain(pts, r_a, z_a, delta0)
+        if chain is not None:
+            pom = _pom_of_chain(chain, r_a, z_a, n_theta)
         if pom is not None:
             psi_b = float(aval)
             break
+        pom = None
         aval = aval + 1.0e-2 * delaval
     if pom is None:
         if float(np.nanmax(np.abs(R))) < 50.0:
             print(
-                f"polyline open n={getattr(_isoflux_polyline, 'last_ngood', 0)} "
-                f"axis=({r_a:.3f},{z_a:.3f}) pmag={psi_mag:.4g} psep={psi_sep:.4g}",
+                f"polyline open axis=({r_a:.3f},{z_a:.3f}) "
+                f"pmag={psi_mag:.4g} psep={psi_sep:.4g}",
                 flush=True,
             )
         empty = np.zeros(psi.shape, dtype=bool)
