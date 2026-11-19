@@ -1599,6 +1599,24 @@ def _held_noninductive(state, name, n):
     return np.asarray(arr, dtype=np.float64)
 
 
+def _dina_prev_pll(state) -> float:
+    """``pll0`` left by the previous step. The breakdown value is ``L_p``."""
+    val = getattr(state, "dina_pll0", None)
+    if val is not None and np.isfinite(float(val)) and float(val) != 0.0:
+        return float(val)
+    r_m = 5.88
+    a_m = 1.60
+    return 4.0 * np.pi * r_m * (np.log(8.0 * r_m / a_m) - 1.5) / 10.0
+
+
+def _dina_prev_tpl(state, tpl_kA: float) -> float:
+    """``tpl0`` left by the previous step, otherwise the ramp current in kA."""
+    val = getattr(state, "dina_tpl0", None)
+    if val is not None and np.isfinite(float(val)) and float(val) != 0.0:
+        return float(val)
+    return float(tpl_kA)
+
+
 def _dina_diffusion(ctx, state, ev, pre):
     """Poloidal flux from ``DIFMF_3``, sampled back onto the ρ mesh as ``u``.
 
@@ -1651,16 +1669,9 @@ def _dina_diffusion(ctx, state, ev, pre):
             pll=pll_now,
             # ndop1 copies pll0=pll and tpl0=tpl after DIFMF, for the next step.
             # The values inside this call are the ones that copy left behind.
-            pll0=(
-                0.0 if getattr(state, "dina_pll0", None) is None
-                or not np.isfinite(float(state.dina_pll0))
-                else float(state.dina_pll0)
-            ),
-            tpl0=(
-                0.0 if getattr(state, "dina_tpl0", None) is None
-                or not np.isfinite(float(state.dina_tpl0))
-                else float(state.dina_tpl0)
-            ),
+            # Before that copy exists, break_new has pll0 = L_p and tpl0 = the ramp.
+            pll0=_dina_prev_pll(state),
+            tpl0=_dina_prev_tpl(state, tpl_kA),
             next_=1,
             bound_R=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[0]),
             bound_Z=None if getattr(ctx, "dina_polyline", None) is None else np.asarray(ctx.dina_polyline[1]),
