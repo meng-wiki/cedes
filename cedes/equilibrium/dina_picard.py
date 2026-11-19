@@ -1300,12 +1300,14 @@ def _limiter_contact_max(psi, R, Z, wall_r, wall_z, r_sep, z_sep):
 def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta0):
     """``separatrix1``: the ψ minimum on the way from the disk edge to the wall.
 
-    The walk starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. While ψ
-    falls, it continues. The sample before ψ rises is the minimum on that ray.
-    A ray that is still falling when it meets the limiter contributes the wall
-    value. ``psep`` is that minimum, not the shortest-ray wall value. A point
-    that lands on the limiter then takes the maximum ψ on the neighbouring
-    limiter segment.
+    The walk starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. A rise
+    inside the disk does not set ``psep`` and does not update ``p_min``: the
+    inboard ray turns up inside the disk, and that value must not drop the
+    outboard ray, which is still falling at the disk edge. From the disk edge
+    outward, the sample before ψ rises is the minimum on that ray. A ray that
+    is still falling when it meets the limiter contributes the wall value. A
+    point that lands on the limiter then takes the maximum ψ on the
+    neighbouring limiter segment.
     """
     n = int(np.asarray(t_lim).size)
     th = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
@@ -1346,6 +1348,11 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
             ps = float(_sample(R, Z, psi, re, ze))
             if not np.isfinite(ps):
                 break
+            # A rise inside the disk is not the stop. It must not set p_min,
+            # or the outboard ray is dropped while it is still falling at the
+            # disk edge. The walk continues at least to eu.
+            if poi < float(eu) and klm == 0:
+                continue
             if ps > ps0:
                 klm = 0
             if klm == 1:
@@ -1357,6 +1364,12 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
             if ps < ps0:
                 continue
             if ps0 < 1.0e18:
+                # The step that crosses the disk edge compares against the last
+                # interior sample. The recorded point is the disk edge.
+                if float(np.hypot(re0 - r_a, ze0 - z_a)) < float(eu):
+                    re0 = float(r_a) + float(eu) * c
+                    ze0 = float(z_a) + float(eu) * s
+                    ps0 = float(_sample(R, Z, psi, re0, ze0))
                 hit = (re0, ze0, float(ps0), False)
             break
         if hit is None:
