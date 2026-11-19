@@ -102,3 +102,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-outward.png`，history 在 `runs/dina-align-3s-outward/history.csv`。代码 `d6955f2`。1.208 s 的 Ip 相对误差是 0.504，超过 0.5，积分停住。末行 Ip = 53907 A，参考 108727 A，Rmin = 4.129 m，Rmax = 6.298 m，kappa = 3.010，z_cur = −3.188 m。
 
 四个有参考量的时间平均相对误差：Ip 0.026，Rmin 0.046，Rmax 0.040，kappa 0.252。四者平均 0.091。1.200 s 的 R 是 4.125–8.044 m，kappa 1.918，z_cur 是 4.042 m。圆盘是 R = 4.280–7.480 m、kappa 1。面不再收在 5.029–6.190 m 里面，拉成高柱，电流中心到 4.04 m。Ip 从 101 kA 收到 54 kA。z_cur 没有 Z 参考。没有进 10 s。
+
+## psep 取候选里最小的 ψ 之后
+
+图是 `dina-align-3s-cand.png`，history 在 `runs/dina-align-3s-cand/history.csv`。代码 `58dba0e`。1.208 s 的 Ip 相对误差是 0.544，超过 0.5，积分停住。末行 Ip = 49607 A，参考 108727 A，Rmin = 4.114 m，Rmax = 6.442 m，kappa = 3.682，z_cur = 0.606 m。
+
+四个有参考量的时间平均相对误差：Ip 0.029，Rmin 0.040，Rmax 0.043，kappa 0.245。四者平均 0.089。1.200 s 的 R 是 4.161–6.407 m，kappa 2.845，z_cur 是 1.532 m。圆盘是 R = 4.280–7.480 m、kappa 1、z = 0。面没有靠近圆盘，拉得更高。Ip 从 101 kA 收到 50 kA。z_cur 没有 Z 参考。没有进 10 s。
