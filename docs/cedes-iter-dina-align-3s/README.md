@@ -10,3 +10,11 @@
 积分在 1.206 s 停住。这一行的 Ip 是 −0 A，`scr_data` 第 2 列是 106545.46 A，相对误差 `|Ip−Ip_ref|/max(|Ip_ref|, 1 A)` 是 1.000，超过 0.5。垂直漂移没有触发，这一步也没有 `StepError`。
 
 末行：t = 1.206 s，Ip = −0 A，参考 106545.46 A，Rmin = 3.003 m，Rmax = 8.997 m，kappa = 1.672，z_cur = −0.199 m。
+
+## 循环这一档
+
+图是 `dina-align-3s-loop.png`，history 是 `runs/dina-align-3s-loop/history.csv`。上一张 `dina-align-3s.png` 仍是 1.206 s 那次。横轴到实际末端 1.294 s。
+
+代码 `3712cac`。圆盘第一步起的 Ip 相对误差在 1.294 s 为 0.503，超过 0.5，积分停住。末行 Ip = 100649 A，参考 202545 A，Rmin = 4.105 m，Rmax = 6.416 m，kappa = 1.658，z_cur = 1.069 m。垂直漂移没有触发。
+
+history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.024，Rmax 0.053，kappa 0.198。四者平均 0.108。z_cur 没有 Z 参考，末端 1.069 m，全程平均 0.575 m。1.200 s 之后 Rmin 的平均相对误差是 0.004。Ip 停在 101 kA 附近，参考已经升到 203 kA。
