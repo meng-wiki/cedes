@@ -1048,8 +1048,7 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
     RR, ZZ = np.meshgrid(np.asarray(R), np.asarray(Z), indexing="ij")
     ang = np.arctan2(ZZ - float(z_a), RR - float(r_a)) % (2.0 * np.pi)
     rad = np.hypot(RR - float(r_a), ZZ - float(z_a))
-    # A radius exists only on angles that hit a chain segment. The wedge
-    # between a hit and a miss is not the wall, and it is not the last radius.
+    # Every angle has a radius. The gap is the two edge radii, not the wall.
     dth = 2.0 * np.pi / n_theta
     pos = ang / dth
     i0 = np.floor(pos).astype(np.int64) % n_theta
@@ -1163,15 +1162,30 @@ def _axis_chain(pts, r_a, z_a, delta0):
     return pts[np.asarray(order, dtype=np.int32)]
 
 
-def _pom_of_chain(chain, r_a, z_a, n_theta, close):
-    """Radius of the ray that hits a segment between two chain points.
+def _gap_radius(pom, t_hit):
+    """Halve a gap radius until the point lies inside the limiter.
 
-    ``feeti`` writes a value only when the sample angle lies between two
-    neighbouring chain angles. The radius here is that ray–segment hit, so
-    the point lies on the segment and its R lies between the two endpoints.
-    An angle with no such pair stays unset. The previous radius is not kept,
-    and one end is not copied onto another angle. The closing segment is
-    used only when the chain ends already meet.
+    The stored value is never the limiter distance. ``t_hit`` is used only
+    to see whether the point is still outside.
+    """
+    if not np.isfinite(t_hit) or float(t_hit) <= 0.0:
+        return float(pom)
+    guard = 0
+    while float(pom) > float(t_hit) * (1.0 - 1.0e-6) and guard < 40:
+        pom = 0.5 * float(pom)
+        guard += 1
+    return float(pom)
+
+
+def _pom_of_chain(chain, r_a, z_a, n_theta, close, t_lim=None):
+    """One radius on every angle.
+
+    Between two neighbouring chain angles the radius is the ray–segment
+    hit, so the point lies on that segment and its R lies between the two
+    endpoints. An angle the chain does not cover takes the two gap-edge
+    radii. That is not a radius copied from another angle, and it is not
+    the limiter distance. The closing segment is used only when the chain
+    ends already meet.
     """
     pts = np.asarray(chain, dtype=np.float64)
     if pts.shape[0] < 2:
@@ -1183,6 +1197,7 @@ def _pom_of_chain(chain, r_a, z_a, n_theta, close):
     pom = np.full(n, np.nan, dtype=np.float64)
     r_a = float(r_a)
     z_a = float(z_a)
+    t_lim = None if t_lim is None else np.asarray(t_lim, dtype=np.float64)
     for i in range(pts.shape[0] - 1):
         x0 = float(pts[i, 0] - r_a)
         z0 = float(pts[i, 1] - z_a)
@@ -1218,7 +1233,39 @@ def _pom_of_chain(chain, r_a, z_a, n_theta, close):
         cur = pom[idx]
         take = ~np.isfinite(cur) | (s_hit < cur)
         pom[idx[take]] = s_hit[take]
-    if not np.any(np.isfinite(pom)):
+    known = np.flatnonzero(np.isfinite(pom))
+    if known.size == 0:
+        return None
+    if known.size < n:
+        ext_i = np.concatenate([known - n, known, known + n])
+        ext_p = np.concatenate([pom[known], pom[known], pom[known]])
+        gap = np.flatnonzero(~np.isfinite(pom))
+        filled = np.empty(gap.size, dtype=np.float64)
+        for k, j in enumerate(gap):
+            at = int(np.searchsorted(ext_i, j, side="right") - 1)
+            i_lo = int(ext_i[at])
+            i_hi = int(ext_i[at + 1])
+            p_lo = float(ext_p[at])
+            p_hi = float(ext_p[at + 1])
+            span = i_hi - i_lo
+            frac = 0.0 if span == 0 else (int(j) - i_lo) / span
+            guess = (1.0 - frac) * p_lo + frac * p_hi
+            c = float(np.cos(th[j]))
+            r_lo = r_a + p_lo * float(np.cos(th[i_lo % n]))
+            r_hi = r_a + p_hi * float(np.cos(th[i_hi % n]))
+            r_pt = r_a + guess * c
+            lo = min(r_lo, r_hi)
+            hi = max(r_lo, r_hi)
+            # Outside the two edge R values: sit on the nearer one.
+            # A ray that cannot reach that R keeps the smaller edge radius.
+            if r_pt < lo - 1.0e-9 or r_pt > hi + 1.0e-9:
+                target = lo if abs(r_pt - lo) <= abs(r_pt - hi) else hi
+                pulled = (target - r_a) / c if abs(c) > 1.0e-6 else -1.0
+                guess = pulled if pulled > 1.0e-8 else min(p_lo, p_hi)
+            t_hit = np.inf if t_lim is None or t_lim.size != n else float(t_lim[j])
+            filled[k] = _gap_radius(guess, t_hit)
+        pom[gap] = filled
+    if not np.all(np.isfinite(pom)):
         return None
     return pom
 
@@ -1271,7 +1318,9 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
                 break
         if _try < 9:
             aval = aval + 1.0e-2 * delaval
-    pom = None if chain is None else _pom_of_chain(chain, r_a, z_a, n_theta, closed)
+    pom = None if chain is None else _pom_of_chain(
+        chain, r_a, z_a, n_theta, closed, t,
+    )
     if pom is None:
         if float(np.nanmax(np.abs(R))) < 50.0:
             print(
@@ -1288,8 +1337,8 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         return mask, psi_n, float(psi_b), r_b, z_b, False
     line_r = float(r_a) + pom[ok] * np.cos(th[ok])
     line_z = float(z_a) + pom[ok] * np.sin(th[ok])
-    # Close the stored loop only when every angle already has a segment hit.
-    # A missing angle is not joined to the wall and not joined across the gap.
+    # Every angle has a radius, so the stored loop closes. The gap is not
+    # joined to the limiter.
     if bool(np.all(ok)) and line_r.size >= 4:
         line_r = np.concatenate([line_r, line_r[:1]])
         line_z = np.concatenate([line_z, line_z[:1]])
