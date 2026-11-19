@@ -138,3 +138,5 @@ tpl_tor 停在 101 kA，或掉到 35 kA，是同一条边界条件少了线圈�
 这样改之后 CS1 停在几十 MA，不再放到 GA。1.204 s 的 tpl_tor 从 101 kA 掉到 83.3 kA，接着每步再掉，1.212 s 是 56.4 kA，参考 113 kA。这一步 pll 从 2.612e5 升到 2.822e5，`fdd` 的差是 +2.81e6。后面几步 `fdd` 那一项大约是 +2 kA，和 scr 的爬升同一量级；把电流往下带的是 `tpl0·pll0/pll`。`dm0 = 2π×`SI，`pll·tpl` 和 `fdd` 是 `2π×(SI/1e-5)`，`-dmn` 抵消不了 `pll0·tpl0`。折线上的 pspl 又不跟 tpl 成比例，pll 一路升到 5.03e5。`dm0`、`dmn` 改用和 pspl 相同的单位，DIFMF 算完后 `u` 乘回 `1e-5`。
 
 按这个单位再跑，1.214 s 的 Ip 仍是 53338 A，参考 115273 A，相对误差 0.537。`-dmn` 放大以后边缘上的 tpl_tor 几乎没变。1.204 s 的 CS1 仍从 24 MA 跳到 46 MA，这一步边界上的外磁通少了约 4.5 Wb，tpl_tor 先掉到 83 kA。随后 pll 从 2.61e5 升到 5e5，`tpl0·pll0/pll` 把电流继续往下带。折线上 pspl 的平均停在约 42 Wb，不跟 tpl 成比例，所以 pll 会随着电流变小而变大。
+
+`pl_integ` 平均的是数组 `pspl`，`pll = fpl·2π/tpl`。`break_new` 写明 `pll·tpl·1e-5` 是伏秒。R = 5.88 m、a = 1.60 m 时 `fp` 给出 pll ≈ 1280，这个乘积约 1.3 Wb，就是 L·I。CEDES 平均的是 `psi_total − psi_ext`。虚拟场加在总磁通上，这条差在边界上停在约 42 Wb，不随 tpl 变，pll 就从 2.61e5 升到 5e5。外磁通少的那 4.5 Wb 仍只进 `fdd = 2π·mean(psext)`，不混进 pspl。pll 改成对 Picard 解出的 `pspl` 取平均。
