@@ -130,3 +130,5 @@ DIFMF 再用 ψ_A、ψ_B 追了一次射线。1.202 s 这两个值只差 0.26 Wb
 这一步在网格边上取 pspl，pll = 2.384e5，而 L_p = 13.9。边界条件把 tpl_tor 打到 5.9 A。`pl_integ` 的平均是边界折线上的 pspl，不是网格边。pll 改在这条折线上取。折线上的 pll 和 L_p 仍然不是一个数，电流还是掉到 5.5 A。没有存过 pll0 的第一步改用这一步折线上的 pll，tpl0 用斜坡电流。从下一步起才用留下的那一对。L_p 不再填进这条边界。
 
 tpl_tor 停在 101 kA，或掉到 35 kA，是同一条边界条件少了线圈磁通。`tpl_cal` 在 DIFMF 之前写 `udd = -(fdd - fdd0) / (tay * 100)`。`fdd = 2π *` 边界上 `psext` 的平均，`fdd0` 是上一步的 `fdd`，和 `pll0`、`tpl0` 一样在求解之后才拷贝。CEDES 把 `udd` 固定成 0。`pll0·tpl0` 等于这一步的 `pll·tpl` 时，边缘没有外来电压，`tpl_tor = -coef·c2(n)·psi(n)` 就停在击穿斜坡的 101 kA。改成用上一步的 `pll0`、`tpl0` 而 `udd` 仍是 0 时，`tpl ≈ tpl0·pll0/pll`，折线上的 pll 一变，1.206 s 的电流从 101 kA 掉到 35 kA，参考在上升。`udd` 改为 `-(fdd-fdd0)/(tay·100)`，`fdd` 在这条折线上对 `psext` 取平均。没有存过 `fdd0` 的第一步令 `udd = 0`。
+
+按这个 `udd` 重跑，1.202 s 的 tpl_tor 仍是 101 kA，1.204 s 的 tpl_tor 变成 −9.0 kA，1.206 s 的 Ip 是 −8959 A，参考 106545 A。这一步折线从 Rmax 8.005 m、z_cur 0.574 m 跳到 Rmax 8.371 m、z_cur −0.017 m。`(fdd−fdd0)/pll` 因此大约是 110 kA，不是 2 ms 线圈爬升对应的约 2 kA。DINA 前后两步的边界几乎是同一条线，这个差才是外磁通的变化。差值改在存 `fdd0` 的那条折线上取：用这一步的 `psext` 在上一条折线上再平均一次，减去 `fdd0`。
