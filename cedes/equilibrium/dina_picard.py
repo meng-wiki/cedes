@@ -1049,11 +1049,16 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
     RR, ZZ = np.meshgrid(np.asarray(R), np.asarray(Z), indexing="ij")
     ang = np.arctan2(ZZ - float(z_a), RR - float(r_a)) % (2.0 * np.pi)
     rad = np.hypot(RR - float(r_a), ZZ - float(z_a))
-    src = np.concatenate([th, th + 2.0 * np.pi])
-    yy = np.concatenate([pom, pom])
-    pom_ang = np.interp(ang, src, yy)
+    # Only the rays that hit the chain. A gap is not interpolated and not
+    # closed on the limiter.
+    x = ang / (2.0 * np.pi) * n_theta
+    i0 = np.floor(x).astype(np.int32) % n_theta
+    i1 = (i0 + 1) % n_theta
+    frac = x - np.floor(x)
+    both = np.isfinite(pom[i0]) & np.isfinite(pom[i1])
+    pom_ang = np.where(both, (1.0 - frac) * pom[i0] + frac * pom[i1], np.nan)
     wall = np.asarray(inside) > 0.5 if inside is not None else np.ones(psi.shape, dtype=bool)
-    geom = (rad <= pom_ang) & wall
+    geom = np.isfinite(pom_ang) & (rad <= pom_ang) & wall
     if not np.any(geom):
         return geom, np.ones(psi.shape, dtype=np.float64), float("nan")
     core = psi[geom]
@@ -1157,19 +1162,26 @@ def _axis_chain(pts, r_a, z_a, delta0):
     return pts[np.asarray(order, dtype=np.int32)]
 
 
-def _pom_of_chain(chain, r_a, z_a, n_theta):
-    """Ray length to the chain. The two ends are joined by one straight segment.
+def _pom_of_chain(chain, r_a, z_a, n_theta, close):
+    """Ray length to consecutive points of the chain.
 
-    A ray that misses is not given the end-point radius and is not placed on
-    the limiter. ``None`` means the axis is outside the chain.
+    ``close`` is true only when the ends already lie within ``delta0``. An open
+    chain is not joined across the gap, and a miss stays missing. It is not
+    filled out to the limiter.
     """
     th = np.linspace(0.0, 2.0 * np.pi, int(n_theta), endpoint=False)
     ct = np.cos(th)
     st = np.sin(th)
-    x1 = chain[:, 0]
-    z1 = chain[:, 1]
-    x2 = np.roll(x1, -1)
-    z2 = np.roll(z1, -1)
+    if close:
+        x1 = chain[:, 0]
+        z1 = chain[:, 1]
+        x2 = np.roll(x1, -1)
+        z2 = np.roll(z1, -1)
+    else:
+        x1 = chain[:-1, 0]
+        z1 = chain[:-1, 1]
+        x2 = chain[1:, 0]
+        z2 = chain[1:, 1]
     dx = x2 - x1
     dz = z2 - z1
     det = st[:, None] * dx[None, :] - ct[:, None] * dz[None, :]
@@ -1181,15 +1193,9 @@ def _pom_of_chain(chain, r_a, z_a, n_theta):
     good = ok & (t > 1.0e-6) & (u >= -1.0e-6) & (u <= 1.0 + 1.0e-6)
     t = np.where(good, t, np.inf)
     tmin = np.min(t, axis=1)
-    hit = np.isfinite(tmin)
-    if int(np.count_nonzero(hit)) < 8:
+    if not np.any(np.isfinite(tmin)):
         return None
-    if np.all(hit):
-        return tmin
-    # Gap between two hits: blend those two radii. Not the end radius, not the limiter.
-    src = np.concatenate([th[hit] - 2.0 * np.pi, th[hit], th[hit] + 2.0 * np.pi])
-    yy = np.concatenate([tmin[hit], tmin[hit], tmin[hit]])
-    return np.interp(th, src, yy)
+    return np.where(np.isfinite(tmin), tmin, np.nan)
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
@@ -1221,24 +1227,26 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         return empty, np.ones(psi.shape), psi_sep, r_b, z_b, False
     # pbound = psep + e_sep*(pmag - psep), e_sep = 5e-3. bound_coor then
     # adds 1e-2*delaval when the traced line does not close, at most 10 times.
-    # A ray that misses the chain means the axis is outside it, so aval moves on.
+    # The tenth open chain keeps the points it already has.
     psi_b = psi_sep
     delaval = float(psi_mag - psi_sep)
     aval = psi_sep + 5.0e-3 * delaval
     delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
-    pom = None
+    chain = None
+    closed = False
     for _try in range(10):
         pts = _inside_vessel(_level_crossings(psi, R, Z, aval), r_a, z_a, t, valid)
         grown = _axis_chain(pts, r_a, z_a, delta0)
-        trial = None if grown is None else _pom_of_chain(grown, r_a, z_a, n_theta)
-        if trial is not None:
-            pom = trial
+        if grown is not None:
+            chain = grown
             psi_b = float(aval)
-            gap = float(np.hypot(grown[0, 0] - grown[-1, 0], grown[0, 1] - grown[-1, 1]))
-            if gap <= delta0:
+            gap = float(np.hypot(chain[0, 0] - chain[-1, 0], chain[0, 1] - chain[-1, 1]))
+            closed = gap <= delta0
+            if closed:
                 break
         if _try < 9:
             aval = aval + 1.0e-2 * delaval
+    pom = None if chain is None else _pom_of_chain(chain, r_a, z_a, n_theta, closed)
     if pom is None:
         if float(np.nanmax(np.abs(R))) < 50.0:
             print(
@@ -1249,11 +1257,8 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float(psi_b), r_b, z_b, False
     mask, psi_n, _psi_a = _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom)
-    th = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
-    plasma_boundary.last_line = (
-        float(r_a) + pom * np.cos(th),
-        float(z_a) + pom * np.sin(th),
-    )
+    # The reported curve is the chain itself. Missing angles are not added.
+    plasma_boundary.last_line = (chain[:, 0].copy(), chain[:, 1].copy())
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 
