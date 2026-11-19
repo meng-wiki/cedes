@@ -288,14 +288,37 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt):
     I[:n_coil] = np.asarray(drive.coils_at(float(t_v[0]) * 1.0e3), dtype=np.float64)[:n_coil]
     M = np.asarray(tables.M_ee, dtype=np.float64)
     R_base = np.asarray(tables.R_e, dtype=np.float64).copy()
+    from cedes.circuits import reduced_voltage
+    from cedes.control.power_supply import PowerSupply
+
+    # i_en exceeds 2 inside the first step, so later steps take the supply
+    # voltage. The first two updates still use volt.dat with no lag.
+    supply = PowerSupply(
+        v_max=np.asarray(sc.v_max, dtype=np.float64),
+        i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
+        turns=np.asarray(turns, dtype=np.float64),
+        c_cur_max=float(sc.c_cur_max),
+        Tu=float(sc.tu_s),
+    )
+    v0 = np.asarray(drive.feedforward_volts(float(t_v[0]) * 1.0e3), dtype=np.float64)
+    supply.v = np.zeros(13, dtype=np.float64)
+    supply.v[2:13] = v0[:n_coil]
     rows = [I.copy()]
-    for t_next in np.asarray(t_v, dtype=np.float64)[1:]:
+    for k_step, t_next in enumerate(np.asarray(t_v, dtype=np.float64)[1:]):
         R_phys = R_base.copy()
         n_res = min(12, R_phys.size)
         R_phys[:n_res] = R_phys[:n_res] + np.asarray(sc.pfres_ohm(float(t_next)), dtype=np.float64)[:n_res]
         R_e = reduced_resistance(R_phys, turns)
+        winding = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)
+        if k_step >= 2:
+            cmd = np.zeros(13, dtype=np.float64)
+            cmd[2:13] = winding[:n_coil]
+            lagged = supply.step(cmd, I[:n_coil], float(dt))
+            winding = np.asarray(lagged[:n_coil], dtype=np.float64)
         V = np.zeros(n_e, dtype=np.float64)
-        V[:n_coil] = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)[:n_coil]
+        n_turn = np.asarray(turns, dtype=np.float64)
+        for i in range(n_coil):
+            V[i] = reduced_voltage(float(winding[i]), float(n_turn[i]))
         A = M / float(dt) + np.diag(R_e)
         A = 0.5 * (A + A.T)
         rhs = (M @ I) / float(dt) + V
@@ -744,7 +767,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             "cd2": cd2,
             "z_ref": z_ref,
             "ramp_model": ramp_model,
-            "shape_limit": str(cfg.get("control", "shape_limit", default="clip500")),
+            "shape_limit": str(cfg.get(
+                "control", "shape_limit", default=("dina" if dina else "clip500"),
+            )),
             "t_2d": t_2d,
             "v_up": np.asarray(sc.v_max[2:13], dtype=np.float64),
             "tu": float(sc.tu_s),
@@ -780,6 +805,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     ip_prev_phase_c = None
     last_phase_c = None
     saved_t2d = False
+    ip_rel_stop = False
+    ip_stop_A = None
+    ip_ref_stop_A = None
     t_wall0 = time.perf_counter()
     while state.t_ms < t_end_s * 1e3 - 1e-6:
         t_s = state.t_ms * 1e-3
@@ -801,7 +829,10 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             )
         trace = getattr(state, "ctrl_trace", None)
         try:
-            state, rec = advance(state, tables_j, solver, drive, ts, cfg, np.asarray(tables.R_e), dt, voltages=voltages)
+            state, rec = advance(
+                state, tables_j, solver, drive, ts, cfg, np.asarray(tables.R_e), dt,
+                voltages=voltages, extrapolate=not dina,
+            )
         except StepError as exc:
             # A stalled mask is often the time extrapolation. Retry the same
             # interval from the committed state, then two half steps.
@@ -909,6 +940,19 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             break
         if phase == "stop":
             break
+        if dina and state.t_ms >= t_vac * 1.0e3 - 1.0:
+            ip_ref_now = float(sc.ip_A(state.t_ms * 1.0e-3))
+            rel_ip = abs(float(rec.Ip) - ip_ref_now) / max(abs(ip_ref_now), 1.0)
+            if rel_ip > 0.5:
+                ip_rel_stop = True
+                ip_stop_A = float(rec.Ip)
+                ip_ref_stop_A = ip_ref_now
+                print(
+                    f"Ip relative error {rel_ip:.3f} at {state.t_ms/1e3:.3f}s: "
+                    f"Ip={rec.Ip:.6g} A  Ip_ref={ip_ref_now:.6g} A",
+                    flush=True,
+                )
+                break
     hist = out_dir / "history.csv"
     _write_history(hist, rows)
     summary = {
@@ -929,6 +973,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         summary["t2d"] = t2d_info
         summary["continuity_3p5"] = continuity
         summary["vertical_stop"] = vertical_stop
+        summary["ip_rel_stop"] = ip_rel_stop
+        summary["ip_stop_A"] = ip_stop_A
+        summary["ip_ref_stop_A"] = ip_ref_stop_A
         summary["phase_c_outer_accept"] = 0.02
         summary["max_dIp_rel_phase_c"] = max_dip_phase_c
         summary["init_Te_eV"] = Te0
@@ -1016,6 +1063,7 @@ def _measure(state, tables_j, tables, sc, t_s: float) -> dict:
         psi, np.asarray(tables.R), np.asarray(tables.Z),
         float(state.R_A), float(state.Z_A), float(state.psi_B),
     )
+    rsep, zsep, wall_m = float("nan"), float("nan"), float("nan")
     if curve.size == 0:
         shape = {"R_in": float("nan"), "R_out": float("nan"), "kappa": float("nan")}
         gaps = np.full(6, np.nan)
@@ -1023,6 +1071,9 @@ def _measure(state, tables_j, tables, sc, t_s: float) -> dict:
         shape = shape_of_lcfs(curve[:, 0], curve[:, 1], float(state.R_A), float(state.Z_A))
         pts = sc.gap_points_m if sc.gap_points_m is not None else np.zeros((0, 2))
         gaps = gaps_at(pts, curve, float(state.R_A), float(state.Z_A)) if len(pts) else np.full(6, np.nan)
+        rsep, zsep, wall_m = _closest_boundary(
+            curve[:, 0], curve[:, 1], tables.limiter_R, tables.limiter_Z,
+        )
     gaps = np.asarray(gaps, dtype=np.float64).ravel()
     if gaps.size < 6:
         gaps = np.pad(gaps, (0, 6 - gaps.size), constant_values=np.nan)
@@ -1041,7 +1092,31 @@ def _measure(state, tables_j, tables, sc, t_s: float) -> dict:
         "R_in": float(shape["R_in"]), "R_out": float(shape["R_out"]),
         "kappa": float(shape["kappa"]) if np.isfinite(shape["kappa"]) else 1.0,
         "gaps_m": gaps[:6], "gap_err_m": err,
+        "rsep": rsep, "zsep": zsep, "wall_m": wall_m,
     }
+
+
+def _closest_boundary(lcfs_R, lcfs_Z, wall_R, wall_Z):
+    """Boundary sample nearest the limiter polyline, and that distance in metres."""
+    R = np.asarray(lcfs_R, dtype=np.float64).ravel()
+    Z = np.asarray(lcfs_Z, dtype=np.float64).ravel()
+    wall_R = np.asarray(wall_R, dtype=np.float64).ravel()
+    wall_Z = np.asarray(wall_Z, dtype=np.float64).ravel()
+    if R.size == 0 or wall_R.size < 2:
+        return float("nan"), float("nan"), float("nan")
+    step = max(R.size // 80, 1)
+    best = None
+    x1 = wall_R[:-1]
+    y1 = wall_Z[:-1]
+    dx = wall_R[1:] - x1
+    dy = wall_Z[1:] - y1
+    length2 = np.maximum(dx * dx + dy * dy, 1.0e-18)
+    for r, z in zip(R[::step], Z[::step]):
+        t = np.clip(((r - x1) * dx + (z - y1) * dy) / length2, 0.0, 1.0)
+        dist = float(np.min(np.hypot(x1 + t * dx - r, y1 + t * dy - z)))
+        if best is None or dist < best[0]:
+            best = (dist, float(r), float(z))
+    return best[1], best[2], best[0]
 
 
 def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, sequence, dt_ms, turns):
@@ -1057,12 +1132,18 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     t_s = float(state.t_ms) * 1e-3
     cd2 = controllers["cd2"]
     z_ref = float(controllers["z_ref"])
-    sequence.observe_ip(t_s, state.ip)
     meas = _measure(state, tables_j, tables, sc, t_s)
+    z_cur = float(getattr(state, "z_cur", float("nan")))
+    if z_cur != z_cur:
+        z_cur = float(state.Z_A)
     i_now = np.asarray(state.I_e[:11], dtype=np.float64)
     i_ref = np.asarray(drive.coils_at(state.t_ms), dtype=np.float64)
     coil_err = i_now / 1.0e6 - i_ref / 1.0e6
     dina_gate = controllers.get("ramp_model") == "dina"
+    if dina_gate:
+        sequence.observe_xpoint(t_s, meas["zsep"], z_cur, meas["wall_m"])
+    else:
+        sequence.observe_ip(t_s, state.ip)
     # S18 is the burn-down factor. That schedule is not this path, so u_e stays 1
     # and the Ip reference before 40 s is the live scr_data column 2.
     u_e = 1.0
@@ -1134,9 +1215,10 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     cmd = np.zeros(13)
     cmd[2:13] = v_ff[:11] + fb
     z_err = float(state.Z_A) - z_ref
+    z_track = z_cur if dina_gate else z_err
     if dina_gate:
         opened, dzdt, z_next = _vs_release(
-            t_s, float(controllers.get("t_2d", 3.5)), z_err, controllers["z_prev"], dt_s,
+            t_s, float(controllers.get("t_2d", 3.5)), z_track, controllers["z_prev"], dt_s,
         )
     else:
         opened = True
@@ -1144,21 +1226,33 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         dzdt = 0.0 if z_prev is None else (z_err - float(z_prev)) / max(dt_s, 1e-4)
         z_next = z_err
     controllers["z_prev"] = z_next
-    # The flat vertical model is driven by vertical velocity. A constant offset
-    # from the gap-polygon centre would otherwise not be restored. Fold the
-    # position error in as an equivalent velocity, and clip it so a large miss
-    # does not look like an unbounded speed.
     if opened:
-        u_vert = float(np.clip(dzdt + z_err / 0.012, -2.0, 2.0))
         i_vs_MA = float(state.I_e[11]) / 1.0e6 if state.I_e.size > 11 else 0.0
         vert = controllers["vert_hl"] if sequence.phase == "termination" and controllers["vert_hl"] is not None else controllers["vert"]
+        if dina_gate:
+            # t15_2 drives the block with z_cur's difference and the VS3 current.
+            u_vert = float(dzdt)
+        else:
+            u_vert = float(np.clip(dzdt + z_err / 0.012, -2.0, 2.0))
         y_vs = substep(vert, np.array([u_vert, i_vs_MA]), dt_s, 0.002)
-        gain = _vs_gain(state.ip, latched, cd2["c_a_tpl1"], cd2["max_vs_lim"])
-        # control_sim_v9.m reorders the two output rows, CD([2, 1]). File row 0
-        # carries the vertical-velocity response and drives VS3. File row 1 is the
-        # VS-current loop and drives the VS1 supply.
-        cmd[0] = gain * (float(y_vs[1]) if y_vs.size > 1 else 0.0)
-        cmd[1] = gain * float(y_vs[0])
+        y_vs1 = float(y_vs[1]) if y_vs.size > 1 else 0.0
+        y_vs3 = float(y_vs[0])
+        if dina_gate:
+            from cedes.control.dina_kmc_v8 import DIV_VS_GAIN, V8State
+            v8 = controllers.setdefault("v8", V8State())
+            raw = abs(float(state.ip)) / 1.0e6 * float(cd2["c_a_tpl1"]) / 15.0
+            if latched:
+                gain = float(np.clip(raw, 0.0, 1.0))
+                cmd[0] = gain * y_vs1
+                cmd[1] = DIV_VS_GAIN * y_vs3 + v8.vs3_extra(z_cur, True)
+            else:
+                gain = float(np.clip(raw, 0.0, float(cd2["max_vs_lim"])))
+                cmd[0] = gain * y_vs1
+                cmd[1] = gain * y_vs3
+        else:
+            gain = _vs_gain(state.ip, latched, cd2["c_a_tpl1"], cd2["max_vs_lim"])
+            cmd[0] = gain * y_vs1
+            cmd[1] = gain * y_vs3
     else:
         u_vert = 0.0
         y_vs = np.zeros(2)
@@ -1166,12 +1260,10 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         cmd[0] = 0.0
         cmd[1] = 0.0
     if dina_gate:
-        from cedes.control.dina_kmc_v8 import DIV_VS_GAIN, V8State, c_eob_e2
+        from cedes.control.dina_kmc_v8 import V8State, c_eob_e2
         v8 = controllers.setdefault("v8", V8State())
-        if latched:
-            gain = DIV_VS_GAIN
-            cmd[1] = float(cmd[1]) + v8.vs3_extra(float(state.Z_A), True)
-        v_cs1 = float(cmd[4]) if cmd.size > 4 else 0.0
+        # Freeze on the previous rail-limited CS1 voltage, not this step's command.
+        v_cs1 = float(supply.v[4]) if supply.v is not None and np.size(supply.v) > 4 else 0.0
         v_max = 4200.0
         if controllers.get("v_up") is not None and len(controllers["v_up"]) > 2:
             v_max = float(controllers["v_up"][2])

@@ -55,6 +55,8 @@ circuits:
   voltage_driven: [12]
   vs: [12]
   shorted: []
+control:
+  shape_limit: dina
 vs_pid:
   kp: 8000
   ki: 20000

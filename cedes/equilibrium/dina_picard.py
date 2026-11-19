@@ -1120,9 +1120,14 @@ def _fallback_axis(total_si, R, Z, sign, kind):
         rr = R[:, None] * CM_PER_M
         zz = Z[None, :] * CM_PER_M
         mask = np.hypot(rr - R0_DISK_CM, zz - Z0_DISK_CM) <= EU_CM
+        # ptoke0's boundary is the circle, not the corner of the grid.
+        i_b = int(np.argmin(np.abs(np.asarray(R) - (R0_DISK_CM + EU_CM) / 100.0)))
+        j_b = int(np.argmin(np.abs(np.asarray(Z) - Z0_DISK_CM / 100.0)))
+        psi_b = float(total_si[i_b, j_b])
     else:
         mask[idx] = True
-    span = psi_a - float(total_si[0, 0])
+        psi_b = float(total_si[0, 0])
+    span = psi_a - psi_b
     psi_n = np.zeros_like(total_si)
     if abs(span) > 1.0e-12:
         psi_n = np.clip((psi_a - total_si) / span, 0.0, 1.0)
@@ -1130,7 +1135,7 @@ def _fallback_axis(total_si, R, Z, sign, kind):
     z_a = Z0_DISK_CM / 100.0 if kind == "disk" else float(Z[idx[1]])
     return {
         "R_A": r_a, "Z_A": z_a,
-        "psi_A": psi_a, "psi_B": float(total_si[0, 0]),
+        "psi_A": psi_a, "psi_B": psi_b,
         "diverted": False, "mask": mask, "psiN": psi_n,
         "x_points": np.zeros((4, 3)), "has_axis": True,
     }

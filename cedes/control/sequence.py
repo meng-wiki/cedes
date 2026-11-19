@@ -32,6 +32,22 @@ class Sequence:
     t_div_s: float | None = None
     ref_ramp_s: float = 3.0
     equilibrium_diverted: bool = False
+    xpt_streak: int = 0
+
+    def observe_xpoint(self, t_s: float, zsep_m: float, z_cur_m: float, wall_m: float) -> None:
+        """Latch when the boundary point is a lower X-point inside the wall.
+
+        Five consecutive control calls, then it stays latched. ``|Ip|`` is not
+        the switch. The wall test is 5 mm, the same tolerance as ``t15_2``.
+        """
+        if self.divertor_latched:
+            return
+        vals = (float(zsep_m), float(z_cur_m), float(wall_m))
+        lower = all(v == v for v in vals) and vals[0] < vals[1] and vals[2] > 5.0e-3
+        self.xpt_streak = self.xpt_streak + 1 if lower else 0
+        if self.xpt_streak >= 5:
+            self.divertor_latched = True
+            self.t_div_s = float(t_s)
 
     def observe_ip(self, t_s: float, ip_A: float) -> None:
         """Latch divertor control the first time |Ip| reaches ``ip_div_A``."""

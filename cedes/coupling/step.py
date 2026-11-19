@@ -1500,21 +1500,12 @@ def _dina_diffusion(ctx, state, ev, pre):
             tpl0=tpl_kA,
             next_=1,
         )
-    except (FloatingPointError, ZeroDivisionError):
-        u = np.asarray(state.u, dtype=np.float64)
-        return u, {
-            "u_rho": u,
-            "dm0": np.asarray(getattr(state, "dina_dm0", np.zeros(u.size))),
-            "dfmax": np.asarray(getattr(state, "dina_dfmax", np.zeros(u.size))),
-            "ntay_next": ntay + 1,
-            "pll": pll_now,
-        }
+    except (FloatingPointError, ZeroDivisionError) as exc:
+        raise StepError(f"DIFMF_3 failed: {exc}") from exc
     diff["ntay_next"] = ntay + 1
     u = np.asarray(diff["u_rho"], dtype=np.float64)
     if not np.all(np.isfinite(u)):
-        u = np.asarray(state.u, dtype=np.float64)
-        diff = dict(diff)
-        diff["u_rho"] = u
+        raise StepError("DIFMF_3 returned a non-finite u")
     return u, diff
 
 
@@ -1537,6 +1528,14 @@ def _dina_energy(ctx, state, ev, pre):
     out = ev["out"]
     geo = pre["geo"]
     kin = pre["kin"]
+    from cedes.constants import E_CHARGE
+    from cedes.equilibrium.globals import beta_poloidal
+    p_prof = E_CHARGE * np.asarray(kin["ne"], dtype=np.float64) * (
+        np.asarray(kin["Te"], dtype=np.float64) + np.asarray(kin["Ti"], dtype=np.float64)
+    )
+    dV = np.diff(np.asarray(geo.V, dtype=np.float64), prepend=0.0)
+    p_avg = float(np.sum(p_prof * dV) / max(float(np.sum(dV)), 1.0e-12))
+    betp = beta_poloidal(p_avg, geo.L, out.Ip)
     try:
         stepped = energy_on_equilibrium(
             psi=np.asarray(out.psi), R=np.asarray(ctx.tables.R), Z=np.asarray(ctx.tables.Z),
@@ -1555,14 +1554,14 @@ def _dina_energy(ctx, state, ev, pre):
             n_d_rho=getattr(state, "n_d", None),
             n_t_rho=getattr(state, "n_t", None),
             q_species=_q_imp_species(ctx),
+            betp=betp,
         )
-    except Exception:
-        return None
+    except Exception as exc:
+        raise StepError(f"ENERGY failed: {exc}") from exc
     te = np.asarray(stepped["te"], dtype=np.float64)
     ti = np.asarray(stepped["ti"], dtype=np.float64)
-    # An overflowed ENERGY step is not a temperature. Keep the previous one.
     if not (np.all(np.isfinite(te)) and np.all(np.isfinite(ti))):
-        return None
+        raise StepError("ENERGY returned a non-finite temperature")
     kin["Te"] = te
     kin["Ti"] = ti
     kin["te0"] = float(kin["Te"][0])
@@ -1663,7 +1662,12 @@ def _outer_loop(ctx, state, extrapolate):
     from cedes.numerics.anderson import Anderson
 
     cfg = ctx.cfg
+    dina_lag = bool(getattr(ctx, "dina_lag", False))
     max_it = int(cfg.get("solver", "outer_max_iter", default=8))
+    if dina_lag:
+        # DINA repeats ptoke1 while int_tok ≤ 3, then one transport and one DIFMF.
+        max_it = min(max_it, 4)
+        extrapolate = False
     tol = float(cfg.get("solver", "outer_tol", default=1e-3))
     ip_tol = float(cfg.get("solver", "outer_ip_tol", default=2e-4))
     axis_tol = float(cfg.get("solver", "outer_axis_tol_m", default=1e-4))
@@ -1848,7 +1852,7 @@ def _outer_loop(ctx, state, extrapolate):
     # A geometric failure of the time-extrapolated start is retried once from the
     # committed state. Anderson and Picard share the flag.
     start_swapped = False
-    passes = ((None, p_beta, True),) if getattr(ctx, "picard_only", False) else (
+    passes = ((None, p_beta, True),) if (getattr(ctx, "picard_only", False) or dina_lag) else (
         (Anderson(m=m, beta=a_beta), a_beta, False), (None, p_beta, True))
 
     def _outer_info(n, res, picard, n_newton, conv):

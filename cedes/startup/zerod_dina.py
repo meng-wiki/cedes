@@ -450,15 +450,13 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
                 Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau,
             )
         t_a = tau
-        Te = float(np.clip(Te, 0.2, 2.0e4))
-        Ti = float(np.clip(Ti, 0.2, 2.0e4))
     comp = _impurity_0d(Te, max(n_d, 1.0), f_be, f_w, imp_dir)
     ne = float(comp["ne"])
     zeff = float(comp["zeff"])
     p_line = float(comp["p_line"])
     return ZerodState(
         state.t_s + dt,
-        float(np.clip(ne, 1e12, 5e20)), float(np.clip(Te, 0.2, 2e4)), float(np.clip(Ti, 0.2, 2e4)),
+        float(np.clip(ne, 1e12, 5e20)), float(Te), float(Ti),
         float(np.clip(n_d, 0.0, 5e20)), float(np.clip(n0, 1.0e11, 5e20)),
         float(Ip), R, a, state.Z,
         tau_e=float(tau), zeff=float(zeff), q_edge=float(q_used), tau_branch=str(branch),

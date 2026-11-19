@@ -36,6 +36,59 @@ TT_H_MS = 0.0
 W_HEAT1 = 0.0
 W_HEAT2 = 0.33333
 MAX_NN = 200
+ALFA_P = 1000.0
+TFILT_EMO_S = 0.2
+
+
+class _AuxHeat:
+    """``victor_imp_new1_H.f`` filter. Burn-down (``tt > tt_dw``) is not applied."""
+
+    emoe: float = EMOE
+    emoq: float = EMOQ
+    del_emo: float = 0.0
+    betp_flat: float = 0.0
+    key_aux: int = 0
+    tt_aux_ms: float = 0.0
+    betp_help: float = 0.0
+    betp_help1: float = 0.0
+
+
+def update_aux_heat(betp: float, dt_s: float, t_ms: float) -> tuple[float, float]:
+    """One step of the βp filter. ``betp_flat`` starts at 0, the unset common."""
+    a = _AuxHeat
+    betp_flat0 = 0.5
+    tt = float(t_ms)
+    tt_end = 30.0e3
+    tt_end1 = 42.0e3
+    if float(betp) >= betp_flat0 and a.key_aux == 0:
+        a.key_aux = 1
+        a.tt_aux_ms = tt
+        a.betp_help = a.betp_flat
+        a.betp_help1 = a.betp_flat - 0.045
+    if a.key_aux == 1:
+        span = max(tt_end - a.tt_aux_ms, 1.0)
+        a.betp_flat = betp_flat0 + ((tt - a.tt_aux_ms) / span) * (a.betp_help1 - betp_flat0)
+    if a.betp_flat > a.betp_help1 and a.key_aux == 1:
+        a.key_aux = 2
+        a.tt_aux_ms = tt
+        if a.betp_flat > a.betp_help1:
+            a.betp_flat = a.betp_help1
+    if a.key_aux == 2:
+        span = max(tt_end1 - a.tt_aux_ms, 1.0)
+        a.betp_flat = a.betp_help1 + ((tt - a.tt_aux_ms) / span) * (a.betp_help - a.betp_help1)
+        if a.betp_flat > a.betp_help:
+            a.betp_flat = a.betp_help
+    decay = float(np.exp(-float(dt_s) / TFILT_EMO_S))
+    a.del_emo = decay * a.del_emo + (1.0 - decay) * (float(betp) - a.betp_flat) * (-ALFA_P)
+    if a.del_emo > 0.0 or float(betp) <= a.betp_flat:
+        a.del_emo = 0.0
+    a.emoe = a.emoe + a.del_emo * PNOR
+    a.emoq = a.emoq + a.del_emo * PNOR
+    if a.emoe < 0.0:
+        a.emoe = 0.0
+    if a.emoq < 0.0:
+        a.emoq = 0.0
+    return a.emoe, a.emoq
 
 
 def _ymh(c, d):
@@ -276,8 +329,8 @@ def _deposition(ai, vi, ha, t_ms):
     qdq = np.zeros(n)
     if abs(summ) < 1.0e-30:
         return qde, qdq
-    qde[1:] = (EMOE / summ) * shape[1:]
-    qdq[1:] = (EMOQ / summ) * shape[1:]
+    qde[1:] = (_AuxHeat.emoe / summ) * shape[1:]
+    qdq[1:] = (_AuxHeat.emoq / summ) * shape[1:]
     return qde, qdq
 
 
@@ -868,6 +921,7 @@ def energy_on_equilibrium(
     dfmax_prev=None, dm0_prev=None,
     n_d_rho=None, n_t_rho=None,
     q_species=None,
+    betp=None,
 ):
     """Run ``ENERGY`` on the flux surfaces and return ``Te``, ``Ti`` on ``s_rho``.
 
@@ -949,6 +1003,8 @@ def energy_on_equilibrium(
     dxe, dxq = bohm_chi(
         te, pne, q, dfmax, BT0_KG, geo["a_m"], geo["r_m"], geo["gra2"], dxq_neo,
     )
+    if betp is not None and np.isfinite(betp):
+        update_aux_heat(float(betp), float(tay_ms) * 1.0e-3, float(tt_ms))
     ggen = None if ggen_rho is None else _interp(s_rho, ggen_rho, s_surf)
     ten = None if ten_rho is None else _interp(s_rho, ten_rho, s_surf)
     tqn = None if tqn_rho is None else _interp(s_rho, tqn_rho, s_surf)
