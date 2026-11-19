@@ -78,3 +78,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-ntet.png`，history 在 `runs/dina-align-3s-ntet/history.csv`。代码 `f533c5a`。1.208 s 的 Ip 相对误差是 0.744，超过 0.5，积分停住。末行 Ip = 27820 A，参考 108727 A，Rmin = 4.101 m，Rmax = 7.669 m，kappa = 0.985，z_cur = −0.028 m。
 
 四个有参考量的时间平均相对误差：Ip 0.030，Rmin 0.053，Rmax 0.038，kappa 0.093。四者平均 0.054。1.200 s 的边界是闭合的 R = 4.578–6.336 m、kappa 0.997，不再是一段。1.202 s 的 Rmin 到 2.645 m，半径是链上插出来的，不是限制器。Ip 从 101 kA 降到 28 kA。z_cur 没有 Z 参考。没有进 10 s。
+
+## 半径只取链段上的交点之后
+
+图是 `dina-align-3s-feeti.png`，history 在 `runs/dina-align-3s-feeti/history.csv`。代码 `8a11df3`。1.206 s 的 Ip 相对误差是 0.995，超过 0.5，积分停住。末行 Ip = 583.45 A，参考 106545 A，Rmin = 4.146 m，Rmax = 4.300 m，kappa = 17.345，z_cur = 2.536 m。
+
+四个有参考量的时间平均相对误差：Ip 0.031，Rmin 0.063，Rmax 0.053，kappa 0.798。四者平均 0.236。1.200 s 的 R 是 5.089–5.870 m，在限制器 3.942–8.394 m 里面，不再插到 2.645 m。角度不落在相邻链点之间就没有半径，边界回到链上的那一段。1.202 s 收到 R = 4.125–4.337 m、kappa 4.710，1.204 s 的 R 是 8.086–8.208 m、kappa 22.618。Ip 从 101 kA 掉到 583 A。z_cur 没有 Z 参考。没有进 10 s。
