@@ -90,3 +90,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-ring.png`，history 在 `runs/dina-align-3s-ring/history.csv`。代码 `94b90e6`。1.214 s 的 Ip 相对误差是 0.610，超过 0.5，积分停住。末行 Ip = 44931 A，参考 115273 A，Rmin = 4.138 m，Rmax = 7.733 m，kappa = 2.092，z_cur = 0.084 m。
 
 四个有参考量的时间平均相对误差：Ip 0.039，Rmin 0.043，Rmax 0.042，kappa 0.309。四者平均 0.108。1.200 s 的 R 是 4.108–6.301 m、kappa 2.302，不再是 5.089–5.870 m 的一段，也没有插到 2.645 m。全程 R 在 4.108–7.733 m，限制器是 3.942–8.394 m。Ip 从 101 kA 降到 45 kA，参考在往上走。z_cur 没有 Z 参考，1.200 s 是 3.277 m，1.208 s 是 3.489 m。没有进 10 s。
+
+## psep 改到射线极小之后
+
+图是 `dina-align-3s-disk.png`，history 在 `runs/dina-align-3s-disk/history.csv`。代码 `98bdbd5`。1.218 s 的 Ip 相对误差是 0.532，超过 0.5，积分停住。末行 Ip = 56045 A，参考 119636 A，Rmin = 5.566 m，Rmax = 6.048 m，kappa = 0.766，z_cur = 0 m。
+
+四个有参考量的时间平均相对误差：Ip 0.047，Rmin 0.082，Rmax 0.062，kappa 0.134。四者平均 0.081。1.200 s 的 R 是 5.029–6.190 m，kappa 0.714，z_cur 是 0。不再是 kappa 2.30、z_cur 3.28 m。面比圆盘小，圆盘是 R = 4.280–7.480 m、kappa 1。Ip 从 101 kA 收到 56 kA，参考在往上走。z_cur 没有 Z 参考，交接后是 0。没有进 10 s。
