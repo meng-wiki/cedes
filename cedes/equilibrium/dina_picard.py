@@ -1298,16 +1298,13 @@ def _limiter_contact_max(psi, R, Z, wall_r, wall_z, r_sep, z_sep):
 
 
 def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta0):
-    """``separatrix1``: the ψ minimum on the way from the disk edge to the wall.
+    """``separatrix1``: the smallest ψ among the samples just before ψ rises.
 
-    The walk starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. A rise
-    inside the disk does not set ``psep`` and does not update ``p_min``: the
-    inboard ray turns up inside the disk, and that value must not drop the
-    outboard ray, which is still falling at the disk edge. From the disk edge
-    outward, the sample before ψ rises is the minimum on that ray. A ray that
-    is still falling when it meets the limiter contributes the wall value. A
-    point that lands on the limiter then takes the maximum ψ on the
-    neighbouring limiter segment.
+    Each ray starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. The
+    sample before ψ rises is a candidate. ``psep`` is the smallest of those
+    values. A ray that is still falling at the disk edge keeps walking. Only
+    the shortest limiter ray, if ψ is still falling when it meets the wall,
+    contributes the contact value. Other rays do not write their wall ψ.
     """
     n = int(np.asarray(t_lim).size)
     th = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
@@ -1315,14 +1312,9 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
     dpo = 0.1 * float(delta0)
     if dpo <= 0.0:
         dpo = 1.0e-4 * float(eu)
-    p_min = -1.0e14
-    r_sep = float(r_a)
-    z_sep = float(z_a)
-    touched = False
-    found = False
     i3 = int(np.argmin(np.where(valid, t_lim, np.inf))) if np.any(valid) else 0
-    for i in (np.arange(n) + i3) % n:
-        i = int(i)
+    best = None
+    for i in range(n):
         if not valid[i]:
             continue
         pom = float(t_lim[i])
@@ -1348,52 +1340,35 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
             ps = float(_sample(R, Z, psi, re, ze))
             if not np.isfinite(ps):
                 break
-            # A rise inside the disk is not the stop. It must not set p_min,
-            # or the outboard ray is dropped while it is still falling at the
-            # disk edge. The walk continues at least to eu.
-            if poi < float(eu) and klm == 0:
-                continue
             if ps > ps0:
                 klm = 0
             if klm == 1:
-                if ps >= p_min:
-                    hit = (re, ze, ps, True)
-                break
-            if ps < p_min:
+                # Still falling at the wall. Only the shortest ray records it.
+                if i == i3 and ps0 < 1.0e18:
+                    hit = (re, ze, ps)
                 break
             if ps < ps0:
                 continue
             if ps0 < 1.0e18:
-                # The step that crosses the disk edge compares against the last
-                # interior sample. The recorded point is the disk edge.
-                if float(np.hypot(re0 - r_a, ze0 - z_a)) < float(eu):
-                    re0 = float(r_a) + float(eu) * c
-                    ze0 = float(z_a) + float(eu) * s
-                    ps0 = float(_sample(R, Z, psi, re0, ze0))
-                hit = (re0, ze0, float(ps0), False)
+                hit = (re0, ze0, float(ps0))
             break
         if hit is None:
             continue
-        r_sep, z_sep, p_min, touched = hit
-        found = True
-    if not found or p_min <= -1.0e13:
+        if best is None or hit[2] < best[2]:
+            best = hit
+    if best is None:
         return float("nan"), float("nan"), float("nan")
-    if touched:
-        p_lim, r_lim, z_lim = _limiter_contact_max(
-            psi, R, Z, wall_r, wall_z, r_sep, z_sep,
-        )
-        if np.isfinite(p_lim) and p_lim > p_min:
-            return float(p_lim), float(r_lim), float(z_lim)
-    return float(p_min), float(r_sep), float(z_sep)
+    return float(best[2]), float(best[0]), float(best[1])
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
-    """Iso-ψ polyline of the ray minimum, and the current inside it.
+    """Iso-ψ polyline of the smallest pre-rise candidate, and the current inside it.
 
-    ``separatrix1`` sets ``psep`` where ψ stops falling between the disk edge
-    and the limiter. ``pbound`` is ``5e-3`` of the way from that value back
-    toward the axis. ``bound_coor`` walks that contour. The limiter value is
-    used only when ψ is still falling at the wall.
+    ``separatrix1`` walks out from ``0.5*eu``. The sample before ψ rises is a
+    candidate, and ``psep`` is the smallest of those. ``pbound`` is ``5e-3`` of
+    the way from that value back toward the axis. ``bound_coor`` walks that
+    contour. Only the shortest limiter ray contributes a contact value, and
+    only when ψ is still falling there.
     """
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
