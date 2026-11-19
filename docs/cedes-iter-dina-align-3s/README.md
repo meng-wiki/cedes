@@ -54,3 +54,15 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-pomin.png`，history 在 `runs/dina-align-3s-pomin/history.csv`。代码 `963a171`。1.234 s 的 Ip 相对误差是 0.502，超过 0.5，积分停住。末行 Ip = 68308 A，参考 137091 A，Rmin = 3.728 m，Rmax = 8.802 m，kappa = 0.972，z_cur = −1.781 m。
 
 四个有参考量的时间平均相对误差：Ip 0.080，Rmin 0.059，Rmax 0.060，kappa 0.101。四者平均 0.075。1.200 s 起边界伸到限制器外面，R = 3.647–8.746 m，限制器是 3.942–8.394 m。Ip 从 101 kA 降到 68 kA，参考在往上走。z_cur 没有 Z 参考。
+
+## 壁外交点不进链之后
+
+图是 `dina-align-3s-wall.png`，history 在 `runs/dina-align-3s-wall/history.csv`。代码 `14365b5`。1.208 s 的 Ip 相对误差是 0.553，超过 0.5，积分停住。末行 Ip = 48612 A，参考 108727 A，Rmin = 4.296 m，Rmax = 7.826 m，kappa = 1.324，z_cur = −0.750 m。
+
+四个有参考量的时间平均相对误差：Ip 0.023，Rmin 0.046，Rmax 0.034，kappa 0.096。四者平均 0.050。1.200 s 的 Rmin 是 3.491 m，仍在内限制器 3.942 m 以内。1.202 s 的 R 是 4.122–7.547 m，接着边界来回跳，Ip 在 1.208 s 掉到 49 kA。z_cur 没有 Z 参考。
+
+## 缺口用两侧半径插值之后
+
+图是 `dina-align-3s-gap.png`，history 在 `runs/dina-align-3s-gap/history.csv`。代码 `d79071e`。1.206 s 的 Ip 相对误差是 0.863，超过 0.5，积分停住。末行 Ip = 14637 A，参考 106545 A，Rmin = 3.964 m，Rmax = 5.280 m，kappa = 2.520，z_cur = −8.335 m。
+
+四个有参考量的时间平均相对误差：Ip 0.029，Rmin 0.043，Rmax 0.045，kappa 0.113。四者平均 0.058。1.200 s 的 R 是 4.185–7.326 m，参考 4.105–7.735 m。随后柱子收到 Rmax 5.28 m，Ip 从 101 kA 掉到 15 kA。z_cur 没有 Z 参考；−8.335 m 是带符号电流的质心，落在网格外面。没有进 10 s。
