@@ -1270,12 +1270,117 @@ def _pom_of_chain(chain, r_a, z_a, n_theta, close, t_lim=None):
     return pom
 
 
-def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
-    """Iso-ψ polyline of the shortest limiter ray, and the current inside it.
+def _limiter_contact_max(psi, R, Z, wall_r, wall_z, r_sep, z_sep):
+    """Maximum ψ on the limiter segment next to a contact. ``ksepa = 0``."""
+    wr = np.asarray(wall_r, dtype=np.float64).ravel()
+    wz = np.asarray(wall_z, dtype=np.float64).ravel()
+    if wr.size < 3:
+        return float("nan"), float("nan"), float("nan")
+    i_min = int(np.argmin((wr - float(r_sep)) ** 2 + (wz - float(z_sep)) ** 2))
+    i1 = max(i_min - 1, 1)
+    i2 = min(i_min + 1, int(wr.size) - 1)
+    best = -1.0e30
+    br = bz = float("nan")
+    n_div = 500
+    for i in range(i1, i2 + 1):
+        dxx = (float(wr[i]) - float(wr[i - 1])) / n_div
+        dyy = (float(wz[i]) - float(wz[i - 1])) / n_div
+        for j in range(1, n_div + 1):
+            urr = float(wr[i - 1]) + dxx * j
+            vrr = float(wz[i - 1]) + dyy * j
+            p_lim = float(_sample(R, Z, psi, urr, vrr))
+            if np.isfinite(p_lim) and p_lim > best:
+                best = p_lim
+                br, bz = urr, vrr
+    if best <= -1.0e29:
+        return float("nan"), float("nan"), float("nan")
+    return float(best), float(br), float(bz)
 
-    ``psi_b`` is ψ at the shortest hit (``separatrix1`` when the column touches
-    the wall). ``bound_coor`` walks that value. The column is the interior of
-    the resulting line, not every limiter cell on the axis side of ``psi_b``.
+
+def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta0):
+    """``separatrix1``: the ψ minimum on the way from the disk edge to the wall.
+
+    The walk starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. While ψ
+    falls, it continues. The sample before ψ rises is the minimum on that ray.
+    A ray that is still falling when it meets the limiter contributes the wall
+    value. ``psep`` is that minimum, not the shortest-ray wall value. A point
+    that lands on the limiter then takes the maximum ψ on the neighbouring
+    limiter segment.
+    """
+    n = int(np.asarray(t_lim).size)
+    th = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
+    abeg = 0.5 * float(eu)
+    dpo = 0.1 * float(delta0)
+    if dpo <= 0.0:
+        dpo = 1.0e-4 * float(eu)
+    p_min = -1.0e14
+    r_sep = float(r_a)
+    z_sep = float(z_a)
+    touched = False
+    found = False
+    i3 = int(np.argmin(np.where(valid, t_lim, np.inf))) if np.any(valid) else 0
+    for i in (np.arange(n) + i3) % n:
+        i = int(i)
+        if not valid[i]:
+            continue
+        pom = float(t_lim[i])
+        if not np.isfinite(pom) or pom <= abeg:
+            continue
+        c = float(np.cos(th[i]))
+        s = float(np.sin(th[i]))
+        poi = 0.9 * abeg
+        re = float(r_a) + poi * c
+        ze = float(z_a) + poi * s
+        ps = 1.0e19
+        poi -= dpo
+        hit = None
+        for _step in range(10000):
+            poi += dpo
+            klm = 0
+            if poi >= pom:
+                poi = pom
+                klm = 1
+            re0, ze0, ps0 = re, ze, ps
+            re = float(r_a) + poi * c
+            ze = float(z_a) + poi * s
+            ps = float(_sample(R, Z, psi, re, ze))
+            if not np.isfinite(ps):
+                break
+            if ps > ps0:
+                klm = 0
+            if klm == 1:
+                if ps >= p_min:
+                    hit = (re, ze, ps, True)
+                break
+            if ps < p_min:
+                break
+            if ps < ps0:
+                continue
+            if ps0 < 1.0e18:
+                hit = (re0, ze0, float(ps0), False)
+            break
+        if hit is None:
+            continue
+        r_sep, z_sep, p_min, touched = hit
+        found = True
+    if not found or p_min <= -1.0e13:
+        return float("nan"), float("nan"), float("nan")
+    if touched:
+        p_lim, r_lim, z_lim = _limiter_contact_max(
+            psi, R, Z, wall_r, wall_z, r_sep, z_sep,
+        )
+        if np.isfinite(p_lim) and p_lim > p_min:
+            return float(p_lim), float(r_lim), float(z_lim)
+    return float(p_min), float(r_sep), float(z_sep)
+
+
+def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
+    """Iso-ψ polyline of the ray minimum, and the current inside it.
+
+    ``separatrix1`` sets ``psep`` where ψ stops falling between the disk edge
+    and the limiter. ``pbound`` is ``5e-3`` of the way from that value back
+    toward the axis. ``bound_coor`` walks that contour. The limiter value is
+    used only when ψ is still falling at the wall.
     """
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
@@ -1290,10 +1395,15 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     if not np.any(valid):
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float("nan"), float(r_a), float(z_a), False
-    k = int(np.argmin(np.where(valid, t, np.inf)))
-    r_b = float(rr[k])
-    z_b = float(zz[k])
-    psi_sep = float(_sample(R, Z, psi, r_b, z_b))
+    delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
+    psi_sep, r_b, z_b = _separatrix_psi(
+        psi, R, Z, r_a, z_a, t, valid, wall_r, wall_z, eu, delta0,
+    )
+    if not np.isfinite(psi_sep):
+        k = int(np.argmin(np.where(valid, t, np.inf)))
+        r_b = float(rr[k])
+        z_b = float(zz[k])
+        psi_sep = float(_sample(R, Z, psi, r_b, z_b))
     if not np.isfinite(psi_sep) or not np.isfinite(psi_mag):
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), psi_sep, r_b, z_b, False
@@ -1303,7 +1413,6 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     psi_b = psi_sep
     delaval = float(psi_mag - psi_sep)
     aval = psi_sep + 5.0e-3 * delaval
-    delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
     chain = None
     closed = False
     for _try in range(10):
