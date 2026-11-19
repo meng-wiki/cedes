@@ -1018,6 +1018,9 @@ def _isoflux_polyline(psi, R, Z, r_a, z_a, psi_b, t_lim, valid, n_theta):
     src = np.concatenate([idx[good] - int(n_theta), idx[good], idx[good] + int(n_theta)])
     yy = np.concatenate([pom[good], pom[good], pom[good]])
     pom = np.interp(idx, src, yy)
+    # The interpolated angle must not run past the limiter.
+    cap = np.where(valid, t_lim, np.nanmax(t_lim[valid]))
+    pom = np.minimum(pom, cap)
     return pom, psi_a
 
 
@@ -1052,39 +1055,6 @@ def _mask_inside_polyline(psi, R, Z, inside, r_a, z_a, psi_b, pom):
     return mask, psi_n, psi_a
 
 
-def _local_axis(psi, R, Z, inside, r0, z0):
-    """Cell of the local extremum inside the limiter, starting at (r0, z0).
-
-    ``spoint`` leaves ``rmag, zmag``. The iso-ψ is drawn from that axis.
-    """
-    R = np.asarray(R, dtype=np.float64)
-    Z = np.asarray(Z, dtype=np.float64)
-    psi = np.asarray(psi, dtype=np.float64)
-    i = int(np.clip(np.argmin(np.abs(R - float(r0))), 1, R.size - 2))
-    j = int(np.clip(np.argmin(np.abs(Z - float(z0))), 1, Z.size - 2))
-    nbr = 0.25 * (psi[i + 1, j] + psi[i - 1, j] + psi[i, j + 1] + psi[i, j - 1])
-    climb_max = float(psi[i, j]) >= float(nbr)
-    for _step in range(int(psi.size)):
-        best = None
-        base = float(psi[i, j])
-        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            ii, jj = i + di, j + dj
-            if not (0 <= ii < psi.shape[0] and 0 <= jj < psi.shape[1]):
-                continue
-            if inside is not None and float(inside[ii, jj]) <= 0.5:
-                continue
-            val = float(psi[ii, jj])
-            up = val > base if climb_max else val < base
-            if not up:
-                continue
-            if best is None or (val > best[0] if climb_max else val < best[0]):
-                best = (val, ii, jj)
-        if best is None:
-            break
-        i, j = best[1], best[2]
-    return float(R[i]), float(Z[j]), float(psi[i, j])
-
-
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     """Iso-ψ polyline of the shortest limiter ray, and the current inside it.
 
@@ -1097,8 +1067,9 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     Z = np.asarray(Z, dtype=np.float64)
     plasma_boundary.last_line = None
     n_theta = 90
-    # Rays leave the magnetic axis, not the disk centre passed in as a seed.
-    r_a, z_a, psi_mag = _local_axis(psi, R, Z, inside, r_a, z_a)
+    # spoint from the seed. Farther than eu, mag_ax stays within half a cell.
+    eu = 1.60 if float(np.nanmax(np.abs(R))) < 50.0 else 160.0
+    r_a, z_a, psi_mag = follow_axis(psi, R, Z, r_a, z_a, eu)
     t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z, n_theta)
     if not np.any(valid):
         empty = np.zeros(psi.shape, dtype=bool)
