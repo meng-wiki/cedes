@@ -1181,9 +1181,15 @@ def _pom_of_chain(chain, r_a, z_a, n_theta):
     good = ok & (t > 1.0e-6) & (u >= -1.0e-6) & (u <= 1.0 + 1.0e-6)
     t = np.where(good, t, np.inf)
     tmin = np.min(t, axis=1)
-    if not np.all(np.isfinite(tmin)):
+    hit = np.isfinite(tmin)
+    if int(np.count_nonzero(hit)) < 8:
         return None
-    return tmin
+    if np.all(hit):
+        return tmin
+    # Gap between two hits: blend those two radii. Not the end radius, not the limiter.
+    src = np.concatenate([th[hit] - 2.0 * np.pi, th[hit], th[hit] + 2.0 * np.pi])
+    yy = np.concatenate([tmin[hit], tmin[hit], tmin[hit]])
+    return np.interp(th, src, yy)
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
@@ -1224,11 +1230,12 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     for _try in range(10):
         pts = _inside_vessel(_level_crossings(psi, R, Z, aval), r_a, z_a, t, valid)
         grown = _axis_chain(pts, r_a, z_a, delta0)
-        if grown is not None:
-            trial = _pom_of_chain(grown, r_a, z_a, n_theta)
-            if trial is not None:
-                pom = trial
-                psi_b = float(aval)
+        trial = None if grown is None else _pom_of_chain(grown, r_a, z_a, n_theta)
+        if trial is not None:
+            pom = trial
+            psi_b = float(aval)
+            gap = float(np.hypot(grown[0, 0] - grown[-1, 0], grown[0, 1] - grown[-1, 1]))
+            if gap <= delta0:
                 break
         if _try < 9:
             aval = aval + 1.0e-2 * delaval
