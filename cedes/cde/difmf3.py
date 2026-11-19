@@ -456,6 +456,19 @@ def _bilinear(psi, r_axis, z_axis, r, z):
     return (1.0 - tr) * (1.0 - tz) * v00 + tr * (1.0 - tz) * v10 + (1.0 - tr) * tz * v01 + tr * tz * v11
 
 
+def _nested_contour(r_edge, z_edge, r_a, z_a, s):
+    """Surfaces of one closed contour, scaled from the axis by the surface label."""
+    r_edge = np.asarray(r_edge, dtype=np.float64).ravel()
+    z_edge = np.asarray(z_edge, dtype=np.float64).ravel()
+    s = np.asarray(s, dtype=np.float64).ravel()
+    frac = np.clip(s, 0.0, 1.0)
+    R_s = float(r_a) + frac[:, None] * (r_edge - float(r_a))[None, :]
+    Z_s = float(z_a) + frac[:, None] * (z_edge - float(z_a))[None, :]
+    R_s[0] = float(r_a)
+    Z_s[0] = float(z_a)
+    return R_s, Z_s
+
+
 def evolve_dina(
     *,
     psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted,
@@ -484,6 +497,12 @@ def evolve_dina(
     n = s_surf.size
     ha = normalized_ha(R_s, Z_s)
     c2, c3, spo, vi = midc_shells(R_s, Z_s, ha)
+    if n > 2 and (not np.isfinite(spo[1]) or abs(float(spo[1])) < 1.0e-18):
+        # The iso-psi rays crossed, so the first shell has no area. Nest the
+        # same boundary contour from the axis; that is the column DIFMF integrates.
+        R_s, Z_s = _nested_contour(R_s[-1], Z_s[-1], float(R_A), float(Z_A), s_surf)
+        ha = normalized_ha(R_s, Z_s)
+        c2, c3, spo, vi = midc_shells(R_s, Z_s, ha)
     f = _interp(s_rho, F_rho, s_surf)
     f = np.where(np.abs(f) < 1.0e-8, np.sign(f[np.argmax(np.abs(f))]) * 1.0e-8, f)
     pfi = 2.0 * np.pi * float(R_A) * c3 * f

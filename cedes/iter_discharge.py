@@ -275,7 +275,7 @@ def _pressure_cp(zd, R0: float, Ip: float) -> float:
     return p_axis / max(flux_scale(abs(float(Ip)), float(R0)), 0.2)
 
 
-def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt):
+def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None):
     """0 to 1.1 s with ``volt.dat`` on every conductor.
 
     The t = 0 row of ``scr_data`` is the initial current. Later rows are not
@@ -288,18 +288,19 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt):
     I[:n_coil] = np.asarray(drive.coils_at(float(t_v[0]) * 1.0e3), dtype=np.float64)[:n_coil]
     M = np.asarray(tables.M_ee, dtype=np.float64)
     R_base = np.asarray(tables.R_e, dtype=np.float64).copy()
-    from cedes.circuits import reduced_voltage
+    from cedes.circuits import reduced_inductance, reduced_voltage
     from cedes.control.power_supply import PowerSupply
 
-    # i_en exceeds 2 inside the first step, so later steps take the supply
-    # voltage. The first two updates still use volt.dat with no lag.
-    supply = PowerSupply(
-        v_max=np.asarray(sc.v_max, dtype=np.float64),
-        i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
-        turns=np.asarray(turns, dtype=np.float64),
-        c_cur_max=float(sc.c_cur_max),
-        Tu=float(sc.tu_s),
-    )
+    # gen's own i_en returns on the first call. Later steps use this supply,
+    # the same object the free-boundary controller keeps.
+    if supply is None:
+        supply = PowerSupply(
+            v_max=np.asarray(sc.v_max, dtype=np.float64),
+            i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
+            turns=np.asarray(turns, dtype=np.float64),
+            c_cur_max=float(sc.c_cur_max),
+            Tu=float(sc.tu_s),
+        )
     v0 = np.asarray(drive.feedforward_volts(float(t_v[0]) * 1.0e3), dtype=np.float64)
     supply.v = np.zeros(13, dtype=np.float64)
     supply.v[2:13] = v0[:n_coil]
@@ -309,19 +310,23 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt):
         n_res = min(12, R_phys.size)
         R_phys[:n_res] = R_phys[:n_res] + np.asarray(sc.pfres_ohm(float(t_next)), dtype=np.float64)[:n_res]
         R_e = reduced_resistance(R_phys, turns)
+        if k_step == 0:
+            # First gen() stores the currents and returns. The circuit does not step.
+            rows.append(np.asarray(I, dtype=np.float64).copy())
+            continue
         winding = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)
-        if k_step >= 2:
-            cmd = np.zeros(13, dtype=np.float64)
-            cmd[2:13] = winding[:n_coil]
-            lagged = supply.step(cmd, I[:n_coil], float(dt))
-            winding = np.asarray(lagged[:n_coil], dtype=np.float64)
+        cmd = np.zeros(13, dtype=np.float64)
+        cmd[2:13] = winding[:n_coil]
+        lagged = supply.step(cmd, I[:n_coil], float(dt))
+        winding = np.asarray(lagged[:n_coil], dtype=np.float64)
         V = np.zeros(n_e, dtype=np.float64)
         n_turn = np.asarray(turns, dtype=np.float64)
         for i in range(n_coil):
             V[i] = reduced_voltage(float(winding[i]), float(n_turn[i]))
-        A = M / float(dt) + np.diag(R_e)
+        M_use = reduced_inductance(M, n_turn)
+        A = M_use / float(dt) + np.diag(R_e)
         A = 0.5 * (A + A.T)
-        rhs = (M @ I) / float(dt) + V
+        rhs = (M_use @ I) / float(dt) + V
         I = np.linalg.solve(A, rhs)
         rows.append(np.asarray(I, dtype=np.float64).copy())
     return np.vstack(rows)
@@ -361,31 +366,20 @@ def _ptoke0_start(tables_j, I, zd, F_edge, sign, t_ms, ip_A, t_2d_ms, te_edge, e
         eq.Iy = np.zeros(max(int(np.asarray(I).size) - n_circ, 1))
     disk_pl = np.array(eq.psi_pl, copy=True)
     prof = make_profile(s, spec.pprime, spec.ffprime, max(abs(float(eq.Ip)), abs(float(ip_A)), 1.0), F_edge)
-    try:
-        geo0 = geometry_from_equilibrium(
-            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, float(eq.R_A), float(eq.Z_A),
-            float(eq.psi_A), float(eq.psi_B), bool(eq.diverted), prof, 1.0,
-        )
-    except Exception:
-        # The disk flux is what the next step reads. A circular stand-in is only
-        # the initial ρ mesh when that flux has no closed surface yet.
-        R = np.asarray(tables_j.R, dtype=np.float64)
-        Z = np.asarray(tables_j.Z, dtype=np.float64)
-        RR = R[:, None]
-        ZZ = Z[None, :]
-        bumped = np.exp(-((RR - 5.88) ** 2 + ZZ ** 2) / 1.6 ** 2)
-        eq.psi = bumped
-        eq.psi_A = float(np.max(bumped))
-        # The contour at eu = 1.6 m is the disk edge. psi_B = 0 makes the whole box the plasma.
-        eq.psi_B = float(np.exp(-1.0))
-        eq.R_A = 5.88
-        eq.Z_A = 0.0
-        eq.diverted = False
-        eq.psi_pl = disk_pl
-        geo0 = geometry_from_equilibrium(
-            jnp.asarray(eq.psi), tables_j.R, tables_j.Z, float(eq.R_A), float(eq.Z_A),
-            float(eq.psi_A), float(eq.psi_B), False, prof, 1.0,
-        )
+    # The stored flux stays the disk. The ρ mesh is the geometric circle, not an iso-psi.
+    R = np.asarray(tables_j.R, dtype=np.float64)
+    Z = np.asarray(tables_j.Z, dtype=np.float64)
+    circle = 1.0 - (np.hypot(R[:, None] - 5.88, Z[None, :]) / 1.60) ** 2
+    geo0 = geometry_from_equilibrium(
+        jnp.asarray(circle), tables_j.R, tables_j.Z, 5.88, 0.0, 1.0, 0.0, False, prof, 1.0,
+    )
+    # _build_state traces eq.psi. Keep that trace on the circle; psi_pl stays the disk.
+    eq.psi = circle
+    eq.psi_A = 1.0
+    eq.psi_B = 0.0
+    eq.R_A = 5.88
+    eq.Z_A = 0.0
+    eq.diverted = False
     eq.psi_pl = disk_pl
     Te, Ti, ne = zerod_profiles(
         geo0, zd.Te, zd.Ti, zd.ne, 2.0, 1.0, float(te_edge), float(edge_frac),
@@ -520,10 +514,17 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
     R_phys[:12] += sc.pfres_ohm(0.0)
     R_e = reduced_resistance(R_phys, turns)
+    supply = None
     if dina:
+        # One supply from t = 0. The free-boundary loop keeps this object.
+        supply = PowerSupply(
+            v_max=np.asarray(sc.v_max, dtype=np.float64),
+            i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
+            turns=turns, c_cur_max=float(sc.c_cur_max), Tu=float(sc.tu_s),
+        )
         # volt.dat drives every conductor. scr currents are the t = 0 initial
         # value, not a prescribed trajectory.
-        I_all = _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt_vac)
+        I_all = _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt_vac, supply)
     else:
         I_all = integrate(tables.M_ee, R_e, I_known, dt_vac, known=tuple(range(11)))
     i_pass_max = float(np.max(np.abs(I_all[:, 12:])))
@@ -722,7 +723,6 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
 
     # --- two-dimensional evolution ------------------------------------------
     ts = TSSeries(t_ms=np.array([0.0, 1.0e9]), Te_eV=np.array([100.0, 100.0]), ne=np.array([1e19, 1e19]))
-    supply = None
     controllers = {}
     cd2 = _control_data2(Path(root) / "dat" / "control_data2.dat")
     sequence = Sequence(
@@ -739,11 +739,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     )
     if mode_b:
         ctrl_dir = Path(cfg.get("scenario", "controllers"))
-        supply = PowerSupply(
-            v_max=np.asarray(sc.v_max, dtype=np.float64),
-            i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
-            turns=turns, c_cur_max=float(sc.c_cur_max), Tu=float(sc.tu_s),
-        )
+        if supply is None:
+            supply = PowerSupply(
+                v_max=np.asarray(sc.v_max, dtype=np.float64),
+                i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
+                turns=turns, c_cur_max=float(sc.c_cur_max), Tu=float(sc.tu_s),
+            )
         lim = load_shaped(ctrl_dir / "contr_lim_vs3_10ms.flat", 50, 20, 11)
         div = load_shaped(ctrl_dir / "contr_div_vs3_10ms_2.flat", 50, 20, 11)
         if div is None:
@@ -780,6 +781,7 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             "u_coil": 0.0,
             "u_all": 0.0,
             "n_u": 0,
+            "supply_init": bool(dina and supply is not None),
         }
         (out_dir / "controllers.json").write_text(json.dumps({
             "lim": {"how": "flat-50-20-11", "file": lim.source, "period_s": 0.01},
@@ -1063,7 +1065,15 @@ def _measure(state, tables_j, tables, sc, t_s: float) -> dict:
         psi, np.asarray(tables.R), np.asarray(tables.Z),
         float(state.R_A), float(state.Z_A), float(state.psi_B),
     )
-    rsep, zsep, wall_m = float("nan"), float("nan"), float("nan")
+    rsep = float(getattr(state, "rsep_m", float("nan")))
+    zsep = float(getattr(state, "zsep_m", float("nan")))
+    wall_m = float("nan")
+    if rsep == rsep and zsep == zsep:
+        _r, _z, wall_m = _closest_boundary(
+            np.array([rsep]), np.array([zsep]), tables.limiter_R, tables.limiter_Z,
+        )
+    elif curve.size == 0:
+        rsep, zsep = float("nan"), float("nan")
     if curve.size == 0:
         shape = {"R_in": float("nan"), "R_out": float("nan"), "kappa": float("nan")}
         gaps = np.full(6, np.nan)
@@ -1071,9 +1081,10 @@ def _measure(state, tables_j, tables, sc, t_s: float) -> dict:
         shape = shape_of_lcfs(curve[:, 0], curve[:, 1], float(state.R_A), float(state.Z_A))
         pts = sc.gap_points_m if sc.gap_points_m is not None else np.zeros((0, 2))
         gaps = gaps_at(pts, curve, float(state.R_A), float(state.Z_A)) if len(pts) else np.full(6, np.nan)
-        rsep, zsep, wall_m = _closest_boundary(
-            curve[:, 0], curve[:, 1], tables.limiter_R, tables.limiter_Z,
-        )
+        if not (rsep == rsep and zsep == zsep):
+            rsep, zsep, wall_m = _closest_boundary(
+                curve[:, 0], curve[:, 1], tables.limiter_R, tables.limiter_Z,
+            )
     gaps = np.asarray(gaps, dtype=np.float64).ravel()
     if gaps.size < 6:
         gaps = np.pad(gaps, (0, 6 - gaps.size), constant_values=np.nan)
@@ -1166,8 +1177,8 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         latched, k_err, meas["gap_err_m"], float(cd2["k_g4"]), ip_err, coil_err,
     )
     if dina_gate and not controllers.get("supply_init"):
-        # Start the supply lag on volt.dat so the 40 ms time constant does not
-        # pull the coil voltage up from zero on the first free-boundary step.
+        # A flattop start has no vacuum supply yet. The from-zero dina path
+        # already filled this object and sets supply_init.
         supply.v = np.zeros(13, dtype=np.float64)
         supply.v[2:13] = np.asarray(drive.feedforward_volts(state.t_ms), dtype=np.float64)[:11]
         controllers["supply_init"] = True

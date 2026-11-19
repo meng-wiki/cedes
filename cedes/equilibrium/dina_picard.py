@@ -756,6 +756,13 @@ class PicardState:
     pp: np.ndarray | None = None
     pff: np.ndarray | None = None
     poa: np.ndarray | None = None
+    # The boundary cur_dens integrated, also the one the step reports.
+    mask: np.ndarray | None = None
+    psi_n: np.ndarray | None = None
+    psi_b: float = float("nan")
+    rb_cm: float = float("nan")
+    zb_cm: float = float("nan")
+    diverted: bool = False
 
 
 def _region(psi_si, tables, sign):
@@ -883,6 +890,106 @@ def _column_mask(psi, R, Z, inside, r_a, z_a, sign):
     return mask, psi_n, float(psi_b)
 
 
+def limiter_rays(r0, z0, wall_r, wall_z, n_theta=90):
+    """Distance from ``(r0, z0)`` to the limiter polyline along each ray.
+
+    ``pom`` in ``pomin_m``. Lengths are whatever unit ``wall_r`` uses.
+    Returns ``(t, r, z, valid)`` with one row per angle.
+    """
+    wall_r = np.asarray(wall_r, dtype=np.float64).ravel()
+    wall_z = np.asarray(wall_z, dtype=np.float64).ravel()
+    th = np.linspace(0.0, 2.0 * np.pi, int(n_theta), endpoint=False)
+    ct = np.cos(th)
+    st = np.sin(th)
+    if wall_r.size < 2:
+        return np.full(th.size, np.inf), ct, st, np.zeros(th.size, dtype=bool)
+    x1 = wall_r[:-1]
+    z1 = wall_z[:-1]
+    dx = np.diff(wall_r)
+    dz = np.diff(wall_z)
+    rx = x1[None, :] - float(r0)
+    rz = z1[None, :] - float(z0)
+    # Ray (r0,z0)+t(ct,st) meets segment (x1,z1)+u(dx,dz).
+    det = st[:, None] * dx[None, :] - ct[:, None] * dz[None, :]
+    det_t = dx[None, :] * rz - dz[None, :] * rx
+    det_u = ct[:, None] * rz - st[:, None] * rx
+    ok = np.abs(det) > 1.0e-12
+    t = np.where(ok, det_t / np.where(ok, det, 1.0), np.inf)
+    u = np.where(ok, det_u / np.where(ok, det, 1.0), np.nan)
+    good = ok & (t > 1.0e-6) & (u >= 0.0) & (u <= 1.0)
+    t = np.where(good, t, np.inf)
+    t_min = np.min(t, axis=1)
+    valid = np.isfinite(t_min)
+    return t_min, float(r0) + t_min * ct, float(z0) + t_min * st, valid
+
+
+def _mask_side(psi, inside, r_a, z_a, R, Z, psi_b, sign):
+    """Connected cells on the axis side of ``psi_b``, inside the limiter."""
+    psi = np.asarray(psi, dtype=np.float64)
+    inside = np.asarray(inside) > 0.5
+    sign = float(sign)
+    i = int(np.argmin(np.abs(np.asarray(R) - float(r_a))))
+    j = int(np.argmin(np.abs(np.asarray(Z) - float(z_a))))
+    i = min(max(i, 0), psi.shape[0] - 1)
+    j = min(max(j, 0), psi.shape[1] - 1)
+    psi_a = float(psi[i, j])
+    tol = 1.0e-9 * max(abs(psi_a), abs(float(psi_b)), 1.0)
+    if sign * (psi_a - float(psi_b)) >= 0.0:
+        eligible = inside & (sign * (psi - float(psi_b)) >= -tol)
+    else:
+        eligible = inside & (sign * (psi - float(psi_b)) <= tol)
+    mask = np.zeros(psi.shape, dtype=bool)
+    if not eligible[i, j]:
+        return mask, psi_a
+    stack = [(i, j)]
+    mask[i, j] = True
+    while stack:
+        ii, jj = stack.pop()
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ni = ii + di
+            nj = jj + dj
+            if ni < 0 or nj < 0 or ni >= mask.shape[0] or nj >= mask.shape[1]:
+                continue
+            if mask[ni, nj] or not eligible[ni, nj]:
+                continue
+            mask[ni, nj] = True
+            stack.append((ni, nj))
+    return mask, psi_a
+
+
+def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
+    """One boundary for the current and the reported surface.
+
+    ``psi_b`` walks rays from the axis to the limiter and takes the shortest
+    hit, which is the contact ``separatrix1`` keeps when the column touches
+    the wall. The mask is the connected set on the axis side of that value.
+    """
+    psi = np.asarray(psi, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z)
+    if not np.any(valid):
+        mask, psi_n, psi_b = _column_mask(psi, R, Z, inside, r_a, z_a, sign)
+        return mask, psi_n, psi_b, float(r_a), float(z_a), False
+    k = int(np.argmin(np.where(valid, t, np.inf)))
+    r_b = float(rr[k])
+    z_b = float(zz[k])
+    psi_b = _sample(R, Z, psi, r_b, z_b)
+    if not np.isfinite(psi_b):
+        mask, psi_n, psi_b = _column_mask(psi, R, Z, inside, r_a, z_a, sign)
+        return mask, psi_n, psi_b, r_b, z_b, False
+    mask, psi_a = _mask_side(psi, inside, r_a, z_a, R, Z, psi_b, sign)
+    if not np.any(mask):
+        mask, psi_n, psi_b = _column_mask(psi, R, Z, inside, r_a, z_a, sign)
+        return mask, psi_n, psi_b, r_b, z_b, False
+    den = float(psi_b) - float(psi_a)
+    if abs(den) < 1.0e-30:
+        den = 1.0e-30
+    psi_n = np.clip((psi - psi_a) / den, 0.0, 1.0)
+    psi_n = np.where(mask, psi_n, 1.0)
+    return mask, psi_n, float(psi_b), r_b, z_b, False
+
+
 def picard(
     R_cm, Z_cm, psi_pl, psi_ext, psi_g,
     *,
@@ -920,6 +1027,7 @@ def picard(
         zref = Z0_DISK_CM
     seed_r = float(rref)
     seed_z = float(zref)
+    last_bound = None
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
@@ -933,12 +1041,15 @@ def picard(
         if not np.isfinite(axis_r) or not np.isfinite(axis_z):
             break
         seed_r, seed_z = axis_r, axis_z
-        # The reported separatrix is built once, after this loop. The pass
-        # itself only needs the column that cur_dens integrates.
-        col_mask, col_psi_n, _col_b = _column_mask(
-            psi_g, R, Z, tables_m.inside_limiter, axis_r, axis_z, sign,
+        # psi_b's contact is the boundary of this pass and of the reported column.
+        col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
+            psi_g, R, Z, tables_m.inside_limiter,
+            np.asarray(tables_m.limiter_R) * CM_PER_M,
+            np.asarray(tables_m.limiter_Z) * CM_PER_M,
+            axis_r, axis_z, sign,
         )
         region = {"mask": col_mask, "psiN": col_psi_n}
+        last_bound = (col_mask, col_psi_n, col_b, rb, zb)
         ok = bool(np.any(col_mask))
         if not ok:
             f = np.zeros_like(pspl)
@@ -955,11 +1066,17 @@ def picard(
         pff_w *= al1
         if errm <= EPS2:
             break
+    bound_mask = bound_n = None
+    bound_psi = bound_r = bound_z = float("nan")
+    if last_bound is not None:
+        bound_mask, bound_n, bound_psi, bound_r, bound_z = last_bound
     return PicardState(
         psi_pl=pspl, psi_total=psi_g, brad=brad, bvert=bvert,
         rref_cm=seed_r, zref_cm=seed_z, n_iter=n_iter, errm=errm, al1=al1,
         kind="equil" if float(omega) == OMEGA_EQUIL else "equil2",
         pp=pp_w, pff=pff_w, poa=poa,
+        mask=bound_mask, psi_n=bound_n, psi_b=float(bound_psi),
+        rb_cm=float(bound_r), zb_cm=float(bound_z), diverted=False,
     )
 
 
@@ -983,6 +1100,70 @@ def j_phi_si(f_scaled_cm, dR_cm, dZ_cm):
     and length as centimetres times ``1e-2``, so the density in A/m² is ``f * COEF * 1e7``.
     """
     return np.asarray(f_scaled_cm, dtype=np.float64) * COEF * 1.0e7
+
+
+def _separatrix_if_between(total_si, tables, sign, region):
+    """Replace the limiter contact when an X-point lies between it and the axis.
+
+    ``psi_b`` keeps the contact when the column touches the wall, and the
+    separatrix when ``spoint`` finds an X-point on the closed side of that
+    contact. ``rsep`` is metres; ``zsep`` is metres, the centimetre value
+    ``put_dina_signals`` emits divided by 100.
+    """
+    import jax.numpy as jnp
+
+    from cedes.equilibrium.critical import find_critical
+
+    has, _rg, _zg, _pg, x_pts, valid = find_critical(
+        jnp.asarray(total_si), jnp.asarray(tables.R), jnp.asarray(tables.Z),
+        jnp.asarray(tables.inside_limiter), float(sign),
+        x_search_region=jnp.asarray(tables.x_search_region),
+    )
+    x_pts = np.asarray(x_pts, dtype=np.float64)
+    valid = np.asarray(valid)
+    region = dict(region)
+    region["x_points"] = x_pts
+    if not bool(has):
+        return region
+    psi_a = float(region["psi_A"])
+    psi_c = float(region["psi_B"])
+    sign = float(sign)
+    best = None
+    span = sign * (psi_a - psi_c)
+    for k in range(x_pts.shape[0]):
+        if not bool(valid[k]):
+            continue
+        px = float(x_pts[k, 2])
+        # On the closed side of the contact, and not past the axis.
+        if span <= 0.0 or sign * (psi_a - px) <= 0.0 or sign * (px - psi_c) <= 0.0:
+            continue
+        depth = sign * (psi_a - px)
+        if best is None or depth > best[0]:
+            best = (depth, float(x_pts[k, 0]), float(x_pts[k, 1]), px)
+    if best is None:
+        return region
+    _depth, rx, zx, px = best
+    R = np.asarray(tables.R, dtype=np.float64)
+    Z = np.asarray(tables.Z, dtype=np.float64)
+    mask, _psi_a = _mask_side(
+        total_si, tables.inside_limiter, float(region["R_A"]), float(region["Z_A"]),
+        R, Z, px, sign,
+    )
+    if not np.any(mask):
+        return region
+    psi_a_cell = _sample(R, Z, total_si, float(region["R_A"]), float(region["Z_A"]))
+    den = float(px) - float(psi_a_cell)
+    if abs(den) < 1.0e-30:
+        den = 1.0e-30
+    psi_n = np.clip((np.asarray(total_si) - psi_a_cell) / den, 0.0, 1.0)
+    psi_n = np.where(mask, psi_n, 1.0)
+    region["psi_B"] = float(px)
+    region["diverted"] = True
+    region["mask"] = mask
+    region["psiN"] = psi_n
+    region["rsep_m"] = rx
+    region["zsep_m"] = zx
+    return region
 
 
 def equilibrium_si(
@@ -1018,11 +1199,9 @@ def equilibrium_si(
             )
         rref = R0_DISK_CM if rref_cm is None or not np.isfinite(float(rref_cm)) else float(rref_cm)
         zref = Z0_DISK_CM if zref_cm is None or not np.isfinite(float(zref_cm)) else float(zref_cm)
+        # brad, bvert decay once per time step in the caller, not once per ptoke1.
         brad_u = float(brad)
         bvert_u = float(bvert)
-        if int(ntay) >= NEXT2 + 1:
-            brad_u *= BRAD_DECAY
-            bvert_u *= BRAD_DECAY
         psi_g = psi_pl + psi_ext
         state = picard(
             R, Z, psi_pl, psi_ext, psi_g,
@@ -1042,16 +1221,32 @@ def equilibrium_si(
         # is not that axis, and it trips the vertical check before 1.2 s.
         region = _fallback_axis(total_si, R_m, Z_m, sign, state.kind)
     else:
-        axis_r, axis_z, axis_psi = follow_axis(
-            state.psi_total, R, Z, state.rref_cm, state.zref_cm, EU_CM,
-        )
-        if not np.isfinite(axis_r) or not np.isfinite(axis_z):
-            axis_r, axis_z = float(state.rref_cm), float(state.zref_cm)
-            axis_psi = 0.0
-        region = _region_from_axis(
-            total_si, tables, sign,
-            axis_r / CM_PER_M, axis_z / CM_PER_M, axis_psi * PSI_TO_SI,
-        )
+        axis_r = float(state.rref_cm)
+        axis_z = float(state.zref_cm)
+        axis_psi = _sample(R, Z, state.psi_total, axis_r, axis_z)
+        if state.mask is not None and np.any(state.mask) and np.isfinite(state.psi_b):
+            region = {
+                "R_A": axis_r / CM_PER_M,
+                "Z_A": axis_z / CM_PER_M,
+                "psi_A": float(axis_psi) * PSI_TO_SI,
+                "psi_B": float(state.psi_b) * PSI_TO_SI,
+                "diverted": False,
+                "mask": np.asarray(state.mask).astype(bool),
+                "psiN": np.asarray(state.psi_n, dtype=np.float64),
+                "x_points": np.zeros((4, 3)),
+                "has_axis": True,
+                "rsep_m": float(state.rb_cm) / CM_PER_M,
+                "zsep_m": float(state.zb_cm) / CM_PER_M,
+            }
+            region = _separatrix_if_between(total_si, tables, sign, region)
+        else:
+            if not np.isfinite(axis_r) or not np.isfinite(axis_z):
+                axis_r, axis_z = float(state.rref_cm), float(state.zref_cm)
+                axis_psi = 0.0
+            region = _region_from_axis(
+                total_si, tables, sign,
+                axis_r / CM_PER_M, axis_z / CM_PER_M, float(axis_psi) * PSI_TO_SI,
+            )
     j = j_phi_si(f_scaled, float(R[1] - R[0]), float(Z[1] - Z[0]))
     if state.kind != "disk" and region.get("mask") is not None and pp is not None:
         # The last Picard pass already applied al1. Report the current that matches tpl.
@@ -1090,6 +1285,8 @@ def equilibrium_si(
         x_points=np.asarray(region.get("x_points", np.zeros((4, 3)))),
         v_vs=None,
     )
+    result.rsep_m = float(region.get("rsep_m", float("nan")))
+    result.zsep_m = float(region.get("zsep_m", float("nan")))
     info = {
         "kind": state.kind,
         "omega": omega_of(t_s),
@@ -1138,6 +1335,8 @@ def _fallback_axis(total_si, R, Z, sign, kind):
         "psi_A": psi_a, "psi_B": psi_b,
         "diverted": False, "mask": mask, "psiN": psi_n,
         "x_points": np.zeros((4, 3)), "has_axis": True,
+        "rsep_m": (R0_DISK_CM + EU_CM) / CM_PER_M if kind == "disk" else float("nan"),
+        "zsep_m": Z0_DISK_CM / CM_PER_M if kind == "disk" else float("nan"),
     }
 
 

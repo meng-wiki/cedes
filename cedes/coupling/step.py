@@ -304,6 +304,129 @@ def _locate_pinned(psi, tables, sign_ip, lim_ok):
 _locate_pinned_jit = jax.jit(_locate_pinned)
 
 
+def _dina_snapshot(state):
+    """Fields the free-boundary cycle overwrites and ``_finish`` still reads as the previous step."""
+    names = (
+        "I_e", "psi_pl", "u", "ip", "R_A", "Z_A", "psi_A", "psi_B",
+        "rsep_m", "zsep_m",
+        "dina_brad", "dina_bvert", "dina_rref_cm", "dina_zref_cm",
+        "dina_pp", "dina_pff", "dina_poa", "dina_dm0", "dina_dfmax",
+    )
+    saved = {}
+    for name in names:
+        val = getattr(state, name, None)
+        if isinstance(val, np.ndarray):
+            saved[name] = np.array(val, copy=True)
+        else:
+            saved[name] = val
+    return saved
+
+
+def _dina_restore(state, saved):
+    for name, val in saved.items():
+        if isinstance(val, np.ndarray):
+            setattr(state, name, np.array(val, copy=True))
+        else:
+            setattr(state, name, val)
+
+
+def _dina_plant_equilibrium(state, ev):
+    """The next ptoke1 reads the column this pass just wrote, as the Fortran commons do."""
+    out = ev["out"]
+    info = ev.get("dina_eq") or {}
+    state.I_e = np.array(ev["I_new"], copy=True)
+    state.psi_pl = np.array(out.psi_pl, copy=True)
+    state.R_A = float(out.R_A)
+    state.Z_A = float(out.Z_A)
+    state.psi_A = float(out.psi_A)
+    state.psi_B = float(out.psi_B)
+    state.rsep_m = float(getattr(out, "rsep_m", float("nan")))
+    state.zsep_m = float(getattr(out, "zsep_m", float("nan")))
+    if info.get("brad") is not None:
+        state.dina_brad = float(info["brad"])
+        state.dina_bvert = float(info["bvert"])
+        state.dina_rref_cm = float(info["rref_cm"])
+        state.dina_zref_cm = float(info["zref_cm"])
+
+
+def _dina_plant_profiles(state, ev):
+    """pp, pff and the diffusion state for another pass of label 2000."""
+    info = ev.get("dina_eq") or {}
+    if info.get("pp") is not None:
+        state.dina_pp = np.array(info["pp"], copy=True)
+        state.dina_pff = np.array(info["pff"], copy=True)
+        state.dina_poa = np.array(info["poa"], copy=True)
+    diff = ev.get("dina") or {}
+    if diff.get("dm0") is not None:
+        state.dina_dm0 = np.array(diff["dm0"], copy=True)
+        state.dina_dfmax = np.array(diff["dfmax"], copy=True)
+    tpl = diff.get("tpl_kA")
+    if tpl is not None and np.isfinite(float(tpl)):
+        state.ip = float(tpl) * 1.0e3
+    state.u = np.array(ev["u_new"], copy=True)
+
+
+def _dina_cycle(ctx, state, extrapolate):
+    """``ptoke1`` + ``gen`` at least four times, then DIFMF, then the 2000 retries.
+
+    ``int_tok ≤ 3`` forces another pair even when ``errm ≤ eps2``. A large
+    change in vertical velocity, or a tpl that moved by more than 10⁻³, runs
+    the whole block again. ``brad`` decays once per time step.
+    """
+    from cedes.equilibrium.dina_picard import BRAD_DECAY, EPS2, NEXT2
+
+    saved = _dina_snapshot(state)
+    # One ptoke1 pass per call. The loop below is the driver's it1, not a second Picard.
+    ctx.dina_passes = 1
+    ntay = int(getattr(state, "dina_ntay", 1))
+    if ntay >= NEXT2 + 1:
+        state.dina_brad = float(getattr(state, "dina_brad", 0.0) or 0.0) * BRAD_DECAY
+        state.dina_bvert = float(getattr(state, "dina_bvert", 0.0) or 0.0) * BRAD_DECAY
+    zmag0_cm = float(state.Z_A) * 100.0
+    zvel0 = float(getattr(state, "dina_zvel", 0.0) or 0.0)
+    tpl_in = float(state.ip) / 1.0e3
+    dt_ms = max(float(ctx.dt_ms), 1.0e-9)
+    ev = None
+    int_2000 = 0
+    n_eq = 0
+    try:
+        while int_2000 < 15:
+            int_2000 += 1
+            it1 = True
+            int_tok = 0
+            while it1 and int_tok < 20:
+                int_tok += 1
+                ev = _evaluate(
+                    ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
+                    np.asarray(state.s_ff), np.asarray(state.ffprime), None, extrapolate,
+                )
+                n_eq += 1
+                _dina_plant_equilibrium(state, ev)
+                it1 = int_tok <= 3 or float(ev["out"].resid) > EPS2
+            zvel = (float(ev["out"].Z_A) * 100.0 - zmag0_cm) / dt_ms
+            d_zvel = abs(zvel - zvel0) / (abs(zvel) + 0.1)
+            retry_z = d_zvel > 5.0e-2 and int_2000 < 15
+            ev = _profiles_after_equilibrium(ctx, state, ev)
+            diff = ev.get("dina") or {}
+            tpl = diff.get("tpl_kA")
+            if tpl is None or not np.isfinite(float(tpl)):
+                tpl = float(ev["out"].Ip) / 1.0e3
+            err_tpl = abs(float(tpl) - tpl_in) / max(abs(float(tpl)), 1.0e-12)
+            retry_t = err_tpl > 1.0e-3 and int_2000 < 10
+            ctx.dina_zvel = float(zvel)
+            if not (retry_z or retry_t):
+                break
+            _dina_plant_profiles(state, ev)
+    finally:
+        _dina_restore(state, saved)
+    outer = {
+        "n_outer": int(n_eq), "outer_conv": True, "outer_res": float(ev["out"].resid),
+        "picard": True, "n_newton_tot": int(n_eq),
+        "n_lam_reject": int(ctx.n_lam_reject), "n_geom_reject": int(ctx.n_geom_reject),
+    }
+    return ev, outer
+
+
 def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, extrapolate: bool = True,
             voltages=None):
     """Advance ``state`` by ``dt_ms``. Returns the new state and a record.
@@ -335,16 +458,19 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         mode = "legacy"
     if mode == "legacy":
         try:
-            ev = _evaluate(ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
-                           np.asarray(state.s_ff), np.asarray(state.ffprime), None, extrapolate)
+            if dina_lag and float(ctx.t_next) > 1200.0:
+                ev, outer = _dina_cycle(ctx, state, extrapolate)
+            else:
+                ev = _evaluate(ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
+                               np.asarray(state.s_ff), np.asarray(state.ffprime), None, extrapolate)
+                outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
+                         "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject),
+                         "n_geom_reject": int(ctx.n_geom_reject)}
         except _NotAccepted as exc:
             if extrapolate:
                 return advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms,
                                extrapolate=False, voltages=voltages)
             raise StepError(str(exc)) from exc
-        outer = {"n_outer": 1, "outer_conv": True, "outer_res": float("nan"), "picard": False,
-                 "n_newton_tot": int(ev["out"].n_newton), "n_lam_reject": int(ctx.n_lam_reject),
-                 "n_geom_reject": int(ctx.n_geom_reject)}
         mix = float(cfg.get("solver", "commit_mix", default=0.25))
         if dina_lag:
             mix = 1.0
@@ -376,9 +502,8 @@ def advance(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms: float, ex
         mix = 1.0
     else:
         raise ValueError(f"solver.outer must be legacy or anderson, got {mode!r}")
-    if getattr(ctx, "dina_lag", False):
-        # Equilibrium above used the profiles already on ``state``.
-        # Energy and current diffusion run once here and are stored for the next step.
+    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) <= 1200.0:
+        # The disk is one ptoke0. The free-boundary cycle already ran DIFMF.
         ev = _profiles_after_equilibrium(ctx, state, ev)
     return _finish(ctx, state, ev, outer, mix)
 
@@ -749,6 +874,7 @@ def _prepare(state, tables, solver, experiment, ts, cfg, R_phys, dt_ms, voltages
         phase_c=phase_c_now,
         dina_lag=str(cfg.get("scenario", "ramp_model", default="legacy")) == "dina",
         dina_after=False,
+        turns=np.asarray(turns, dtype=np.float64),
         known=known, unknown=unknown,
         ts_pt=ts_pt, ts_channels=channels, rho_ch_prev=rho_ch_prev,
         knobs=knobs, coeff=coeff, spec=spec, fit_st=fit_st, i_ni=i_ni,
@@ -1081,6 +1207,12 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     _na = _n_active(tables)
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:_na], I_e_iter[_na:]))
     psi = np.asarray(psi_pl) + psi_ext
+    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) <= 1200.0 + 1.0:
+        # ptoke0's edge is the geometric circle. An iso-psi of the coil field is not.
+        R = np.asarray(tables.R, dtype=np.float64)
+        Z = np.asarray(tables.Z, dtype=np.float64)
+        RR, ZZ = np.meshgrid(R, Z, indexing="ij")
+        psi = 1.0 - (np.hypot(RR - 5.88, ZZ) / 1.60) ** 2
     pin = getattr(ctx, "lim_pin", None)
     if pin is None:
         loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
@@ -1089,25 +1221,23 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     host_axis = (bool(has), float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted))
     if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) >= 1200.0 - 1.0e-6:
-        # neq0 follows the column with spoint. The global O-point at a few
-        # hundred kiloamperes is a coil well, and the LCFS of that well is not
-        # the gap the figure compares.
-        seed_r = float(getattr(state, "R_A", 5.88))
-        seed_z = float(getattr(state, "Z_A", 0.0))
-        if (not bool(has)) or float(np.hypot(float(R_A) - seed_r, float(Z_A) - seed_z)) > 1.60:
-            from cedes.equilibrium.dina_picard import follow_axis, _region_from_axis
-            axis_r, axis_z, axis_psi = follow_axis(
-                psi, np.asarray(tables.R), np.asarray(tables.Z), seed_r, seed_z, 1.60,
-            )
-            region = _region_from_axis(psi, tables, sign, axis_r, axis_z, axis_psi)
-            if np.any(region["mask"]):
-                has = True
-                R_A = region["R_A"]
-                Z_A = region["Z_A"]
-                psi_A = region["psi_A"]
-                psi_B = region["psi_B"]
-                diverted = region["diverted"]
-                mask = region["mask"]
+        # The equilibrium already chose the psi_b contact. Do not trace a second LCFS.
+        from cedes.equilibrium.dina_picard import plasma_boundary
+        axis_r = float(getattr(state, "R_A", 5.88))
+        axis_z = float(getattr(state, "Z_A", 0.0))
+        psi_A = float(getattr(state, "psi_A", psi_A))
+        psi_B = float(getattr(state, "psi_B", psi_B))
+        bmask, _bn, bpsi, _br, _bz, bdiv = plasma_boundary(
+            psi, np.asarray(tables.R), np.asarray(tables.Z), tables.inside_limiter,
+            tables.limiter_R, tables.limiter_Z, axis_r, axis_z, sign,
+        )
+        if np.any(bmask):
+            has = True
+            R_A, Z_A = axis_r, axis_z
+            psi_A = float(psi_A)
+            psi_B = float(bpsi) if np.isfinite(bpsi) else float(psi_B)
+            diverted = bool(bdiv)
+            mask = bmask
     if not bool(has):
         # The host locator sees no axis. EXL rejects the step. On the dina
         # path the mesh is a well at the previous column so ptoke1 still runs.
@@ -1298,6 +1428,7 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             bvert=float(getattr(state, "dina_bvert", 0.0) or 0.0),
             rref_cm=getattr(state, "dina_rref_cm", None),
             zref_cm=getattr(state, "dina_zref_cm", None),
+            max_iter=int(getattr(ctx, "dina_passes", 20) or 20),
         )
         out.Iy = np.asarray(state.Iy, dtype=np.float64)
         out.I_e = _voltage_currents(ctx, state, out)
@@ -1387,6 +1518,13 @@ def _voltage_currents(ctx, state, out):
         return I_prev
     M = np.asarray(ctx.tables.M_ee, dtype=np.float64)
     Mey = np.asarray(ctx.tables.M_ey, dtype=np.float64)
+    if getattr(ctx, "dina_lag", False):
+        # M_ee is the winding matrix and I is ampere-turns. R and V are already
+        # single-turn, so the inductance has to be divided by N_i N_j as well.
+        from cedes.circuits import reduced_inductance, reduced_plasma_mutual
+        n_turn = np.asarray(getattr(ctx, "turns", np.ones(M.shape[0])), dtype=np.float64)
+        M = reduced_inductance(M, n_turn)
+        Mey = reduced_plasma_mutual(Mey, n_turn)
     V = np.asarray(ctx.V_e, dtype=np.float64)
     R = np.asarray(ctx.R_e, dtype=np.float64)
     dA = float(ctx.tables.dR) * float(ctx.tables.dZ)
@@ -2151,6 +2289,10 @@ def _finish(ctx, state, ev, outer, mix):
         from cedes.equilibrium.shape import current_centre
         _rc, _zc = current_centre(np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z), j_phi, out.mask)
         new.z_cur = float(_zc)
+    new.rsep_m = float(getattr(out, "rsep_m", float("nan")))
+    new.zsep_m = float(getattr(out, "zsep_m", float("nan")))
+    if getattr(ctx, "dina_zvel", None) is not None:
+        new.dina_zvel = float(ctx.dina_zvel)
     for _key, _val in temp_rec.items():
         setattr(rec, _key, _val)
     rec.profile = {"rho": np.asarray(geo.rho, dtype=np.float64),
