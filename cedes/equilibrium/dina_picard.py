@@ -1100,6 +1100,25 @@ def _level_crossings(psi, R, Z, aval):
     return np.vstack(pieces)
 
 
+def _inside_vessel(pts, r_a, z_a, t_lim, valid):
+    """Drop crossings outside the limiter. DINA's mesh stops at the wall."""
+    if pts.shape[0] == 0 or not np.any(valid):
+        return pts[:0]
+    th = np.linspace(0.0, 2.0 * np.pi, int(t_lim.size), endpoint=False)
+    th_v = th[valid]
+    t_v = np.asarray(t_lim, dtype=np.float64)[valid]
+    order = np.argsort(th_v)
+    th_v = th_v[order]
+    t_v = t_v[order]
+    src = np.concatenate([th_v - 2.0 * np.pi, th_v, th_v + 2.0 * np.pi])
+    yy = np.concatenate([t_v, t_v, t_v])
+    ang = np.arctan2(pts[:, 1] - float(z_a), pts[:, 0] - float(r_a)) % (2.0 * np.pi)
+    lim = np.interp(ang, src, yy)
+    rad = np.hypot(pts[:, 0] - float(r_a), pts[:, 1] - float(z_a))
+    keep = rad <= lim * (1.0 + 1.0e-6) + 1.0e-6
+    return pts[keep]
+
+
 def _axis_chain(pts, r_a, z_a, delta0):
     """``sort``: the chain that starts at the crossing nearest the axis.
 
@@ -1208,7 +1227,7 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
     chain = None
     for _try in range(10):
-        pts = _level_crossings(psi, R, Z, aval)
+        pts = _inside_vessel(_level_crossings(psi, R, Z, aval), r_a, z_a, t, valid)
         grown = _axis_chain(pts, r_a, z_a, delta0)
         if grown is not None:
             chain = grown
