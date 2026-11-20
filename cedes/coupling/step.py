@@ -382,6 +382,11 @@ def _dina_cycle(ctx, state, extrapolate):
     from cedes.equilibrium.dina_picard import BRAD_DECAY, EPS2, NEXT2
 
     saved = _dina_snapshot(state)
+    # The beat after the skipped tpl_cal has already consumed the held
+    # pre-gen currents. Drop them before this step's own gen.
+    if getattr(ctx, "dina_fdd_hold_used", False):
+        ctx.dina_fdd_hold = None
+        ctx.dina_fdd_hold_used = False
     # gen() multiplies a_gen by t_gen0, the current at the start of this
     # step. time_gen copies t_gen onto t_gen0 only after the step. The
     # passes inside this step must not each take another Euler step.
@@ -1718,9 +1723,23 @@ def _dina_diffusion(ctx, state, ev, pre):
     R_ax = np.asarray(ctx.tables.R)
     Z_ax = np.asarray(ctx.tables.Z)
     I_now = np.asarray(state.I_e, dtype=np.float64)
+    I_prev = getattr(ctx, "dina_I_step", None)
+    hold = getattr(ctx, "dina_fdd_hold", None)
+    # neq0 pl_integ writes fdd = 2*pi*fpl before gen on the first free-boundary
+    # step (n_matlab_kav.f ptoke1, then gen, then time_step's fdd0=fdd, return
+    # with no tpl_cal). The next tpl_cal therefore subtracts those pre-gen
+    # currents from the currents that gen left, which are this step's start.
+    # The currents published with the 1.204 record are one gen later and only
+    # account for about 1600 of the recorded 5742 drop.
+    if hold is not None and getattr(state, "dina_tpl_ready", False) and I_prev is not None:
+        hold_a = np.asarray(hold, dtype=np.float64)
+        prev_a = np.asarray(I_prev, dtype=np.float64)
+        if hold_a.shape == prev_a.shape == I_now.shape:
+            I_now = prev_a
+            I_prev = hold_a
+            ctx.dina_fdd_hold_used = True
     psi_now = np.asarray(_external_flux_jit(ctx.tables, I_now[:na], I_now[na:]))
     fdd = fdd_of_boundary(psi_now, R_ax, Z_ax, bound_R, bound_Z)
-    I_prev = getattr(ctx, "dina_I_step", None)
     fdd0 = None
     if I_prev is not None:
         I_prev = np.asarray(I_prev, dtype=np.float64)
@@ -1738,6 +1757,9 @@ def _dina_diffusion(ctx, state, ev, pre):
     # Running DIFMF here and installing its tpl_tor is one beat early: the
     # next al1 then scales the column to a ψ this step never publishes.
     if not getattr(state, "dina_tpl_ready", False):
+        # Keep the currents pl_integ actually used. The next tpl_cal reads them.
+        if I_prev is not None and np.asarray(I_prev).shape == I_now.shape:
+            ctx.dina_fdd_hold = np.array(I_prev, dtype=np.float64, copy=True)
         u = np.asarray(state.u, dtype=np.float64)
         return u, {
             "u_rho": u,
