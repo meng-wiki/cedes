@@ -403,8 +403,20 @@ def _dina_cycle(ctx, state, extrapolate):
             int_2000 += 1
             it1 = True
             int_tok = 0
+            # The call that crosses t_end runs gen once, then ptoke1, then gen
+            # again. xright is written from the last ptoke1, which is the
+            # boundary between those two gens, not a solve after the second.
+            cross = (
+                not getattr(state, "dina_tpl_ready", False)
+                and float(ctx.t_next) > 1201.0
+            )
             while it1 and int_tok < 20:
                 int_tok += 1
+                # Later passes only repeat ptoke1. Another gen here would
+                # move the current before the boundary DINA persists.
+                ctx.dina_skip_gen = bool(
+                    cross and (int_tok > 1 or getattr(ctx, "dina_second_done", False))
+                )
                 ev = _evaluate(
                     ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
                     np.asarray(state.s_ff), np.asarray(state.ffprime), None, extrapolate,
@@ -412,9 +424,36 @@ def _dina_cycle(ctx, state, extrapolate):
                 n_eq += 1
                 _dina_plant_equilibrium(state, ev)
                 it1 = int_tok <= 3 or float(ev["out"].resid) > EPS2
+            ctx.dina_skip_gen = False
+            if cross and ev is not None and not getattr(ctx, "dina_second_done", False):
+                # Second gen, after the persisted boundary. Same voltage and
+                # the same tay as the first; the plasma row is this ptoke1.
+                mid = np.array(ev["I_new"], copy=True)
+                held_base = np.array(ctx.dina_I_step, copy=True)
+                ctx.dina_I_step = mid
+                stepped = _voltage_currents(ctx, state, ev["out"])
+                ctx.dina_I_step = held_base
+                ev["I_new"] = np.array(stepped, copy=True)
+                ev["out"].I_e = np.array(stepped, copy=True)
+                ctx.dina_second_done = True
+                line = getattr(ev["out"], "report_line", None)
+                rmax = float("nan")
+                if line is not None and np.asarray(line[0]).size:
+                    rmax = float(np.nanmax(np.asarray(line[0], dtype=np.float64)))
+                d1 = mid - held_base
+                d2 = np.asarray(stepped, dtype=np.float64) - mid
+                coils = ("CS3U", "CS2U", "CS1", "CS2L", "CS3L", "PF1", "PF2", "PF3", "PF4", "PF5", "PF6")
+                parts = " ".join(
+                    f"{name} {d1[i]:+.0f}/{d2[i]:+.0f}" for i, name in enumerate(coils) if i < d1.size
+                )
+                print(
+                    f"two-gen t={float(ctx.t_next)*1e-3:.3f} Rmax={rmax:.3f} "
+                    f"dt_ms={float(ctx.dt_ms):.3f} {parts}",
+                    flush=True,
+                )
             zvel = (float(ev["out"].Z_A) * 100.0 - zmag0_cm) / dt_ms
             d_zvel = abs(zvel - zvel0) / (abs(zvel) + 0.1)
-            retry_z = d_zvel > 5.0e-2 and int_2000 < 15
+            retry_z = d_zvel > 5.0e-2 and int_2000 < 15 and not cross
             ev = _profiles_after_equilibrium(ctx, state, ev)
             # The err_tpl retry (it1 when |tpl-tpl_in|/tpl > 1e-3) was run.
             # Inside that loop fdd0 stays the previous time step, so a moving
@@ -1626,23 +1665,13 @@ def _voltage_currents(ctx, state, out):
             stepped[k[:n_k]] = i_k[:n_k]
         return stepped
 
+    # Passes after the first gen on the crossing step only repeat ptoke1.
+    # The second gen is applied once the boundary DINA writes has been found.
+    if getattr(ctx, "dina_skip_gen", False):
+        return np.asarray(state.I_e, dtype=np.float64).copy()
     I_e = _euler(I_prev)
     if I_e is None:
         return I_prev
-    # The equil call that crosses t_end already ran gen (n_matlab_kav.f:647)
-    # and time_gen, then goes to 1001 and runs gen again (line 1132).
-    # One published step is two Euler updates. pl_integ's fdd drop on the
-    # next tpl_cal is that pair: DINA's PF step there is twice the following
-    # single gen, and the greens of the published 1.204 currents are only
-    # the second half.
-    if (
-        getattr(ctx, "dina_lag", False)
-        and not getattr(state, "dina_tpl_ready", False)
-        and float(ctx.t_next) > 1201.0
-    ):
-        stacked = _euler(I_e)
-        if stacked is not None:
-            I_e = stacked
     return I_e
 
 
