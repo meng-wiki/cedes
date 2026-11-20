@@ -126,3 +126,11 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-col.png`，history 在 `runs/dina-align-3s-col/history.csv`。代码 `d79df29`。积分跑到 3.000 s。Ip 相对误差最大是 0.012，在 1.202 s，没有超过 0.5，没有早停。末行 Ip = 1350000 A，参考 1350000 A，Rmin = 4.152 m，Rmax = 7.755 m，kappa = 1.033，z_cur = 0。
 
 四个有参考量的时间平均相对误差：Ip 0.0005，Rmin 0.0138，Rmax 0.0046，kappa 0.0484。四者平均 0.0168。1.200 s 的 R 是 4.113–7.259 m，kappa 1.209，z_cur 是 −4.2×10⁻⁵ m，Ip = 101000 A，参考 100000 A。圆盘是 R = 4.280–7.480 m、kappa 1、z = 0。Te0 最高 1441 eV。z_cur 没有 Z 参考。四者平均低于 0.05，这一轮没有进 10 s。
+
+## 线圈电压只用 CEDES 自己的控制器之后
+
+图是 `dina-align-3s-own.png`，history 在 `runs/dina-align-3s-own/history.csv`。方案 `dc7ab76`，代码 `4ae6db0`。积分跑到 3.000 s。Ip 相对误差最大是 0.012，在 1.202 s，没有超过 0.5，没有早停。末行 Ip = 1350000 A，参考 1350000 A，Rmin = 4.150 m，Rmax = 7.713 m，kappa = 1.152，z_cur = 0。
+
+1.500 s：CEDES 的 Ip = 427273 A，Rmin = 4.154 m，Rmax = 7.699 m，kappa = 1.069，z_cur = 0。同一时刻 DINA 的 xleft = 4.111 m，xright = 8.092 m，elong = 1.089，z_cur = −0.00809 m。3.000 s：CEDES 与末行相同。DINA 的 xleft = 4.111 m，xright = 8.090 m，elong = 1.078，z_cur = −0.0154 m。
+
+四个有参考量的时间平均相对误差：Ip 0.000523，Rmin 0.0142，Rmax 0.00633，kappa 0.0286。四者平均 0.0124。墙钟 2895 s。1.500 s 的限制器增益是 0，3.000 s 是 1，偏滤器权重全程是 0。z_cur 没有 Z 参考。没有进 10 s。
