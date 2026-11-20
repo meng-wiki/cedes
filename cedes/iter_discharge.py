@@ -836,11 +836,14 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         t_s = state.t_ms * 1e-3
         dt = min(_dt_ms(t_s, cfg), t_end_s * 1e3 - state.t_ms)
         phase_c_step = dina and t_s < t_2d - 1.0e-9
-        if dina and t_s < t_eq - 1.0e-12:
-            # ptoke0 takes tpl from the plasma current. The schedule is
-            # 1 kA at 1.100 s, then +2 kA per 2 ms, 101 kA at 1.200 s.
+        if dina and t_s <= t_eq + 1.0e-12:
+            # The row written at the end of this step is DINA's Ip at that
+            # same time. Looking the table up at t_s+dt puts 3 kA on the
+            # 1.102 s row, where evolution still has 1 kA. The step that
+            # starts at 1.200 s still takes the table's 101 kA and writes
+            # it at 1.202 s. After that, tpl_cal owns tpl.
             from cedes.dina.a_dina import _upstream_tpl_A
-            nxt = _upstream_tpl_A(t_s + dt * 1.0e-3)
+            nxt = _upstream_tpl_A(t_s)
             if nxt is not None:
                 state.ip = float(nxt)
         t_before = state.t_ms
