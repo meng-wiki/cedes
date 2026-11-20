@@ -543,14 +543,16 @@ def evolve_dina(
     # pll*tpl and fdd are already in those units. An SI dm0 leaves -dmn too
     # small to cancel pll0*tpl0, and tpl then follows pll0/pll.
     dm0 = dm0_from_psval(psval) / 1.0e-5
-    # Steps before 1.2 s do not call DIFMF and leave a zero placeholder.
-    # That is not dm_help. The first tpl_cal starts from this surface.
+    # time_step copies DMN = DM0 after map_ps. The first free-boundary equil
+    # returns before map_ps, so the first tpl_cal still sees the zero common
+    # block. Substituting this surface makes -DMN(n) + pll0*tpl0 the external
+    # flux and the edge current leaves tpl.
     prev_dm = None if dm0_prev is None else np.asarray(dm0_prev, dtype=np.float64)
     if (
         prev_dm is None or prev_dm.size != n or not np.any(np.isfinite(prev_dm))
         or float(np.max(np.abs(prev_dm))) == 0.0
     ):
-        dmn = dm0.copy()
+        dmn = np.zeros(n, dtype=np.float64)
     else:
         dmn = prev_dm / 1.0e-5
     te = _interp(s_rho, Te_rho, s_surf)
