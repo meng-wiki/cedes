@@ -166,3 +166,7 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 ## 空的 pp 改成 1e-10 之后
 
 图是 `dina-align-1p5-pp.png`，history 在 `runs/dina-align-1p5-pp/history.csv`。代码 `743d764`。1.206 s 的 Ip 相对 DINA 仍是 0.813，早停。末行与 `dina-align-1p5-ramp` 逐位相同：Ip = 192732 A，DINA = 106283 A，Rmin = 4.404 m，Rmax = 6.731 m，kappa = 0.781，z_cur = −1.155 m。四项时间平均相对误差仍是 Ip 0.0241，Rmin 0.0184，Rmax 0.0070，kappa 0.0151。图的 md5 与上一张相同。没有跑满 1.5 s。
+
+## 圆盘不再把 pp 交给第一次自由边界之后
+
+图是 `dina-align-1p5-pp0.png`，history 在 `runs/dina-align-1p5-pp0/history.csv`。代码 `42bddb8`。目标是 1.5 s。1.208 s 的 Ip 相对 DINA 是 0.522，超过 0.5，积分停住。末行 Ip = 53016 A，DINA = 110945 A，Rmin = 5.238 m，Rmax = 7.376 m，kappa = 2.895，z_cur = 0.563 m。DINA 同一时刻是 R = 4.125–7.734 m，elong = 1.046，z_cur = −0.00186 m。1.202 s CEDES 是 R = 4.669–7.457 m，kappa = 1.613，Ip = 101000 A；DINA 是 4.125–7.650 m，elong = 1.053，Ip = 101000 A。四项时间平均相对误差：Ip 0.0155，Rmin 0.0161，Rmax 0.0054，kappa 0.0500。早停，没有跑满 1.5 s，没有进 3 s。
