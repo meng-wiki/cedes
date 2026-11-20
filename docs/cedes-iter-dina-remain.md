@@ -421,3 +421,7 @@ history 的 Ip 是进入这一步的 tpl 经 `al1 = tpl/TOK` 拉成的柱电流�
 1.202 s 写出的仍是 101000 A，和 DINA 相同。这一步第一次 `separatrix1` 落在内限制器：rsep = 410.53 cm，zsep = −37.65 cm，磁轴仍是 (620 cm, 0)，`eu` = 112 cm。DINA 这一时刻的 rsep 也是 410.53 cm。这一次的折线是 R = 414–740 cm、Z = −187–174 cm，941 个格点，就是限制器上的那一柱。同一步的 `it1` 循环没有在这里停下。进入这次平衡的 `pp`、`pff` 不是初值 `1e-10`。返回的 info 不带这两个数组，`state.dina_pp` 一直是空的，每一次自由边界都改走 `_profiles_on_grid`。第一次的 `al1 = tpl/TOK` 是 −1.89×10⁻¹⁴，按这个比例放进求解的柱电流几乎是 0。后面的调用把折线收到大约 30 个格点、R = 600–675 cm。history 写的是最后这一条：1.202 s 的 R = 5.995–6.703 m，kappa = 0.817。这一步结束时的 `tpl_tor` 是 148 kA，所以 1.204 s 的柱电流是 148048 A，1.206 s 是 192732 A。DINA 的分界面留在 4.125–7.65 m，Ip 仍是 101000 A，到 1.206 s 才是 106283 A。
 
 DINA 在第一次自由边界的 `ptoke1` 循环里用的还是初值 `ppx = pffx = 1e-10`。`pp_calc` 在 `n_matlab_kav.f` 里排在这轮平衡之后。`pp` 还没有存下来时，CEDES 不该改用 `_profiles_on_grid`。改回长度 32 的 `1e-10`，并把乘过 `al1` 的 `pp`、`pff`、`poa` 放进返回的 info。同一步里下一次 `ptoke1` 用这一对。不改 `_dina_energy`，不加钳位，电压仍是 `_mode_b_voltages`。
+
+`743d764` 把 `pp` 为空时改成 1e-10，再从 t = 0 跑 1.5 s，目录 `runs/dina-align-1p5-pp`。1.206 s 的数和上一轮逐位相同：Ip = 192732 A，R = 4.404–6.731 m，kappa = 0.781，z_cur = −1.155 m，DINA 是 106283 A。这条空分支没有被走到。
+
+圆盘步结束时 `profiles_from_equilibrium` 已经把 `pp`、`pff`、`poa` 写进 `dina_eq`。第一步自由边界拿到的是这一对，不是 1e-10，`al1` 仍是 −1.89×10⁻¹⁴。DINA 的 `ptoke0` 不用 `ppx`，`pp_calc` 要等第一次 `ptoke1` 做完才调用。圆盘步（步末不大于 1.200 s）不再把这对数组存下来，第一步 `ptoke1` 才用初值 1e-10。这一步结束之后再按 `pp_calc` 存给下一步。不改 `_dina_energy`，不加钳位。
