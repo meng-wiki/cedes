@@ -2466,20 +2466,16 @@ def _finish(ctx, state, ev, outer, mix):
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
-        # tpl_tor is the edge current of this solve. It is not the next tpl.
-        # Over 1.202–1.236 s that edge current falls while the scenario tpl_cal rises.
+        # tpl_cal_c: tpl_tor = -coef*c2(n)*psi(n). Once ntay > next (next = 1)
+        # that edge current replaces tpl. scr_data column 2 stays a reference.
         dina_diff = ev.get("dina") or {}
         tpl_kA = dina_diff.get("tpl_kA")
         ntay = int(getattr(state, "dina_ntay", 1))
         if tpl_kA is not None and ntay > 1 and np.isfinite(float(tpl_kA)):
             new.dina_tpl_tor = float(tpl_kA)
-            # tpl_tor on this surface falls once pll is 2π pspl_mean / tpl_tor
-            # and udd turns negative. DINA's tpl_cal over the same window is the
-            # scenario current, a straight ramp. The next equilibrium reads that.
-            sc = getattr(ctx.cfg, "_scenario_obj", None)
-            t_ip = (float(ctx.t_next) + float(ctx.dt_ms)) * 1.0e-3
-            if sc is not None and np.isfinite(t_ip):
-                new.ip = float(sc.ip_A(t_ip))
+            new.ip = float(tpl_kA) * 1.0e3
+            rec.Ip = new.ip
+            rec.Ip_1d = new.ip
     return new, rec
 
 
