@@ -325,3 +325,11 @@ DINA 的限制器位形控制器是 `t15_2` 里的 `DiscreteStateSpace '<S55>/Li
 CEDES 这条 dina 路径加载了同一块 `contr_lim_vs3_10ms.flat`，`_limiter_input` 在 2 s 之前也把 20 维清零，`lim_gain` 在 2.000 s 仍是 0，2.004 s 是 0.0067，2.300 s 是 0.993。可是 `observe_xpoint` 在 1.212 s 已经把偏滤器控制器锁上。1.500 s 的 `w_lim` = 0.904，3.000 s 是 0.404。锁上之后写出的电压是冻结的限制器输出和活的偏滤器输出按 `w_lim` 混合，不再是 `Lim. contr.` 乘 `gain_cont2`。DINA 要等 `|Ip|` 到 3.3 MA 才做这个混合。1.500 s 的混合权重只有 0.096，Rmin 在这之后 1.5 s 只动了 3 mm。
 
 Rmin、Rmax、κ 是这一步平衡的分界面折线。`equilibrium_si` 把 `separatrix1` 那一柱的 `report_line` 写成米，`_finish` 用它算 Rmin、Rmax、κ。控制器不写这三个数。等值线靠在内限制器附近，参考又是水平的，所以图上是一条贴着参考的直线。间隙没有被控到 0。调好的 DINA 在同一段也是这样：`d15ma_flattop660_vsg025_zhold_vs1_ipint` 在 1.500 s 的 `xleft_m` = 4.1108 m、`xright_m` = 8.0917 m，3.000 s 是 4.1112 m 和 8.0904 m，外半径离 g3 还有约 0.36 m。2 s 之前限制器反馈权重是 0，这条直线是壁上的等值线。
+
+dina 路径上的限制器控制器、偏滤器控制器和前馈电压改成和 `t15_2` 一样。电流和形状不加钳位。
+
+限制器控制器仍是 `contr_lim_vs3_10ms.flat` 这一块 `Lim. contr.`。`tcont2` = 2 s 之前，送进它的 20 维换成 0，块照常积分，状态留在初值。这段送进电源的反馈是 `Curr. contr.` 的输出除以匝数，不是 `Lim. contr.` 乘 0。`Curr. contr.` 是 `t15_2` 里 11 态的那一块，输入是 11 路电流误差除以匝数（安/匝，测量减 `scr_data`），每 10 ms 走一步，2 s 之后也继续积分，只是不再被选中。2 s 到 2.3 s，选中的是 `Lim. contr.` 的 11 路电压乘 `gain_cont2`，`(t−2)/0.3` 从 0 到 1。
+
+偏滤器支路只在 `|Ip| > Ip_div` = 3.3 MA 时锁上。dina 路径不再调用 `observe_xpoint`，1.212 s 的 X 点不再把偏滤器锁上。1.5–3 s 的 Ip 到不了 3.3 MA，电压不再是冻结的限制器输出和活的偏滤器输出按 `w_lim` 混合。
+
+前馈是 `volt.dat` 在这一步时刻 `t` 的 11 路，列顺序就是 CS3U 到 PF6，单位是伏/匝，乘匝数后和上面的反馈相加。时刻和线圈与 DINA 读的是同一份文件。
