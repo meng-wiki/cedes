@@ -1702,10 +1702,12 @@ def equilibrium_si(
         f_scaled, _al1 = disk_current(R, Z, tpl, BREAK_R_CM, BREAK_Z_CM, BREAK_A_CM)
     else:
         if pp is None or pff is None or poa is None:
-            pp, pff, poa = _profiles_on_grid(
-                np.asarray(psi_pl_si) + np.asarray(psi_ext_si), R_m, Z_m, tables, sign,
-                te, ti, ne, s_kin, rs0_cm,
-            )
+            # The first ptoke1 still has the fresh-start ppx = pffx = 1e-10.
+            # pp_calc runs after that equilibrium, not before it.
+            _ha, ai = ha_and_ai(32)
+            pp = np.full(ai.shape, 1.0e-10)
+            pff = np.full(ai.shape, 1.0e-10)
+            poa = ai
         rref = R0_DISK_CM if rref_cm is None or not np.isfinite(float(rref_cm)) else float(rref_cm)
         zref = Z0_DISK_CM if zref_cm is None or not np.isfinite(float(zref_cm)) else float(zref_cm)
         # brad, bvert decay once per time step in the caller, not once per ptoke1.
@@ -1838,6 +1840,10 @@ def equilibrium_si(
         "eu_cm": float(getattr(state, "eu_cm", BREAK_EU_CM)),
         "elong": float(getattr(state, "elong", 1.0)),
     }
+    if state.pp is not None and state.pff is not None and state.poa is not None:
+        info["pp"] = np.asarray(state.pp, dtype=np.float64)
+        info["pff"] = np.asarray(state.pff, dtype=np.float64)
+        info["poa"] = np.asarray(state.poa, dtype=np.float64)
     return result, info
 
 
