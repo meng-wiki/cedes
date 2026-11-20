@@ -134,3 +134,7 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 1.500 s：CEDES 的 Ip = 427273 A，Rmin = 4.154 m，Rmax = 7.699 m，kappa = 1.069，z_cur = 0。同一时刻 DINA 的 xleft = 4.111 m，xright = 8.092 m，elong = 1.089，z_cur = −0.00809 m。3.000 s：CEDES 与末行相同。DINA 的 xleft = 4.111 m，xright = 8.090 m，elong = 1.078，z_cur = −0.0154 m。
 
 四个有参考量的时间平均相对误差：Ip 0.000523，Rmin 0.0142，Rmax 0.00633，kappa 0.0286。四者平均 0.0124。墙钟 2895 s。1.500 s 的限制器增益是 0，3.000 s 是 1，偏滤器权重全程是 0。z_cur 没有 Z 参考。没有进 10 s。
+
+## tpl_cal 的边界电流写成 Ip 之后
+
+图是 `dina-align-1p5-tpl.png`，history 在 `runs/dina-align-1p5-tpl/history.csv`。代码 `0323a2f`。目标是 1.5 s。1.202 s 的 Ip 相对误差是 0.842，超过 0.5，积分停住。末行 Ip = 188201 A，参考 102182 A，Rmin = 4.346 m，Rmax = 7.509 m，kappa = 1.254，z_cur ≈ 0。同一时刻 DINA 的 Ip = 101000 A，xleft = 4.125 m，xright = 7.650 m，elong = 1.053，z_cur = −6.9×10⁻⁵ m。墙钟 46.4 s。没有进更长的模拟。
