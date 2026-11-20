@@ -416,12 +416,27 @@ def _dina_cycle(ctx, state, extrapolate):
             d_zvel = abs(zvel - zvel0) / (abs(zvel) + 0.1)
             retry_z = d_zvel > 5.0e-2 and int_2000 < 15
             ev = _profiles_after_equilibrium(ctx, state, ev)
-            # ndop1's tpl_tor is not the tpl of this step's ptoke1, so a change
-            # in the edge current does not send the equilibrium around again.
+            # n_matlab_kav: err_tpl = |tpl-tpl_in|/tpl after tpl_cal, and
+            # err_tpl > 1e-3 with int_2000 < 10 sets it1 and goes to 2000.
+            # The next ptoke1 reads that tpl and the pp_calc pair.
+            tpl_in = float(state.ip)
+            diff = ev.get("dina") or {}
+            tpl_out = diff.get("tpl_kA")
+            err_tpl = 0.0
+            if tpl_out is not None and np.isfinite(float(tpl_out)) and float(tpl_out) != 0.0:
+                err_tpl = abs(float(tpl_out) * 1.0e3 - tpl_in) / abs(float(tpl_out) * 1.0e3)
+            retry_tpl = err_tpl > 1.0e-3 and int_2000 < 10
             ctx.dina_zvel = float(zvel)
-            if not retry_z:
+            if not retry_z and not retry_tpl:
                 break
-            _dina_plant_profiles(state, ev)
+            info = ev.get("dina_eq") or {}
+            if info.get("pp_next") is not None:
+                state.dina_pp = np.array(info["pp_next"], copy=True)
+                state.dina_pff = np.array(info["pff_next"], copy=True)
+                state.dina_poa = np.array(info["poa_next"], copy=True)
+            if tpl_out is not None and np.isfinite(float(tpl_out)):
+                state.ip = float(tpl_out) * 1.0e3
+            state.u = np.array(ev["u_new"], copy=True)
     finally:
         _dina_restore(state, saved)
         ctx.dina_I_step = None
