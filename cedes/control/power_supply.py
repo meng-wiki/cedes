@@ -1,8 +1,9 @@
-"""First-order supply lag, voltage limits and the current-limit clamp.
+"""Supply rate limit, voltage limits and the current-limit clamp.
 
-V evolves as dV/dt = (V_cmd − V) / T_u. The command is then held inside the
-voltage limit. When a current reaches ``c_cur_max`` times its limit, voltage
-in the direction that would increase |I| is set to zero.
+``t15_2`` ``'<S7>'`` holds the previous winding voltage and moves it toward
+the command at no more than ``2 Vcspf_up / Tu`` volts per second, then clips
+to ``±Vcspf_up``. When a current reaches ``c_cur_max`` times its limit,
+voltage in the direction that would increase |I| is set to zero.
 
 VS1 is one supply shared by PF2–PF5 (circuits 7–10, indices 6–9). Its voltage
 is added with signs − − + +, the ``wz1`` row in ``t15_2.c``. The twelve circuit
@@ -45,10 +46,11 @@ class PowerSupply:
         if cmd.size < 13:
             cmd = np.pad(cmd, (0, 13 - cmd.size))
         dt = max(float(dt), 0.0)
-        a = 1.0 - np.exp(-dt / max(float(self.Tu), 1e-4))
-        self.v = self.v + a * (cmd[:13] - self.v)
         vmax = np.asarray(self.v_max, dtype=np.float64)
-        self.v = np.clip(self.v, -vmax, vmax)
+        # '<S8>/2' and '<S8>/Divide1': the slew ceiling is 2*Vcspf_up/Tu.
+        rate = 2.0 * vmax / max(float(self.Tu), 1.0e-6)
+        delta = np.clip(cmd[:13] - self.v, -rate * dt, rate * dt)
+        self.v = np.clip(self.v + delta, -vmax, vmax)
         # Per-turn current of the eleven poloidal circuits.
         turns = np.maximum(np.asarray(self.turns[:11], dtype=np.float64), 1.0)
         i_turn = np.asarray(i_Aturns[:11], dtype=np.float64) / turns

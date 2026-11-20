@@ -345,9 +345,9 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None, curr=No
             c_cur_max=float(sc.c_cur_max),
             Tu=float(sc.tu_s),
         )
-    v0 = np.asarray(drive.feedforward_volts(float(t_v[0]) * 1.0e3), dtype=np.float64)
+    # The supply memory starts at 0. The first recorded CS1 voltage is one
+    # slew step of 2*Vcspf_up/Tu per controller call, not the volt.dat value.
     supply.v = np.zeros(13, dtype=np.float64)
-    supply.v[2:2 + n_coil] = v0[:n_coil]
     rows = [I.copy()]
     for k_step, t_next in enumerate(np.asarray(t_v, dtype=np.float64)[1:]):
         # pfres.dat is the single-turn resistance. gen adds it after the
@@ -360,10 +360,6 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None, curr=No
         else:
             row = np.asarray(sc.pfres_ohm(float(t_next)), dtype=np.float64).ravel()
         R_e[:n_res] = R_e[:n_res] + row[:n_res]
-        if k_step == 0:
-            # First gen() stores the currents and returns. The circuit does not step.
-            rows.append(np.asarray(I, dtype=np.float64).copy())
-            continue
         winding = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)
         cmd = np.zeros(13, dtype=np.float64)
         cmd[2:2 + n_coil] = winding[:n_coil]
@@ -375,6 +371,11 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None, curr=No
                 curr, I[:n_coil], i_ref, turns,
             )[:n_coil]
         lagged = supply.step(cmd, I[:n_coil], float(dt))
+        if k_step == 0:
+            # First gen() stores the currents and returns. The supply memory
+            # has already moved; the circuit current does not.
+            rows.append(np.asarray(I, dtype=np.float64).copy())
+            continue
         winding = np.asarray(lagged[:n_coil], dtype=np.float64)
         V = np.zeros(n_e, dtype=np.float64)
         n_turn = np.asarray(turns, dtype=np.float64)
