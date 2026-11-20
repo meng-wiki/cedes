@@ -114,3 +114,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-tpl.png`，history 在 `runs/dina-align-3s-tpl/history.csv`。代码 `393f603`。1.236 s 的 Ip 相对误差是 0.540，超过 0.5，积分停住。末行 Ip = 64035 A，参考 139273 A，Rmin = 5.482 m，Rmax = 6.067 m，kappa = 0.747，z_cur = 0 m。
 
 四个有参考量的时间平均相对误差：Ip 0.063，Rmin 0.091，Rmax 0.079，kappa 0.162。四者平均 0.099。1.200 s 的 R 是 5.029–6.190 m，kappa 0.714，z_cur 是 0，和 98bdbd5 的面一样。psep 没有再改。Ip 先升过参考，再收到 64 kA，参考在往上走。z_cur 没有 Z 参考，交接后是 0。没有进 10 s。
+
+## psep 取回升前极小里最小的 ψ 之后
+
+图是 `dina-align-3s-pmin.png`，history 在 `runs/dina-align-3s-pmin/history.csv`。代码 `70c84a7`。积分跑到 3.000 s。Ip 相对误差最大是 0.012，在 1.202 s，没有超过 0.5，没有早停。末行 Ip = 1350000 A，参考 1350000 A，Rmin = 5.578 m，Rmax = 8.242 m，kappa = 2.417，z_cur = −1.500 m。
+
+四个有参考量的时间平均相对误差：Ip 0.0005，Rmin 0.201，Rmax 0.054，kappa 1.266。四者平均 0.380。1.200 s 的 R 是 4.161–6.407 m，kappa 2.845，z_cur 是 1.532 m，Ip = 101000 A，参考 100000 A。圆盘是 R = 4.280–7.480 m、kappa 1、z = 0。Ip 跟着 scr 从 101 kA 升到 1.350 MA。z_cur 没有 Z 参考，末端是 −1.500 m。四者平均是 0.380，没有进 10 s。
