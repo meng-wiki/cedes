@@ -1883,15 +1883,19 @@ def _profiles_after_equilibrium(ctx, state, ev):
                 or float(np.nanmax(ti_prof)) > 1.0e6
             )
         )
-        if not runaway:
+        # ptoke0 does not read ppx. pp_calc runs after the first ptoke1,
+        # so a disk step must not hand its pair to that ptoke1.
+        if (not runaway) and float(ctx.t_next) > 1200.0:
             pp, pff, poa = profiles_from_equilibrium(
                 np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
                 float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
                 np.asarray(pre["geo"].s), te_prof, ti_prof,
                 np.asarray(pre["kin"]["ne"]),
             )
+            # pp_calc is for the next time step. This step's later ptoke1
+            # calls keep the pair already multiplied by al1.
             held = dict(updated.get("dina_eq") or {})
-            held.update(pp=pp, pff=pff, poa=poa)
+            held.update(pp_next=pp, pff_next=pff, poa_next=poa)
             updated["dina_eq"] = held
     except Exception:
         pass
@@ -2359,7 +2363,11 @@ def _finish(ctx, state, ev, outer, mix):
         if eq.get("eu_cm") is not None and np.isfinite(float(eq["eu_cm"])):
             new.dina_eu_cm = float(eq["eu_cm"])
             new.dina_elong = float(eq.get("elong", 1.0))
-        if eq.get("pp") is not None:
+        if eq.get("pp_next") is not None:
+            new.dina_pp = np.asarray(eq["pp_next"])
+            new.dina_pff = np.asarray(eq["pff_next"])
+            new.dina_poa = np.asarray(eq["poa_next"])
+        elif eq.get("pp") is not None:
             new.dina_pp = np.asarray(eq["pp"])
             new.dina_pff = np.asarray(eq["pff"])
             new.dina_poa = np.asarray(eq["poa"])
