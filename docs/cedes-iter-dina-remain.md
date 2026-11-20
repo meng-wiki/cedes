@@ -415,3 +415,9 @@ history 的 Ip 是进入这一步的 tpl 经 `al1 = tpl/TOK` 拉成的柱电流�
 主循环在步首 `t_s` 把 tpl 设成 `_upstream_tpl_A(t_s + dt)`。1.100 s 这一步的步末是 1.102 s，`k = 2`，tpl = 3000 A。DINA 的 evolution 在 1.100 s 和 1.102 s 都是 1000 A，1.104 s 才是 3000 A，之后每 2 ms 加 2 kA，1.200 s 是 99000 A，1.202 s 是 101000 A。用步末时刻查这张表，写出的电流比 DINA 同一时刻早一拍。
 
 改成按步首查表，步首等于 1.200 s 的那一步仍取表里的 101 kA。写出的 1.102 s 是 1000 A，1.200 s 是 99000 A，1.202 s 是 101000 A。1.202 s 之后不再用这张表，tpl 交给 `tpl_cal`。不改 `_dina_energy`，不加钳位，电压仍是 `_mode_b_voltages`。
+
+`0f8ad7c` 从 t = 0 跑 1.5 s，目录 `runs/dina-align-1p5-ramp`。1.200 s 及以前每一拍的 Ip 和圆盘都和 DINA 相同：1.196 s 是 95000 A，1.198 s 是 97000 A，1.200 s 是 99000 A，R = 5.640–6.760 m，kappa = 1，z_cur = 0。1.206 s 早停。CEDES 的 Ip = 192732 A，R = 4.404–6.731 m，kappa = 0.781，z_cur = −1.155 m。DINA 同一时刻是 106283 A，xleft = 4.125 m，xright = 7.711 m，elong = 1.043，z_cur = −0.00075 m。`|Ip − DINA Ip| / DINA Ip = 0.813`。
+
+1.202 s 写出的仍是 101000 A，和 DINA 相同。这一步第一次 `separatrix1` 落在内限制器：rsep = 410.53 cm，zsep = −37.65 cm，磁轴仍是 (620 cm, 0)，`eu` = 112 cm。DINA 这一时刻的 rsep 也是 410.53 cm。这一次的折线是 R = 414–740 cm、Z = −187–174 cm，941 个格点，就是限制器上的那一柱。同一步的 `it1` 循环没有在这里停下。进入这次平衡的 `pp`、`pff` 不是初值 `1e-10`。返回的 info 不带这两个数组，`state.dina_pp` 一直是空的，每一次自由边界都改走 `_profiles_on_grid`。第一次的 `al1 = tpl/TOK` 是 −1.89×10⁻¹⁴，按这个比例放进求解的柱电流几乎是 0。后面的调用把折线收到大约 30 个格点、R = 600–675 cm。history 写的是最后这一条：1.202 s 的 R = 5.995–6.703 m，kappa = 0.817。这一步结束时的 `tpl_tor` 是 148 kA，所以 1.204 s 的柱电流是 148048 A，1.206 s 是 192732 A。DINA 的分界面留在 4.125–7.65 m，Ip 仍是 101000 A，到 1.206 s 才是 106283 A。
+
+DINA 在第一次自由边界的 `ptoke1` 循环里用的还是初值 `ppx = pffx = 1e-10`。`pp_calc` 在 `n_matlab_kav.f` 里排在这轮平衡之后。`pp` 还没有存下来时，CEDES 不该改用 `_profiles_on_grid`。改回长度 32 的 `1e-10`，并把乘过 `al1` 的 `pp`、`pff`、`poa` 放进返回的 info。同一步里下一次 `ptoke1` 用这一对。不改 `_dina_energy`，不加钳位，电压仍是 `_mode_b_voltages`。

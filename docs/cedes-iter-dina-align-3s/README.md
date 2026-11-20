@@ -158,3 +158,7 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 ## 早停改成对 DINA 的 Ip 之后
 
 图是 `dina-align-1p5-ctrl.png`，history 在 `runs/dina-align-1p5-ctrl/history.csv`。代码 `f7aaaae`。目标是 1.5 s。1.102 s 的 Ip 相对 DINA 是 2.0，超过 0.5，积分停住。末行 Ip = 3000 A，DINA = 1000 A，Rmin = 5.640 m，Rmax = 6.760 m，kappa = 1，z_cur = 0。四项时间平均相对误差：Ip 2.0，Rmin 0，Rmax 0，kappa 0。没有进 3 s。
+
+## 击穿电流按步首对齐之后
+
+图是 `dina-align-1p5-ramp.png`，history 在 `runs/dina-align-1p5-ramp/history.csv`。代码 `0f8ad7c`。目标是 1.5 s。1.200 s 及以前的 Ip 和圆盘与 DINA 逐拍相同。1.206 s 的 Ip 相对 DINA 是 0.813，超过 0.5，积分停住。末行 Ip = 192732 A，DINA = 106283 A，Rmin = 4.404 m，Rmax = 6.731 m，kappa = 0.781，z_cur = −1.155 m。DINA 同一时刻是 R = 4.125–7.711 m，elong = 1.043，z_cur = −0.00075 m。四项时间平均相对误差：Ip 0.0241，Rmin 0.0184，Rmax 0.0070，kappa 0.0151。早停，没有跑满 1.5 s，没有进 3 s。
