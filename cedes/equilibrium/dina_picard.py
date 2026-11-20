@@ -1298,13 +1298,14 @@ def _limiter_contact_max(psi, R, Z, wall_r, wall_z, r_sep, z_sep):
 
 
 def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta0):
-    """``separatrix1``: the smallest ψ among the samples just before ψ rises.
+    """``separatrix1``: the ψ minimum on the way from the disk edge to the wall.
 
-    Each ray starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. The
-    sample before ψ rises is a candidate. ``psep`` is the smallest of those
-    values. A ray that is still falling at the disk edge keeps walking. Only
-    the shortest limiter ray, if ψ is still falling when it meets the wall,
-    contributes the contact value. Other rays do not write their wall ψ.
+    The walk starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. While ψ
+    falls, it continues. The sample before ψ rises is the minimum on that ray.
+    A ray that is still falling when it meets the limiter contributes the wall
+    value. ``psep`` is that minimum, not the shortest-ray wall value. A point
+    that lands on the limiter then takes the maximum ψ on the neighbouring
+    limiter segment.
     """
     n = int(np.asarray(t_lim).size)
     th = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
@@ -1312,9 +1313,14 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
     dpo = 0.1 * float(delta0)
     if dpo <= 0.0:
         dpo = 1.0e-4 * float(eu)
+    p_min = -1.0e14
+    r_sep = float(r_a)
+    z_sep = float(z_a)
+    touched = False
+    found = False
     i3 = int(np.argmin(np.where(valid, t_lim, np.inf))) if np.any(valid) else 0
-    best = None
-    for i in range(n):
+    for i in (np.arange(n) + i3) % n:
+        i = int(i)
         if not valid[i]:
             continue
         pom = float(t_lim[i])
@@ -1343,32 +1349,38 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
             if ps > ps0:
                 klm = 0
             if klm == 1:
-                # Still falling at the wall. Only the shortest ray records it.
-                if i == i3 and ps0 < 1.0e18:
-                    hit = (re, ze, ps)
+                if ps >= p_min:
+                    hit = (re, ze, ps, True)
+                break
+            if ps < p_min:
                 break
             if ps < ps0:
                 continue
             if ps0 < 1.0e18:
-                hit = (re0, ze0, float(ps0))
+                hit = (re0, ze0, float(ps0), False)
             break
         if hit is None:
             continue
-        if best is None or hit[2] < best[2]:
-            best = hit
-    if best is None:
+        r_sep, z_sep, p_min, touched = hit
+        found = True
+    if not found or p_min <= -1.0e13:
         return float("nan"), float("nan"), float("nan")
-    return float(best[2]), float(best[0]), float(best[1])
+    if touched:
+        p_lim, r_lim, z_lim = _limiter_contact_max(
+            psi, R, Z, wall_r, wall_z, r_sep, z_sep,
+        )
+        if np.isfinite(p_lim) and p_lim > p_min:
+            return float(p_lim), float(r_lim), float(z_lim)
+    return float(p_min), float(r_sep), float(z_sep)
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
-    """Iso-ψ polyline of the smallest pre-rise candidate, and the current inside it.
+    """Iso-ψ polyline of the ray minimum, and the current inside it.
 
-    ``separatrix1`` walks out from ``0.5*eu``. The sample before ψ rises is a
-    candidate, and ``psep`` is the smallest of those. ``pbound`` is ``5e-3`` of
-    the way from that value back toward the axis. ``bound_coor`` walks that
-    contour. Only the shortest limiter ray contributes a contact value, and
-    only when ψ is still falling there.
+    ``separatrix1`` sets ``psep`` where ψ stops falling between the disk edge
+    and the limiter. ``pbound`` is ``5e-3`` of the way from that value back
+    toward the axis. ``bound_coor`` walks that contour. The limiter value is
+    used only when ψ is still falling at the wall.
     """
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
