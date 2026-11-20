@@ -1696,16 +1696,27 @@ def _dina_diffusion(ctx, state, ev, pre):
     if pll_now is None:
         held = getattr(state, "dina_pll", None)
         pll_now = None if held is None else float(held)
-    psi_ext = getattr(out, "psi_ext", None)
-    if psi_ext is None:
-        psi_ext = np.asarray(out.psi) - np.asarray(out.psi_pl)
-    fdd = fdd_of_boundary(
-        np.asarray(psi_ext), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-        bound_R, bound_Z,
-    )
-    # tpl_cal: udd = -(fdd-fdd0)/(tay*100). fdd is this step's mean of psext
-    # on xbound. fdd0 is the copy time_step made from the previous step's fdd.
-    fdd0 = getattr(state, "dina_fdd0", None)
+    # pl_integ: fdd = 2π * boxda mean of psext on this xbound. psext is
+    # PF·FLUXARR + tcam·vesarr, the conductor field only.
+    # tpl_cal writes udd = -(fdd-fdd0)/(tay*100) and does not average
+    # udd_ex with the previous beat. time_step's fdd0 is that same mean
+    # from the currents before this gen. DINA's xbound moves by centimetres,
+    # so the subtraction is the change of the conductor field over tay.
+    # A stored fdd0 was sampled on the previous polyline; when that line
+    # jumps by decimetres the geometry change enters udd (43 V, then 2.5 V).
+    na = _n_active(ctx.tables)
+    R_ax = np.asarray(ctx.tables.R)
+    Z_ax = np.asarray(ctx.tables.Z)
+    I_now = np.asarray(state.I_e, dtype=np.float64)
+    psi_now = np.asarray(_external_flux_jit(ctx.tables, I_now[:na], I_now[na:]))
+    fdd = fdd_of_boundary(psi_now, R_ax, Z_ax, bound_R, bound_Z)
+    I_prev = getattr(ctx, "dina_I_step", None)
+    fdd0 = None
+    if I_prev is not None:
+        I_prev = np.asarray(I_prev, dtype=np.float64)
+        if I_prev.shape == I_now.shape:
+            psi_prev = np.asarray(_external_flux_jit(ctx.tables, I_prev[:na], I_prev[na:]))
+            fdd0 = fdd_of_boundary(psi_prev, R_ax, Z_ax, bound_R, bound_Z)
     if fdd is None or fdd0 is None or not np.isfinite(float(fdd)) or not np.isfinite(float(fdd0)):
         udd = 0.0
     else:
@@ -1771,7 +1782,9 @@ def _dina_diffusion(ctx, state, ev, pre):
         print(
             f"tpl-terms t={t_s:.3f} pll={float(pll_now or float('nan')):.6g} pll0={float(pll0_use):.6g} "
             f"udd={float(udd):.6g} U={u_edge:.6g} UDM={udm:.6g} dext={dext:.6g} "
-            f"phi={phi:.6g} tpl={float(diff.get('tpl_kA', float('nan'))):.6g}",
+            f"phi={phi:.6g} tpl={float(diff.get('tpl_kA', float('nan'))):.6g} "
+            f"fdd={float(fdd) if fdd is not None else float('nan'):.8g} "
+            f"fdd0={float(fdd0) if fdd0 is not None else float('nan'):.8g}",
             flush=True,
         )
     diff["fdd_line"] = (np.asarray(bound_R, dtype=np.float64).copy(),
