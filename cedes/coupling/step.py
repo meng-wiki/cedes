@@ -382,11 +382,6 @@ def _dina_cycle(ctx, state, extrapolate):
     from cedes.equilibrium.dina_picard import BRAD_DECAY, EPS2, NEXT2
 
     saved = _dina_snapshot(state)
-    # The beat after the skipped tpl_cal has already consumed the held
-    # pre-gen currents. Drop them before this step's own gen.
-    if getattr(ctx, "dina_fdd_hold_used", False):
-        ctx.dina_fdd_hold = None
-        ctx.dina_fdd_hold_used = False
     # gen() multiplies a_gen by t_gen0, the current at the start of this
     # step. time_gen copies t_gen onto t_gen0 only after the step. The
     # passes inside this step must not each take another Euler step.
@@ -1724,20 +1719,22 @@ def _dina_diffusion(ctx, state, ev, pre):
     Z_ax = np.asarray(ctx.tables.Z)
     I_now = np.asarray(state.I_e, dtype=np.float64)
     I_prev = getattr(ctx, "dina_I_step", None)
-    hold = getattr(ctx, "dina_fdd_hold", None)
+    hold = getattr(state, "dina_fdd_hold", None)
     # neq0 pl_integ writes fdd = 2*pi*fpl before gen on the first free-boundary
     # step (n_matlab_kav.f ptoke1, then gen, then time_step's fdd0=fdd, return
     # with no tpl_cal). The next tpl_cal therefore subtracts those pre-gen
     # currents from the currents that gen left, which are this step's start.
     # The currents published with the 1.204 record are one gen later and only
-    # account for about 1600 of the recorded 5742 drop.
+    # account for about 1600 of the recorded 5742 drop. The hold lives on the
+    # state: each advance builds a new ctx.
+    hold_used = False
     if hold is not None and getattr(state, "dina_tpl_ready", False) and I_prev is not None:
         hold_a = np.asarray(hold, dtype=np.float64)
         prev_a = np.asarray(I_prev, dtype=np.float64)
         if hold_a.shape == prev_a.shape == I_now.shape:
             I_now = prev_a
             I_prev = hold_a
-            ctx.dina_fdd_hold_used = True
+            hold_used = True
     psi_now = np.asarray(_external_flux_jit(ctx.tables, I_now[:na], I_now[na:]))
     fdd = fdd_of_boundary(psi_now, R_ax, Z_ax, bound_R, bound_Z)
     fdd0 = None
@@ -1758,8 +1755,9 @@ def _dina_diffusion(ctx, state, ev, pre):
     # next al1 then scales the column to a ψ this step never publishes.
     if not getattr(state, "dina_tpl_ready", False):
         # Keep the currents pl_integ actually used. The next tpl_cal reads them.
+        held_I = None
         if I_prev is not None and np.asarray(I_prev).shape == I_now.shape:
-            ctx.dina_fdd_hold = np.array(I_prev, dtype=np.float64, copy=True)
+            held_I = np.array(I_prev, dtype=np.float64, copy=True)
         u = np.asarray(state.u, dtype=np.float64)
         return u, {
             "u_rho": u,
@@ -1772,6 +1770,7 @@ def _dina_diffusion(ctx, state, ev, pre):
             "fdd_line": (np.asarray(bound_R, dtype=np.float64).copy(),
                          np.asarray(bound_Z, dtype=np.float64).copy()),
             "tpl_ready": True,
+            "fdd_hold": held_I,
         }
     pll0_use = pll_now if _dina_prev_pll(state) is None else _dina_prev_pll(state)
     tpl0_use = _dina_prev_tpl(state, tpl_kA)
@@ -1805,6 +1804,8 @@ def _dina_diffusion(ctx, state, ev, pre):
     diff["ntay_next"] = ntay + 1
     diff["fdd"] = None if fdd is None else float(fdd)
     diff["udd"] = float(udd)
+    if hold_used:
+        diff["fdd_hold_used"] = True
     t_s = float(ctx.t_next) * 1.0e-3
     if 1.200 <= t_s <= 1.220:
         u_edge = float(diff.get("u_edge", float("nan")))
@@ -2424,6 +2425,12 @@ def _finish(ctx, state, ev, outer, mix):
             new.dina_tpl0 = float(out.Ip) / 1.0e3
         if dina.get("tpl_ready") or getattr(state, "dina_tpl_ready", False):
             new.dina_tpl_ready = True
+        if dina.get("fdd_hold_used"):
+            new.dina_fdd_hold = None
+        elif dina.get("fdd_hold") is not None:
+            new.dina_fdd_hold = np.array(dina["fdd_hold"], copy=True)
+        elif getattr(state, "dina_fdd_hold", None) is not None:
+            new.dina_fdd_hold = np.array(state.dina_fdd_hold, copy=True)
         if dina.get("fdd") is not None and np.isfinite(float(dina["fdd"])):
             new.dina_fdd0 = float(dina["fdd"])
         if dina.get("fdd_line") is not None:
