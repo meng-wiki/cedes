@@ -120,3 +120,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-pmin.png`，history 在 `runs/dina-align-3s-pmin/history.csv`。代码 `70c84a7`。积分跑到 3.000 s。Ip 相对误差最大是 0.012，在 1.202 s，没有超过 0.5，没有早停。末行 Ip = 1350000 A，参考 1350000 A，Rmin = 5.578 m，Rmax = 8.242 m，kappa = 2.417，z_cur = −1.500 m。
 
 四个有参考量的时间平均相对误差：Ip 0.0005，Rmin 0.201，Rmax 0.054，kappa 1.266。四者平均 0.380。1.200 s 的 R 是 4.161–6.407 m，kappa 2.845，z_cur 是 1.532 m，Ip = 101000 A，参考 100000 A。圆盘是 R = 4.280–7.480 m、kappa 1、z = 0。Ip 跟着 scr 从 101 kA 升到 1.350 MA。z_cur 没有 Z 参考，末端是 −1.500 m。四者平均是 0.380，没有进 10 s。
+
+## separatrix1 的最高极小、同一柱的 z_cur 之后
+
+图是 `dina-align-3s-col.png`，history 在 `runs/dina-align-3s-col/history.csv`。代码 `d79df29`。积分跑到 3.000 s。Ip 相对误差最大是 0.012，在 1.202 s，没有超过 0.5，没有早停。末行 Ip = 1350000 A，参考 1350000 A，Rmin = 4.152 m，Rmax = 7.755 m，kappa = 1.033，z_cur = 0。
+
+四个有参考量的时间平均相对误差：Ip 0.0005，Rmin 0.0138，Rmax 0.0046，kappa 0.0484。四者平均 0.0168。1.200 s 的 R 是 4.113–7.259 m，kappa 1.209，z_cur 是 −4.2×10⁻⁵ m，Ip = 101000 A，参考 100000 A。圆盘是 R = 4.280–7.480 m、kappa 1、z = 0。Te0 最高 1441 eV。z_cur 没有 Z 参考。四者平均低于 0.05，这一轮没有进 10 s。
