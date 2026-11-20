@@ -154,3 +154,7 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 ## tpl 交给下一步之后
 
 图是 `dina-align-1p5-stages.png`，history 在 `runs/dina-align-1p5-stages/history.csv`。代码 `c064c87`。目标是 1.5 s。1.208 s 的 Ip 相对误差是 0.798，超过 0.5，积分停住。末行 Ip = 21924 A，参考 108727 A，Rmin = 5.856 m，Rmax = 7.270 m，kappa = 0.861，z_cur = 0.0006 m。1.200 s CEDES 仍是圆盘：Ip = 101000 A，R = 5.640–6.760 m，kappa = 1，z_cur = 0。同一时刻 DINA 的 Ip = 99000 A，R 相同，elong = 1，z_cur = 0。1.204 s 的柱电流升到 140945 A，随后掉到 1.208 s 的 21924 A。没有进更长的模拟。
+
+## 早停改成对 DINA 的 Ip 之后
+
+图是 `dina-align-1p5-ctrl.png`，history 在 `runs/dina-align-1p5-ctrl/history.csv`。代码 `f7aaaae`。目标是 1.5 s。1.102 s 的 Ip 相对 DINA 是 2.0，超过 0.5，积分停住。末行 Ip = 3000 A，DINA = 1000 A，Rmin = 5.640 m，Rmax = 6.760 m，kappa = 1，z_cur = 0。四项时间平均相对误差：Ip 2.0，Rmin 0，Rmax 0，kappa 0。没有进 3 s。

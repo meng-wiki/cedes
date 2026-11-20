@@ -409,3 +409,9 @@ history 的 Ip 是进入这一步的 tpl 经 `al1 = tpl/TOK` 拉成的柱电流�
 早停这一次比的是 `scr_data` 的 `sc.ip_A`。1.208 s 写出的参考 108727 A 是这一列，不是 DINA 的 110945 A。早停改成 `|Ip − DINA Ip| / max(|DINA Ip|, 1 A) > 0.5`。DINA 的 Ip 用 `d15ma_flattop660_vsg025_zhold_vs1_ipint` 的 `evolution_summary.csv` 里同一时刻的 `ip_A`。
 
 要改的是 `picard`：控制点固定为进入自由边界时的 `(rref, zref)`，每次迭代都在这个点上加已存虚拟场并调用 `hold_axis`，返回的 `rref_cm` 仍是这个点，磁轴单独交给边界和 `R_A`。`eu`、`elong` 只在这次平衡结束时按最终折线更新，同一次搜索仍用进入平衡的值。`plasma_boundary` 的折线从离 `(rsep, zsep)` 最近的交点起链。`iter_discharge` 的早停改成对 DINA 的 `ip_A`。不改 `_dina_energy`，不加钳位，电压仍是 `_mode_b_voltages`。
+
+`f7aaaae` 把早停改成对 DINA evolution 的 `ip_A`，并从 t = 0 跑 1.5 s，目录 `runs/dina-align-1p5-ctrl`。第一步圆盘写在 1.102 s：CEDES 的 Ip = 3000 A，R = 5.640–6.760 m，kappa = 1，z_cur = 0。DINA 同一时刻的 Ip = 1000 A，R 相同，elong = 1，z_cur = 0。`|3000 − 1000| / 1000 = 2`，大于 0.5，停在这一步。Rmin、Rmax、kappa 的相对误差是 0。控制点那次改动还没有走到 1.202 s。
+
+主循环在步首 `t_s` 把 tpl 设成 `_upstream_tpl_A(t_s + dt)`。1.100 s 这一步的步末是 1.102 s，`k = 2`，tpl = 3000 A。DINA 的 evolution 在 1.100 s 和 1.102 s 都是 1000 A，1.104 s 才是 3000 A，之后每 2 ms 加 2 kA，1.200 s 是 99000 A，1.202 s 是 101000 A。用步末时刻查这张表，写出的电流比 DINA 同一时刻早一拍。
+
+改成按步首查表，步首等于 1.200 s 的那一步仍取表里的 101 kA。写出的 1.102 s 是 1000 A，1.200 s 是 99000 A，1.202 s 是 101000 A。1.202 s 之后不再用这张表，tpl 交给 `tpl_cal`。不改 `_dina_energy`，不加钳位，电压仍是 `_mode_b_voltages`。
