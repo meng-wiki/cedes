@@ -370,15 +370,15 @@ def _ptoke0_start(tables_j, I, zd, F_edge, sign, t_ms, ip_A, t_2d_ms, te_edge, e
     # The stored flux stays the disk. The ρ mesh is the geometric circle, not an iso-psi.
     R = np.asarray(tables_j.R, dtype=np.float64)
     Z = np.asarray(tables_j.Z, dtype=np.float64)
-    circle = 1.0 - (np.hypot(R[:, None] - 5.88, Z[None, :]) / 1.60) ** 2
+    circle = 1.0 - (np.hypot(R[:, None] - 6.20, Z[None, :]) / 0.56) ** 2
     geo0 = geometry_from_equilibrium(
-        jnp.asarray(circle), tables_j.R, tables_j.Z, 5.88, 0.0, 1.0, 0.0, False, prof, 1.0,
+        jnp.asarray(circle), tables_j.R, tables_j.Z, 6.20, 0.0, 1.0, 0.0, False, prof, 1.0,
     )
     # _build_state traces eq.psi. Keep that trace on the circle; psi_pl stays the disk.
     eq.psi = circle
     eq.psi_A = 1.0
     eq.psi_B = 0.0
-    eq.R_A = 5.88
+    eq.R_A = 6.20
     eq.Z_A = 0.0
     eq.diverted = False
     eq.psi_pl = disk_pl

@@ -1212,7 +1212,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         R = np.asarray(tables.R, dtype=np.float64)
         Z = np.asarray(tables.Z, dtype=np.float64)
         RR, ZZ = np.meshgrid(R, Z, indexing="ij")
-        psi = 1.0 - (np.hypot(RR - 5.88, ZZ) / 1.60) ** 2
+        psi = 1.0 - (np.hypot(RR - 6.20, ZZ) / 0.56) ** 2
     pin = getattr(ctx, "lim_pin", None)
     if pin is None:
         loc = jax.device_get(_locate_jit(jnp.asarray(psi), tables, sign))
@@ -2232,9 +2232,9 @@ def _finish(ctx, state, ev, outer, mix):
     info = ev.get("dina_eq") or {}
     if info.get("kind") == "disk":
         shape = {
-            "R_in": 5.88 - 1.60, "R_out": 5.88 + 1.60, "a": 1.60,
-            "R_geo": 5.88, "kappa": 1.0, "delta_u": 0.0, "delta_l": 0.0,
-            "Z_min": -1.60, "Z_max": 1.60,
+            "R_in": 6.20 - 0.56, "R_out": 6.20 + 0.56, "a": 0.56,
+            "R_geo": 6.20, "kappa": 1.0, "delta_u": 0.0, "delta_l": 0.0,
+            "Z_min": -0.56, "Z_max": 0.56,
         }
     else:
         line = getattr(out, "report_line", None)

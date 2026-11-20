@@ -45,6 +45,12 @@ CM_PER_M = 100.0
 R0_DISK_CM = 588.0
 Z0_DISK_CM = 0.0
 EU_CM = 160.0
+# Breakdown signals written to evolution until 1.200 s. dop_pet sets
+# xleft = rmag - 0.5*eu. The free-boundary search still uses EU_CM.
+BREAK_R_CM = 620.0
+BREAK_Z_CM = 0.0
+BREAK_EU_CM = 112.0
+BREAK_A_CM = 56.0
 RS0_CM = 620.0
 # equil2 initialises eps2 = 1e-5. The Picard caps in n_matlab_kav.f are 100 and 200.
 EPS2 = 1.0e-5
@@ -1655,8 +1661,8 @@ def equilibrium_si(
     tpl = float(ip_A) / 1.0e3
     free = float(t_s) >= T_EQ_S
     if not free:
-        state = disk(R, Z, psi_ext, tpl)
-        f_scaled, _al1 = disk_current(R, Z, tpl)
+        state = disk(R, Z, psi_ext, tpl, r0=BREAK_R_CM, z0=BREAK_Z_CM, eu=BREAK_A_CM)
+        f_scaled, _al1 = disk_current(R, Z, tpl, BREAK_R_CM, BREAK_Z_CM, BREAK_A_CM)
     else:
         if pp is None or pff is None or poa is None:
             pp, pff, poa = _profiles_on_grid(
@@ -1798,8 +1804,8 @@ def _fallback_axis(total_si, R, Z, sign, kind):
     if kind == "disk":
         # The coil flux hides the disk. The axis is the ptoke0 centre, not the
         # maximum of the total field.
-        i = int(np.argmin(np.abs(np.asarray(R) - R0_DISK_CM / 100.0)))
-        j = int(np.argmin(np.abs(np.asarray(Z) - Z0_DISK_CM / 100.0)))
+        i = int(np.argmin(np.abs(np.asarray(R) - BREAK_R_CM / 100.0)))
+        j = int(np.argmin(np.abs(np.asarray(Z) - BREAK_Z_CM / 100.0)))
         idx = (i, j)
     else:
         score = float(sign) * np.asarray(total_si)
@@ -1809,10 +1815,10 @@ def _fallback_axis(total_si, R, Z, sign, kind):
     if kind == "disk":
         rr = R[:, None] * CM_PER_M
         zz = Z[None, :] * CM_PER_M
-        mask = np.hypot(rr - R0_DISK_CM, zz - Z0_DISK_CM) <= EU_CM
+        mask = np.hypot(rr - BREAK_R_CM, zz - BREAK_Z_CM) <= BREAK_A_CM
         # ptoke0's boundary is the circle, not the corner of the grid.
-        i_b = int(np.argmin(np.abs(np.asarray(R) - (R0_DISK_CM + EU_CM) / 100.0)))
-        j_b = int(np.argmin(np.abs(np.asarray(Z) - Z0_DISK_CM / 100.0)))
+        i_b = int(np.argmin(np.abs(np.asarray(R) - (BREAK_R_CM + BREAK_A_CM) / 100.0)))
+        j_b = int(np.argmin(np.abs(np.asarray(Z) - BREAK_Z_CM / 100.0)))
         psi_b = float(total_si[i_b, j_b])
     else:
         mask[idx] = True
@@ -1821,15 +1827,15 @@ def _fallback_axis(total_si, R, Z, sign, kind):
     psi_n = np.zeros_like(total_si)
     if abs(span) > 1.0e-12:
         psi_n = np.clip((psi_a - total_si) / span, 0.0, 1.0)
-    r_a = R0_DISK_CM / 100.0 if kind == "disk" else float(R[idx[0]])
-    z_a = Z0_DISK_CM / 100.0 if kind == "disk" else float(Z[idx[1]])
+    r_a = BREAK_R_CM / 100.0 if kind == "disk" else float(R[idx[0]])
+    z_a = BREAK_Z_CM / 100.0 if kind == "disk" else float(Z[idx[1]])
     return {
         "R_A": r_a, "Z_A": z_a,
         "psi_A": psi_a, "psi_B": psi_b,
         "diverted": False, "mask": mask, "psiN": psi_n,
         "x_points": np.zeros((4, 3)), "has_axis": True,
-        "rsep_m": (R0_DISK_CM + EU_CM) / CM_PER_M if kind == "disk" else float("nan"),
-        "zsep_m": Z0_DISK_CM / CM_PER_M if kind == "disk" else float("nan"),
+        "rsep_m": (BREAK_R_CM + BREAK_A_CM) / CM_PER_M if kind == "disk" else float("nan"),
+        "zsep_m": BREAK_Z_CM / CM_PER_M if kind == "disk" else float("nan"),
     }
 
 
