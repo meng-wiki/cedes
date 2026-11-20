@@ -1771,6 +1771,18 @@ def _dina_diffusion(ctx, state, ev, pre):
     diff["ntay_next"] = ntay + 1
     diff["fdd"] = None if fdd is None else float(fdd)
     diff["udd"] = float(udd)
+    t_s = float(ctx.t_next) * 1.0e-3
+    if 1.200 <= t_s <= 1.220:
+        u_edge = float(diff.get("u_edge", float("nan")))
+        udm = float(diff.get("udm", float("nan")))
+        dext = float(udd) * float(ctx.dt_ms) * 100.0
+        phi = abs(u_edge) / (abs(u_edge) + udm) if np.isfinite(u_edge) and np.isfinite(udm) and (abs(u_edge) + udm) != 0.0 else float("nan")
+        print(
+            f"tpl-terms t={t_s:.3f} pll={float(pll_now or float('nan')):.6g} pll0={float(pll0_use):.6g} "
+            f"udd={float(udd):.6g} U={u_edge:.6g} UDM={udm:.6g} dext={dext:.6g} "
+            f"phi={phi:.6g} tpl={float(diff.get('tpl_kA', float('nan'))):.6g}",
+            flush=True,
+        )
     diff["fdd_line"] = (np.asarray(bound_R, dtype=np.float64).copy(),
                         np.asarray(bound_Z, dtype=np.float64).copy())
     u = np.asarray(diff["u_rho"], dtype=np.float64)

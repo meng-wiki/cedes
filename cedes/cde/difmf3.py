@@ -143,6 +143,7 @@ def _progp(a, b, c, teta, alf, fdm, zdm, udm, eps0=1.0e-8):
         raise FloatingPointError("progp edge")
     t[n - 1] = (zdm - z[n - 1]) / den_edge
     w[n - 1] = u[n - 1] * t[n - 1] + z[n - 1]
+    _progp.last_u = u
     for k in range(3, n + 1):
         i_f = n - k + 3
         ip = i_f - 1
@@ -273,6 +274,7 @@ def difmf1_edge(
         udm = 0.0
         zdm = float(tpl) * 4.0 * np.pi / (10.0 * f_n)
     dm_solved, wdm = _progp(a, b, c, teta, agk, fdm, zdm, udm)
+    u_edge = float(getattr(_progp, "last_u", np.zeros(n))[n - 1])
     # The copy in DIFMF_1 starts at i=2. dm0(1) stays the value map_ps stored.
     dm = np.array(dm0, copy=True)
     dm[1:] = dm_solved[1:]
@@ -285,6 +287,7 @@ def difmf1_edge(
         "tpl_kA": float(tpl_kA),
         "udm": float(udm),
         "zdm": float(zdm),
+        "u_edge": float(u_edge),
         "dm": dm,
     }
 
@@ -786,6 +789,8 @@ def evolve_dina(
     )
     out["tpl_kA"] = float(edge["tpl_kA"])
     out["psi_edge"] = float(edge["psi_n"])
+    out["udm"] = float(edge["udm"])
+    out["u_edge"] = float(edge["u_edge"])
     # DIFMF_1 writes dm0 from the same PROGP pass as WDM. That array, not the
     # DIFMF_3 difference, is what time_step copies into DMN and what the next
     # surfaces read. Stored dm0 stays SI.

@@ -1422,12 +1422,10 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign, eu=None, 
     closed = False
     for _try in range(10):
         pts = _inside_vessel(_level_crossings(psi, R, Z, aval), r_a, z_a, t, valid)
-        # bound_coor keeps fluxcont's first curve of this pbound, the one
-        # through the separatrix, then pomin. The crossing nearest the axis
-        # can be an inner island of the same ψ.
-        anchor_r = float(r_b) if np.isfinite(float(r_b)) else float(r_a)
-        anchor_z = float(z_b) if np.isfinite(float(z_b)) else float(z_a)
-        grown = _axis_chain(pts, anchor_r, anchor_z, delta0)
+        # sort starts curve 1 at the crossing nearest (r0, z0). bound_coor
+        # sets that point to the magnetic axis before fluxcont, then pomin.
+        # Starting at the separatrix contact follows the other ψ loop.
+        grown = _axis_chain(pts, float(r_a), float(z_a), delta0)
         if grown is not None:
             chain = grown
             psi_b = float(aval)
