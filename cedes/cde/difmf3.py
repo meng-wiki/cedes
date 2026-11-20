@@ -612,10 +612,73 @@ def ajf_weight(te, ne19, q, f, ha, dm0, dfmax, dfmax0, tay_ms, rs0, zeff, pfi, a
     return ajf, weight
 
 
+def _boxda(psi, r_axis, z_axis, r, z):
+    """``boxda`` value at one point. ``pl_integ`` samples ``pspl`` and ``psext`` with this.
+
+    The array is ``ψ(R, Z)``. Fortran stores the same field R-fast after the
+    transpose in ``pl_integ``, and ``boxda`` builds the bicubic from centred
+    differences of the four cell corners. A stencil that leaves the grid
+    returns NaN; the boundary mean skips that point.
+    """
+    dR = float(r_axis[1] - r_axis[0])
+    dZ = float(z_axis[1] - z_axis[0])
+    if dR == 0.0 or dZ == 0.0:
+        return float("nan")
+    # 1 + (x-x1)/dx, the Fortran 1-based cell index, then the lower corner.
+    ival = int((1.0 + 1.0e-14) * (1.0 + (float(r) - float(r_axis[0])) / dR))
+    jval = int((1.0 + 1.0e-14) * (1.0 + (float(z) - float(z_axis[0])) / dZ))
+    i0 = ival - 1
+    j0 = jval - 1
+    nr = int(r_axis.size)
+    nz = int(z_axis.size)
+    if i0 < 1 or i0 > nr - 3 or j0 < 1 or j0 > nz - 3:
+        return float("nan")
+    xp = (float(r) - float(r_axis[i0])) / dR
+    zp = (float(z) - float(z_axis[j0])) / dZ
+    # Corners in Fortran order: (i,j), (i,j+1), (i+1,j), (i+1,j+1).
+    corners = ((0, 0), (0, 1), (1, 0), (1, 1))
+    vat = np.zeros((4, 4))
+    for ii, (di, dj) in enumerate(corners):
+        ic = i0 + di
+        jc = j0 + dj
+        vat[0, ii] = psi[ic, jc] - psi[i0, j0]
+        vat[1, ii] = 0.5 * (psi[ic + 1, jc] - psi[ic - 1, jc])
+        vat[2, ii] = 0.5 * (psi[ic, jc + 1] - psi[ic, jc - 1])
+        vat[3, ii] = 0.25 * (
+            psi[ic + 1, jc + 1] - psi[ic - 1, jc + 1]
+            - psi[ic + 1, jc - 1] + psi[ic - 1, jc - 1]
+        )
+    fmat = np.zeros((4, 4))
+    fmat[1, 0] = vat[1, 0]
+    fmat[0, 1] = vat[2, 0]
+    fmat[1, 1] = vat[3, 0]
+    fmat[0, 2] = 3.0 * vat[0, 1] - 2.0 * fmat[0, 1] - vat[2, 1]
+    fmat[0, 3] = vat[2, 1] + fmat[0, 1] - 2.0 * vat[0, 1]
+    fmat[1, 2] = 3.0 * vat[1, 1] - 3.0 * fmat[1, 0] - vat[3, 1] - 2.0 * fmat[1, 1]
+    fmat[1, 3] = vat[3, 1] + 2.0 * fmat[1, 0] - 2.0 * vat[1, 1] + fmat[1, 1]
+    fmat[2, 0] = 3.0 * vat[0, 2] - 2.0 * fmat[1, 0] - vat[1, 2]
+    fmat[3, 0] = vat[1, 2] + fmat[1, 0] - 2.0 * vat[0, 2]
+    fmat[2, 1] = 3.0 * vat[2, 2] - 3.0 * fmat[0, 1] - vat[3, 2] - 2.0 * fmat[1, 1]
+    fmat[3, 1] = vat[3, 2] + 2.0 * fmat[0, 1] - 2.0 * vat[2, 2] + fmat[1, 1]
+    rhs1 = vat[0, 3] - vat[0, 2] - vat[2, 2] - (fmat[0, 2] + fmat[1, 2] + fmat[0, 3] + fmat[1, 3])
+    rhs2 = vat[1, 3] - vat[1, 2] - vat[3, 2] - (fmat[1, 2] + fmat[1, 3])
+    rhs3 = vat[2, 3] - vat[2, 2] - 2.0 * (fmat[0, 2] + fmat[1, 2]) - 3.0 * (fmat[0, 3] + fmat[1, 3])
+    rhs4 = vat[3, 3] - vat[3, 2] - 2.0 * fmat[1, 2] - 3.0 * fmat[1, 3]
+    fmat[2, 2] = 9.0 * rhs1 - 3.0 * rhs2 - 3.0 * rhs3 + rhs4
+    fmat[3, 2] = -6.0 * rhs1 + 3.0 * rhs2 + 2.0 * rhs3 - rhs4
+    fmat[2, 3] = -6.0 * rhs1 + 2.0 * rhs2 + 3.0 * rhs3 - rhs4
+    fmat[3, 3] = 4.0 * rhs1 - 2.0 * rhs2 - 2.0 * rhs3 + rhs4
+    acc = 0.0
+    for k in range(4):
+        for ell in range(4):
+            acc += (xp ** k) * (zp ** ell) * fmat[k, ell]
+    return float(acc + psi[i0, j0])
+
+
 def _boundary_mean(psi_si, R, Z, bound_R, bound_Z):
     """Mean of a flux on the boundary, in the units ``write_eqdsk`` undoes with ``1e-5``.
 
-    The loop starts at the second boundary point, matching ``j = 2, jbound``.
+    ``pl_integ`` starts at ``j = 2`` and samples with ``boxda``.
     """
     psi = np.asarray(psi_si, dtype=np.float64) / 1.0e-5
     r_axis = np.asarray(R, dtype=np.float64).reshape(-1)
@@ -624,7 +687,7 @@ def _boundary_mean(psi_si, R, Z, bound_R, bound_Z):
     bz = np.asarray(bound_Z, dtype=np.float64).reshape(-1)
     if br.size < 2 or psi.ndim != 2 or r_axis.size != psi.shape[0] or z_axis.size != psi.shape[1]:
         return None
-    samples = [_bilinear(psi, r_axis, z_axis, float(r), float(z)) for r, z in zip(br[1:], bz[1:])]
+    samples = [_boxda(psi, r_axis, z_axis, float(r), float(z)) for r, z in zip(br[1:], bz[1:])]
     samples = [s for s in samples if np.isfinite(s)]
     if not samples:
         return None
