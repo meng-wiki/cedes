@@ -31,6 +31,31 @@ def _base(aj0_ech, ntay=2):
     )
 
 
+def test_difmf1_pinned_edge_returns_tpl():
+    """``UDM=0`` makes ``W(n)=ZDM``, so ``-coef*c2*W/GK`` is ``tpl``."""
+    from cedes.cde.difmf3 import difmf1_edge
+
+    n = 6
+    ha = np.array([0.0, 0.2, 0.2, 0.2, 0.2, 0.2])
+    c2 = np.array([0.0, -0.4, -0.5, -0.6, -0.7, -0.8])
+    c3 = np.array([0.0, 0.02, 0.03, 0.04, 0.05, 0.06])
+    f = np.full(n, 30.0)
+    te = np.full(n, 500.0)
+    sigk = np.full(n, 0.4)
+    zeff = np.full(n, 1.5)
+    dm = np.linspace(0.0, 2.0, n)
+    df = np.linspace(0.0, 1.0, n)
+    edge = difmf1_edge(
+        tay=2.0, tpl=101.0, rs0=620.0, ha=ha, c2=c2, c3=c3, f=f, spo=np.ones(n),
+        dm0=dm, dmn=np.zeros(n), dfmax=df, dfmax0=df, te0=te, zeff=zeff, sigk=sigk,
+        ntay=1, next_=1, pll=10.0, pll0=10.0, tpl0=101.0, udd=0.0,
+    )
+    assert edge["udm"] == 0.0
+    assert edge["wdm_n"] == pytest.approx(edge["zdm"])
+    assert edge["tpl_kA"] == pytest.approx(101.0)
+    assert edge["psi_n"] == pytest.approx(edge["wdm_n"] / edge["gk_n"])
+
+
 def test_tpl_edge_is_minus_coef_c2_psi():
     c2 = np.array([0.0, -1.2, -1.6])
     psi = np.array([0.0, 0.4, 0.8])

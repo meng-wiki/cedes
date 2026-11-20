@@ -17,6 +17,8 @@ import numpy as np
 
 # ddunew0.f DIFMF_3_c, the literal coefficient.
 SIG_COEF = 1.2 * 2.0 / 9.0 * 1.0e-7
+# n_matlab_kav.f read_data_c. DIFMF_1 divides by this, not by SIG_COEF.
+SIG0_DIFMF1 = 5.3715e3
 # Same routine: coef_i = 4π/10. The tokk print in diter_1.f labels the
 # current that this factor produces as kA.
 COEF_I = 4.0 * np.pi / 10.0
@@ -92,6 +94,195 @@ def _progb(y, a, b, c, f, alfa, beta, n):
     for i in range(n - 2, -1, -1):
         y[i] = alfa[i] * y[i + 1] + beta[i]
     return y
+
+
+def _ha2_of(ha):
+    """``ndop1``: ``ai(i)=0.5*(a(i)+a(i-1))``, ``ha2(i-1)=ai(i)-ai(i-1)``, ``ha2(n)=a(n)-ai(n)``."""
+    ha = np.asarray(ha, dtype=np.float64)
+    n = ha.size
+    a = np.cumsum(ha)
+    a[0] = 0.0
+    a[-1] = 1.0
+    ai = np.zeros(n)
+    ai[1:] = 0.5 * (a[1:] + a[:-1])
+    ha2 = np.zeros(n)
+    # Fortran i=3..n writes ha2(2)..ha2(n-1). Python index k is Fortran k+1.
+    ha2[1:n - 1] = ai[2:n] - ai[1:n - 1]
+    ha2[n - 1] = a[n - 1] - ai[n - 1]
+    return ai, ha2
+
+
+def _progp(a, b, c, teta, alf, fdm, zdm, udm, eps0=1.0e-8):
+    """``PROGP`` with ``LL=3``, the value ``tpl_cal_c`` leaves in ``L3``.
+
+    Arrays are 0-based. Fortran index ``i`` is Python ``i-1``. ``U(2)`` and
+    ``Z(2)`` stay zero. The back-substitution stops at Fortran ``T(2)``.
+    """
+    n = int(a.size)
+    u = np.zeros(n)
+    z = np.zeros(n)
+    t = np.zeros(n)
+    w = np.zeros(n)
+    d1 = 0.0
+    for i in range(1, n - 1):
+        r1 = a[i] + b[i] + c[i]
+        e1 = c[i] / alf[i + 1] + teta[i]
+        if abs(e1) <= eps0:
+            raise FloatingPointError(f"progp E1={e1}")
+        if i != 1:
+            d1 = a[i] / alf[i] + teta[i]
+        g1 = d1 * u[i] - r1
+        den = e1 + g1 / alf[i + 1]
+        if den == 0.0:
+            raise FloatingPointError("progp BB")
+        bb = 1.0 / den
+        u[i + 1] = bb * g1
+        z[i + 1] = bb * (fdm[i] + d1 * z[i])
+    den_edge = u[n - 1] - udm
+    if den_edge == 0.0:
+        raise FloatingPointError("progp edge")
+    t[n - 1] = (zdm - z[n - 1]) / den_edge
+    w[n - 1] = u[n - 1] * t[n - 1] + z[n - 1]
+    for k in range(3, n + 1):
+        i_f = n - k + 3
+        ip = i_f - 1
+        if alf[ip] == 0.0:
+            raise FloatingPointError("progp alf")
+        t[ip - 1] = t[ip] - w[ip] / alf[ip]
+        w[ip - 1] = u[ip - 1] * t[ip - 1] + z[ip - 1]
+    return t, w
+
+
+def difmf1_edge(
+    *,
+    tay,
+    tpl,
+    rs0,
+    ha,
+    c2,
+    c3,
+    f,
+    dm0,
+    dmn,
+    dfmax,
+    dfmax0,
+    te0,
+    zeff,
+    sigk,
+    spo,
+    ntay,
+    next_,
+    pll,
+    pll0,
+    tpl0,
+    udd,
+    ajb=None,
+):
+    """Edge ``ψ(n)=WDM(n)/GK(n)`` from ``DIFMF_1_c`` and the ``tpl_cal_c`` boundary.
+
+    ``GK(i)=-C2(i)/f(i)``. ``WDM`` is the ``PROGP`` array. ``tpl_cal`` then does
+    ``tpl_tor=-coef*c2(n)*psi(n)``. ``key_sig_coef`` is not set on ``equil``, so
+    the ``coef_sigk=0.38`` assignment does not run.
+    """
+    ha = np.asarray(ha, dtype=np.float64)
+    c2 = np.asarray(c2, dtype=np.float64)
+    c3 = np.asarray(c3, dtype=np.float64)
+    f = np.asarray(f, dtype=np.float64)
+    dm0 = np.asarray(dm0, dtype=np.float64)
+    dmn = np.asarray(dmn, dtype=np.float64)
+    dfmax = np.asarray(dfmax, dtype=np.float64)
+    dfmax0 = np.asarray(dfmax0, dtype=np.float64)
+    te0 = np.asarray(te0, dtype=np.float64)
+    zeff = np.asarray(zeff, dtype=np.float64)
+    sigk = np.asarray(sigk, dtype=np.float64).copy()
+    spo = np.asarray(spo, dtype=np.float64)
+    n = int(ha.size)
+    ai, ha2 = _ha2_of(ha)
+    if ajb is None:
+        ajb = np.zeros(n)
+    ajb = np.asarray(ajb, dtype=np.float64).copy()
+    if n > 2:
+        ajb[1] = 0.5 * ajb[2]
+    # ntay < 4 clears kbu; the following lines force kuv = kae = 0.
+    kbu = 0.0 if int(ntay) < 4 else 1.0
+    ptor = 1.0 if int(ntay) > int(next_) else 0.0
+    for i in range(1, n):
+        if abs(sigk[i]) <= 1.0e-3:
+            sigk[i] = 1.0 / zeff[i]
+    tsig = np.zeros(n)
+    coef_sigk = 0.0
+    for i in range(1, n):
+        txx = 0.5 * (te0[i] + te0[i - 1])
+        tsig[i] = txx ** 1.5 * sigk[i] / (1.0 + coef_sigk * ai[i])
+    sig = np.zeros(n)
+    gk = np.zeros(n)
+    fz = np.zeros(n)
+    vg = np.zeros(n)
+    fji = np.zeros(n)
+    dfma = np.zeros(n)
+    pfi = np.zeros(n)
+    sig0_new = 9.0 / (4.0 * np.pi * SIG0_DIFMF1) * 1.0e4
+    for i in range(2, n):
+        if tsig[i] == 0.0 or c3[i] == 0.0 or f[i] == 0.0:
+            raise FloatingPointError("DIFMF_1 conductivity")
+        sig[i] = SIG0_DIFMF1 / tsig[i] / c3[i] * f[i]
+        gk[i] = -c2[i] / f[i]
+        fz[i] = 1.0 / sig[i]
+        pfi[i] = 2.0 * np.pi * float(rs0) * c3[i] * f[i]
+        if pfi[i] == 0.0:
+            raise FloatingPointError("DIFMF_1 pfi")
+        fji[i] = (
+            kbu * ajb[i] * 9.0e3 / (sig0_new * tsig[i] * pfi[i])
+            * 2.0 * np.pi * spo[i] * float(rs0) * f[i]
+        )
+        dfma[i] = -ptor * (dfmax[i] - dfmax0[i]) / float(tay)
+        vg[i] = fz[i] / pfi[i]
+    dh1 = np.zeros(n)
+    dh2 = np.zeros(n)
+    den2 = 2.0 * ha[1] + ha[2]
+    dh1[1] = 2.0 * ha[1] / den2
+    dh2[1] = ha[2] / den2
+    for i in range(2, n - 1):
+        den = ha[i] + ha[i + 1]
+        dh1[i] = ha[i] / den
+        dh2[i] = ha[i + 1] / den
+    teta = np.zeros(n)
+    teta[1:] = 1.0 / ha2[1:]
+    a = np.zeros(n)
+    b = np.zeros(n)
+    c = np.zeros(n)
+    tay_f = float(tay)
+    for i in range(2, n - 1):
+        b[i] = (dh2[i] * fz[i] + dh1[i] * fz[i + 1]) / tay_f
+        a[i] = -vg[i] * dh2[i] * dfma[i] / ha[i]
+        c[i] = vg[i + 1] * dh1[i] * dfma[i] / ha[i + 1]
+        b[i] = b[i] + vg[i] * dh2[i] * dfma[i] / ha[i] - vg[i + 1] * dh1[i] * dfma[i] / ha[i + 1]
+    b[1] = dh1[1] * fz[2] / tay_f
+    # dfma(2) is outside the assignment loop, so that increment is zero.
+    fdm = np.zeros(n)
+    for i in range(1, n - 1):
+        fdm[i] = (fz[i] * dh2[i] + fz[i + 1] * dh1[i]) / tay_f * dmn[i]
+        fdm[i] = fdm[i] + fz[i] * fji[i] * dh2[i] + fz[i + 1] * fji[i + 1] * dh1[i]
+    agk = np.zeros(n)
+    agk[2:] = gk[2:] / ha[2:]
+    f_n = f[n - 1]
+    if int(ntay) > int(next_):
+        udm = 4.0 * np.pi / (10.0 * float(pll) * f_n)
+        zdm = udm * (-dmn[n - 1] + float(pll0) * float(tpl0) + float(udd) * tay_f * 100.0)
+    else:
+        udm = 0.0
+        zdm = float(tpl) * 4.0 * np.pi / (10.0 * f_n)
+    _dm, wdm = _progp(a, b, c, teta, agk, fdm, zdm, udm)
+    psi_n = wdm[n - 1] / gk[n - 1]
+    tpl_kA = -COEF * c2[n - 1] * psi_n
+    return {
+        "psi_n": float(psi_n),
+        "wdm_n": float(wdm[n - 1]),
+        "gk_n": float(gk[n - 1]),
+        "tpl_kA": float(tpl_kA),
+        "udm": float(udm),
+        "zdm": float(zdm),
+    }
 
 
 def difmf3(
@@ -578,7 +769,19 @@ def evolve_dina(
         ntay=int(ntay), next_=use_next, pll=use_pll, pll0=float(pll0),
         tpl0=float(tpl0), udd=float(udd),
     )
-    out["tpl_kA"] = tpl_edge_kA(c2, out["psi"])
+    # tpl_cal calls DIFMF_1, then tpl_tor = -coef*c2(n)*psi(n) with
+    # psi(n) = WDM(n)/GK(n). The DIFMF_3 difference (dm0(n)-dm0(n-1))/ha(n)
+    # is not that edge.
+    edge = difmf1_edge(
+        tay=float(dt_ms), tpl=tpl, rs0=float(R_A),
+        ha=ha, c2=c2, c3=c3, f=f, spo=spo,
+        dm0=dm0, dmn=dmn, dfmax=dfmax, dfmax0=dfmax0,
+        te0=te, zeff=z, sigk=sigk,
+        ntay=int(ntay), next_=use_next, pll=use_pll, pll0=float(pll0),
+        tpl0=float(tpl0), udd=float(udd),
+    )
+    out["tpl_kA"] = float(edge["tpl_kA"])
+    out["psi_edge"] = float(edge["psi_n"])
     # The tridiagonal ran in the Fortran units. u and the stored dm0 stay SI.
     out["dm0"] = out["dm0"] * 1.0e-5
     out["psi"] = out["psi"] * 1.0e-5
