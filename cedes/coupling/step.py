@@ -2474,13 +2474,15 @@ def _finish(ctx, state, ev, outer, mix):
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
-        # The edge current is kept for the circuit. history Ip stays the column
-        # al1 already pulled to tpl, and is not replaced by tpl_tor.
+        # tpl_cal sets tpl = tpl_tor after this equilibrium once ntay > next.
+        # The next al1 uses that tpl. This row's Ip stays the column out.Ip.
         dina_diff = ev.get("dina") or {}
         tpl_kA = dina_diff.get("tpl_kA")
         ntay = int(getattr(state, "dina_ntay", 1))
         if tpl_kA is not None and ntay > 1 and np.isfinite(float(tpl_kA)):
             new.dina_tpl_tor = float(tpl_kA)
+            new.ip = float(tpl_kA) * 1.0e3
+            new.dina_tpl0 = float(tpl_kA)
     return new, rec
 
 
