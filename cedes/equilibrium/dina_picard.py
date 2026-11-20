@@ -1479,35 +1479,37 @@ def picard(
     seed_z = float(zref)
     last_bound = None
     column = None
+    # brz is applied once, about the axis the step starts with. hold_axis is not
+    # repeated before spoint: doing that pins the recorded axis at Z = 0.
+    psi_ref = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+    if virtual:
+        psi_ref = virtual_field(psi_ref, R, Z, brad, bvert, seed_r, seed_z)
+        psi_ref, brad, bvert = hold_axis(psi_ref, R, Z, brad, bvert, seed_r, seed_z)
+    axis_r, axis_z, _axis_psi = follow_axis(psi_ref, R, Z, seed_r, seed_z, EU_CM)
+    if np.isfinite(axis_r) and np.isfinite(axis_z):
+        seed_r, seed_z = float(axis_r), float(axis_z)
+    col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
+        psi_ref, R, Z, tables_m.inside_limiter,
+        np.asarray(tables_m.limiter_R) * CM_PER_M,
+        np.asarray(tables_m.limiter_Z) * CM_PER_M,
+        seed_r, seed_z, sign,
+    )
+    ax = getattr(plasma_boundary, "last_axis", None)
+    if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
+        seed_r, seed_z = float(ax[0]), float(ax[1])
+    line = getattr(plasma_boundary, "last_line", None)
+    column = (col_mask, col_psi_n, col_b, rb, zb, line)
+    rref, zref = seed_r, seed_z
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
-        # spoint on the mixed flux, before virtual_field pins the gradient.
-        # rref, zref follow that axis, so it can leave the midplane.
+        if virtual:
+            psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
+        # spoint on this flux. The reference is not pulled back to Z = 0.
         axis_r, axis_z, _axis_psi = follow_axis(psi, R, Z, seed_r, seed_z, EU_CM)
         if not np.isfinite(axis_r) or not np.isfinite(axis_z):
             break
         seed_r, seed_z = float(axis_r), float(axis_z)
-        rref, zref = seed_r, seed_z
-        if column is None:
-            # One separatrix1 on the flux this step starts with. Later passes
-            # of this step keep this column: a higher minimum on the updated
-            # flux is not a new psep, and the reported R, κ are this polyline.
-            col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
-                psi, R, Z, tables_m.inside_limiter,
-                np.asarray(tables_m.limiter_R) * CM_PER_M,
-                np.asarray(tables_m.limiter_Z) * CM_PER_M,
-                axis_r, axis_z, sign,
-            )
-            ax = getattr(plasma_boundary, "last_axis", None)
-            if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
-                seed_r, seed_z = float(ax[0]), float(ax[1])
-                rref, zref = seed_r, seed_z
-            line = getattr(plasma_boundary, "last_line", None)
-            column = (col_mask, col_psi_n, col_b, rb, zb, line)
-        if virtual:
-            psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
-            psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, rref, zref)
         psi_g = psi
         col_mask, col_psi_n, col_b, rb, zb, _line = column
         region = {"mask": col_mask, "psiN": col_psi_n}
