@@ -363,3 +363,13 @@ DINA 路径上的平衡和最外闭合磁面按源程序重写成 Python，不�
 `ptoke1`（`neq0_sep_lim_32.f` 的 `ptoke1_c`）每次调用做一次边界和一次 Grad–Shafranov，`errm > eps2` 时再调用，最多 20 次。一次调用的顺序是：`psi_tot` 混合，`pom_lim`（`pomin_m`，`i_c = 0` 时不另加网格内框），`psi_b`，`separatrix1`，`pbound = psep + e_sep·(pmag − psep)`，`e_sep = 5e-3`，然后 `bound_coor`。`separatrix1` 从参考椭圆 `abeg = 0.5·eu`、`elong·abeg` 的 0.9 倍半径向外走，步长 `0.1·delta0`，保留回升前的最高极小；射线先从 `pom` 最短的那条开始。贴限制器时 `psi_b` 再沿接触点附近的壁段取 ψ 更大的点。折线不闭合时 `bound_coor` 把 `aval` 增加 `0.01·delaval`，最多 10 次，再用 `pomin` 写成 `xbound = um + pom·cos`、`ybound = vm + pom·sin`。下一调用的 `eu` 用这条折线的 `0.5·(Rmax − Rmin)`，`elong = b/a`。第一步自由边界的 `eu` 仍是击穿的 1.120 m。
 
 柱电流用 `cur_den_p`：`psix = sqrt((ψ − pmag)/(pbound − pmag))`，`f = −p′ R/rs0 − 0.5 f′ rs0/R`。结点不少于 4 个时，`p′`、`f′` 用 `feeti` 对 `poa` 上的 `ppx`、`pffx` 做四点插值（`ndop1_new2_400.f` 的 `feeti` 和 `fit.f` 的 `k = 1`）；结点更少时仍用 `fit_pp_pff` 的 502 点线性表。`al1 = tpl / TOK` 把这一列拉到进入平衡的 tpl。history 的 Ip 是这一列算出的电流，不再在 `al1` 之后改写成边缘的 `tpl_tor`。`tpl_tor` 可以留在状态里，不写入 `new.ip` 或 `rec.Ip`。电流和形状不加钳位。这次从 t = 0 跑到 1.5 s。
+
+`41351fb` 的 `runs/dina-align-1p5-lcfs` 在 1.294 s 停住。1.200 s：CEDES 的 Ip = 101000 A，DINA 的 Ip = 99000 A。1.294 s：CEDES 的 Ip = 101000 A，参考是 `scr_data` 的 202545 A，DINA 的 Ip = 251505 A。
+
+1.200 s 的 2 kA 是写出时刻差一拍。步首 1.198 s 仍小于 1.2 s，CEDES 把 tpl 设成 `_upstream_tpl_A(1.200)` = 101 kA（k = 51）。DINA 在 1.200 s 写的还是上一拍击穿值 99 kA，101 kA 出现在 1.202 s。
+
+1.202 s 到 1.294 s 共 47 行。history 和这次 log 都没有 TOK，也没有 al1 的数值。`al1 = tpl/TOK`，`TOK = Σ f · coef · dx · dy`，乘完之后的柱电流等于进入这一步的 tpl。history 的 Ip 就是这个柱电流。这 47 行的 Ip 都是 101000 A，没有一行不同，所以每一步进入平衡的 tpl 都是 101 kA，`al1` 之后的柱电流都是 101000 A。下一步的 `new.ip` 又写成这个柱电流。步首时刻已经不小于 1.2 s，击穿爬升不再赋值；`tpl_tor` 只留在 `dina_tpl_tor`，不写回 tpl。
+
+DINA 在每次平衡之后调用 `tpl_cal`（`n_matlab_kav.f` 里 `tpl_in=tpl`，然后 `call tpl_cal()`）。`ndop1_new2_400.f` 的 `tpl_cal_c` 先做 `DIFMF_1`，再算 `tpl_tor = −coef·c2(n)·psi(n)`，`coef = 10/(4π)`。`next = 1`，`ntay > next` 时 `tpl = tpl_tor`。evolution 写的 Ip 是这个 tpl。1.202 s 和 1.204 s 仍是 101000 A，从 1.206 s 起换成边缘电流并每 2 ms 上涨：106283、110945、115511、120090、124599、129059、133387、137673、141928、146099、150159、154015、157866、161633、165299、168859、172338、175715、179005、182218、185372、188459、191377、194354、197273、200172、203032、205852、208643、211409、214145、216873、219580、222277、224965、227641、230307、232962、235620、238276、240929、243584、246234、248876，到 1.294 s 是 251505 A。这不是 `scr_data` 第 2 列。
+
+1.202 s 之后 CEDES 的 tpl 停在 101 kA，`al1` 每步把柱电流拉回这个 tpl；DINA 由 `tpl_cal` 把 tpl 换成继续上涨的 `tpl_tor`。
