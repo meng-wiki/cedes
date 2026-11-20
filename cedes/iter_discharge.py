@@ -275,12 +275,56 @@ def _pressure_cp(zd, R0: float, Ip: float) -> float:
     return p_axis / max(flux_scale(abs(float(Ip)), float(R0)), 0.2)
 
 
-def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None):
-    """0 to 1.1 s with ``volt.dat`` on every conductor.
+def _currcontr_from_t15(controllers_dir) -> object:
+    """``Curr. contr.`` from the ``t15_2`` sources beside this controller directory.
 
-    The t = 0 row of ``scr_data`` is the initial current. Later rows are not
-    imposed. The same implicit Euler as the free-boundary circuit is used,
-    with no plasma mutual.
+    Eleven states, dense A, B and C, no D. The generated output is ``C x``
+    only; ``B u`` is applied in the state update, after the output.
+    """
+    import importlib.util
+
+    from cedes.dina.kmc import CurrentControl
+
+    root = Path(controllers_dir).resolve()
+    dina = root.parents[2] if len(root.parents) > 2 else root
+    if not (dina / "src/controllers/kmc/t15_2.c").is_file():
+        dina = Path("/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow")
+    src = Path(__file__).resolve().parents[1] / "tools" / "dina_kmc_extract.py"
+    spec = importlib.util.spec_from_file_location("dina_kmc_extract", src)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mats = mod.extract(dina)
+    return CurrentControl(mats["Curr_A"], mats["Curr_B"], mats["Curr_C"])
+
+
+def _currcontr_winding(curr, i_Aturns, i_ref, turns) -> np.ndarray:
+    """Winding volts from ``Curr. contr.`` for this step's own coil currents.
+
+    ``t15_2`` ``'<S22>/Add3'`` is measured MA minus the ``scr_data`` reference.
+    ``'<S57>/Divide1'`` divides by ``ntur`` and ``'<S57>/1e6'`` converts that
+    to the wire-current error in amperes. The block output is later divided
+    by ``ntur`` again (``'<S77>/Divide2'``) and the circuit multiplies by
+    ``ntur``, so the state-space output is the winding voltage. Feedforward
+    is not inside this block: ``'<S15>/Sum3'`` adds ``volt.dat`` afterwards.
+    """
+    n = np.maximum(np.asarray(turns, dtype=np.float64).ravel()[:11], 1.0)
+    i_now = np.asarray(i_Aturns, dtype=np.float64).ravel()[: n.size]
+    ref = np.asarray(i_ref, dtype=np.float64).ravel()[: n.size]
+    err = (i_now - ref) / n
+    y = np.asarray(curr.step(err), dtype=np.float64).ravel()
+    if y.size < n.size:
+        y = np.pad(y, (0, n.size - y.size))
+    return y[: n.size]
+
+
+def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None, curr=None):
+    """0 to 1.1 s. The circuit integrates ``Sum3``, not ``volt.dat`` alone.
+
+    Before ``tcont2`` the eleven commands are ``Currcontr`` winding volts plus
+    the ``volt.dat`` winding feedforward. The t = 0 row of ``scr_data`` is
+    the initial current and the current reference. Later rows are not written
+    into the coil state. The same implicit Euler as the free-boundary circuit
+    is used, with no plasma mutual.
     """
     n_e = int(np.asarray(tables.M_ee).shape[0])
     n_coil = min(11, n_e)
@@ -317,6 +361,13 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None):
         winding = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)
         cmd = np.zeros(13, dtype=np.float64)
         cmd[2:13] = winding[:n_coil]
+        if curr is not None:
+            # Reference at the start of this step, where ``I`` still sits.
+            t_state = float(t_next) - float(dt)
+            i_ref = np.asarray(drive.coils_at(t_state * 1.0e3), dtype=np.float64)
+            cmd[2:2 + n_coil] = cmd[2:2 + n_coil] + _currcontr_winding(
+                curr, I[:n_coil], i_ref, turns,
+            )[:n_coil]
         lagged = supply.step(cmd, I[:n_coil], float(dt))
         winding = np.asarray(lagged[:n_coil], dtype=np.float64)
         V = np.zeros(n_e, dtype=np.float64)
@@ -536,20 +587,26 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     R_phys[:12] += sc.pfres_ohm(0.0)
     R_e = reduced_resistance(R_phys, turns)
     supply = None
+    curr = None
     if dina:
-        # One supply from t = 0. The free-boundary loop keeps this object.
+        # One supply and one Currcontr from t = 0. The free-boundary loop keeps both.
         supply = PowerSupply(
             v_max=np.asarray(sc.v_max, dtype=np.float64),
             i_max_A=np.asarray(sc.i_max_kA, dtype=np.float64) * 1.0e3,
             turns=turns, c_cur_max=float(sc.c_cur_max), Tu=float(sc.tu_s),
         )
-        # volt.dat drives every conductor. scr currents are the t = 0 initial
-        # value, not a prescribed trajectory.
-        I_all = _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt_vac, supply)
+        curr = _currcontr_from_t15(cfg.get("scenario", "controllers"))
+        # scr currents are the t = 0 initial value and the current reference,
+        # not a prescribed trajectory.
+        I_all = _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt_vac, supply, curr)
     else:
         I_all = integrate(tables.M_ee, R_e, I_known, dt_vac, known=tuple(range(11)))
     i_pass_max = float(np.max(np.abs(I_all[:, 12:])))
-    print(f"vacuum 0–{t_vac:.2f}s  max |I_passive| = {i_pass_max:.3e} A")
+    coils_ma = np.asarray(I_all[-1, :11], dtype=np.float64) / 1.0e6
+    print(
+        f"vacuum 0–{t_vac:.2f}s  max |I_passive| = {i_pass_max:.3e} A  "
+        f"PF1={coils_ma[5]:.3f} MA-turns"
+    )
 
     # --- zero-dimensional breakdown ----------------------------------------
     psi = vacuum_psi(tables, I_all[-1], n_circ=12)
@@ -803,11 +860,16 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             "u_all": 0.0,
             "n_u": 0,
             "supply_init": bool(dina and supply is not None),
+            "curr": curr,
         }
         (out_dir / "controllers.json").write_text(json.dumps({
             "lim": {"how": "flat-50-20-11", "file": lim.source, "period_s": 0.01},
             "div": {"how": "flat-50-20-11", "file": div.source, "period_s": 0.01},
-            "current": {"how": "flat-40-20-11", "file": cur.source, "active": "termination"},
+            "current": {
+                "how": "t15_2 Currcontr 11-11-11, no D",
+                "active": "t<=tcont2; Sum3 adds volt.dat; termination still uses contr_cur_term",
+                "term_file": cur.source,
+            },
             "vert": {"how": "flat-2-2", "n_state": vert.n_state, "file": vert.source, "period_s": 0.002},
             "vert_hl": None if vert_hl is None else {"how": "flat-2-2", "n_state": vert_hl.n_state, "file": vert_hl.source},
             "vs1_signs_pf2_to_pf5": [-1, -1, 1, 1],
@@ -1253,7 +1315,19 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
         controllers["u_coil"] = float(controllers.get("u_coil", 0.0)) + float(np.linalg.norm(u[8:19]))
         controllers["u_all"] = float(controllers.get("u_all", 0.0)) + float(np.linalg.norm(u))
     cmd = np.zeros(13)
-    cmd[2:13] = v_ff[:11] + fb
+    # Switch '<S77>/1': at and before tcont2 the eleven voltages are
+    # Currcontr/ntur. Sum3 adds volt.dat; the feedforward is not inside
+    # Currcontr. The state update runs on every call, including after the
+    # switch has moved to the limiter output. The limiter gain stays 0
+    # before tcont2, so fb is 0 on that side of the switch.
+    y_curr = np.zeros(11, dtype=np.float64)
+    curr = controllers.get("curr")
+    if curr is not None:
+        y_curr = _currcontr_winding(curr, i_now, i_ref, n_turn)
+    if curr is not None and dina_gate and t_s <= float(cd2["tcont2"]):
+        cmd[2:13] = v_ff[:11] + y_curr
+    else:
+        cmd[2:13] = v_ff[:11] + fb
     z_err = float(state.Z_A) - z_ref
     z_track = z_cur if dina_gate else z_err
     if dina_gate:
