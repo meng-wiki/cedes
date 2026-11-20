@@ -146,3 +146,5 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 ## 平衡和最外闭合磁面按 ptoke1 重写之后
 
 图是 `dina-align-1p5-lcfs.png`，history 在 `runs/dina-align-1p5-lcfs/history.csv`。代码 `41351fb`。目标是 1.5 s。1.200 s 仍是圆盘：Ip = 101000 A，R = 5.640–6.760 m，kappa = 1，z_cur = 0。同一时刻 DINA 的 Ip = 99000 A，R 相同，elong = 1，z_cur = 0。1.294 s 的 Ip 相对误差是 0.501，超过 0.5，积分停住。末行 Ip = 101000 A，参考 202545 A，Rmin = 4.675 m，Rmax = 7.455 m，kappa = 3.025，z_cur = 0.350 m。墙钟 175 s。没有进更长的模拟。
+
+`dina-align-1p5-lcfs.png` 的 R 参考取的是 history 的 `g6`、`g3` 列，那是测到的壁间隙 `gaps_m`，1.200 s 分别是 2.174 m 和 1.580 m。改正后的图是 `dina-align-1p5-lcfs-g3g6.png`：Rmin 对 `g6.dat`（410.5 cm，4.105 m），Rmax 对 `g3.dat`（773.5 cm，7.735 m），时间用文件里的秒。CEDES 和 DINA 的曲线没有改。
