@@ -397,3 +397,15 @@ DINA 在每次平衡之后调用 `tpl_cal`（`n_matlab_kav.f` 里 `tpl_in=tpl`�
 6. `ramp_model` 不是 dina 时 `dina_lag` 为假，上面的赋值不执行，`new.ip` 仍是 `out.Ip`。一致。没有新的电流或形状钳位。
 
 没有和方案不一致的条目。
+
+`c064c87` 的 `runs/dina-align-1p5-stages` 在 1.208 s 停住。1.204 s：CEDES 的 Ip = 140945 A，R = 6.103–6.250 m，kappa = 1.189，z_cur = −0.656 m；DINA 的 Ip = 101000 A，xleft = 4.125 m，xright = 7.653 m，elong = 1.031，z_cur = −0.00096 m。1.208 s：CEDES 的 Ip = 21924 A，R = 5.856–7.270 m，kappa = 0.861，z_cur = 0.00061 m；DINA 的 Ip = 110945 A，xleft = 4.125 m，xright = 7.734 m，elong = 1.046，z_cur = −0.00186 m。DINA 从 1.206 s 起在涨：106283 A、110945 A。
+
+history 的 Ip 是进入这一步的 tpl 经 `al1 = tpl/TOK` 拉成的柱电流。1.202 s 写出的仍是击穿爬升的 101000 A。这一步结束时 `tpl_cal` 在 `ntay > next` 之后把下一步的 tpl 换成 `tpl_tor`。1.204 s 的 140945 A 就是 1.202 s 那条分界面上算出的 `tpl_tor`。那条折线是 R = 6.003–6.736 m、kappa = 0.705。DINA 同一时刻贴着限制器，是 4.125–7.650 m、elong = 1.053。1.206 s 的 71592 A 和 1.208 s 的 21924 A 是后面两步的 `tpl_tor`。1.204 s 的折线收到 R = 6.103–6.250 m，只有 15 cm 宽，z_cur = −0.656 m。`tpl_tor = [dm0(n) − dmn(n) + pll0·tpl0 + udd·tay·100] / pll`，`pll = 2π·〈pspl〉/tpl`，`udd = −(fdd − fdd0)/(tay·100)`。这两项是在这条跳开的折线上取的平均，边缘电流就往下掉。DINA 的分界面留在大约 4.12–7.7 m，同一公式在涨。
+
+这条折线收进圆盘里面，是因为 `picard` 没有按 `psi_tot` 使用控制点。`n_matlab_kav.f` 在自由边界入口、`i_en2` 被写成 1 的那一块，执行一次 `rref = rmag`、`zref = zmag`，这时磁轴还是圆盘中心。之后每一步 `tt > t_end` 都 `goto 1001`，`i_en2 > 1` 时转到 2323，不再执行这一句，控制点留在圆盘中心。`psi_tot` 在 `kzref = 1` 且 `krref = 1` 时，每次 `ptoke1` 都先把已存的场加在这个固定点上，`psi += brad·(y − zref) + bvert·x²/(2·rref)`，再调用 `br_bz_rus_kav`。`br_bz_rus_kav` 在 `(rref, zref)` 取样四次，每次 `brad_p = −ψ_z`、`bvert_p = −ψ_r`，累进 `brad`、`bvert`，并加上 `brad_p·(y − zref) + bvert_p·x²/(2·rref)`。CEDES 每次 `ptoke1` 之后把 `dina_rref_cm` 改成这一步的磁轴。同一步里 `int_tok` 至少再走三次，后几次就在磁轴上取样、把虚拟场加在磁轴上。
+
+`separatrix1` 的 `abeg = 0.5·eu`。第一次自由边界的 `eu` 是击穿圆盘的 112 cm。`eu = 0.5·(xright − xleft)` 在平衡做完之后的 `index_calc` 里才写，给下一步用。`picard` 在同一次循环里就把搜索椭圆改成刚找到的折线。`bound_coor` 保留 `fluxcont` 的第一条曲线，再交给 `pomin`。`_axis_chain` 从离磁轴最近的交点起链，同一条 ψ 上靠轴的小岛会盖过过 `(rsep, zsep)` 的那一圈。
+
+早停这一次比的是 `scr_data` 的 `sc.ip_A`。1.208 s 写出的参考 108727 A 是这一列，不是 DINA 的 110945 A。早停改成 `|Ip − DINA Ip| / max(|DINA Ip|, 1 A) > 0.5`。DINA 的 Ip 用 `d15ma_flattop660_vsg025_zhold_vs1_ipint` 的 `evolution_summary.csv` 里同一时刻的 `ip_A`。
+
+要改的是 `picard`：控制点固定为进入自由边界时的 `(rref, zref)`，每次迭代都在这个点上加已存虚拟场并调用 `hold_axis`，返回的 `rref_cm` 仍是这个点，磁轴单独交给边界和 `R_A`。`eu`、`elong` 只在这次平衡结束时按最终折线更新，同一次搜索仍用进入平衡的值。`plasma_boundary` 的折线从离 `(rsep, zsep)` 最近的交点起链。`iter_discharge` 的早停改成对 DINA 的 `ip_A`。不改 `_dina_energy`，不加钳位，电压仍是 `_mode_b_voltages`。
