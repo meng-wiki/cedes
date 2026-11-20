@@ -381,3 +381,19 @@ DINA 在每次平衡之后调用 `tpl_cal`（`n_matlab_kav.f` 里 `tpl_in=tpl`�
 2. 到 1.2 s 是固定圆盘，不是 1D 平衡。DINA 在 `tt_end < tt < t_end` 调用 `ptoke0`，tpl 从 1.100 s 的 1 kA 起每 2 ms 加 2 kA，1.200 s 是 101 kA；`key_equil` 要到 `tt > t_end − 0.5·tay` 才写成 0，这一段确认按固定几何圆盘做，不求解 1D Grad–Shafranov。输运是 `en_01`。CEDES 现在的 `equilibrium_si` 在步末时刻不大于 1.200 s 时走 `ptoke0`，圆心 R = 6.200 m、a = 0.560 m、κ = 1。`iter_discharge` 在步首小于 1.2 s 时用 `_upstream_tpl_A` 写入 tpl。`_dina_transport` 调用 `step_zerod_dina`（`en_01`）。`_dina_diffusion` 在步末不大于 1.201 s 时不跑 DIFMF。`_profiles_after_equilibrium` 在不大于 3.5 s 时不调用 ENERGY。这一段不改函数。
 
 3. 1.2–3.5 s 是自由边界 2D，输运 `en_01`，不跑 ENERGY。DINA 把 `key_equil` 写成 0，`ptoke1` 里 `al1 = tpl/TOK` 把柱电流拉到进入这一步的 tpl。平衡之后 `tpl_cal`（`ndop1_new2_400.f` 的 `tpl_cal_c`）在 `ntay > next`（`next = 1`）时执行 `tpl = tpl_tor`，`tpl_tor = −coef·c2(n)·ψ(n)`，`coef = 10/(4π)`。下一步的 `al1` 用的是这个新 tpl，所以 1.202 s 之后 tpl 不能停在 101 kA。`time_step` 在这次替换之后把 `tpl0 = tpl`。3.5 s 之前能量仍是 `en_01`，ENERGY 在这段被注释掉。evolution 里 1.202 s 和 1.204 s 仍是 101000 A，从 1.206 s 起是上涨的 `tpl_tor`。CEDES 现在 `t > 1.2 s` 走 `picard`。`evolve_dina` 已经算出 `tpl_kA`，`advance` 只把它放进 `dina_tpl_tor`，`new.ip` 仍是 `out.Ip`。下一步又把这个 101 kA 当成 tpl，`al1` 把柱电流拉回去。`en_01` 仍由主循环的 `_dina_transport` 做，3.5 s 之前不调用 `_dina_energy`。要改的是 `advance`：`dina_lag` 且步末大于 1.200 s、`ntay > 1`、`tpl_kA` 有限时，`new.ip = tpl_kA · 1000`，`dina_tpl0` 改成这个 `tpl_kA`。`rec.Ip` 保持 `out.Ip`，仍是这一步算出的柱电流，不改写成边缘电流。不改 `_mode_b_voltages`，不改 `_dina_energy`。
+
+对照 `c064c87` 逐条看代码。
+
+1. 击穿前真空、Ip = 0。一致。`_dina_voltage_vacuum` 仍只积导体，注释写明没有等离子体互感。dina 的 `ZerodState` 仍把 Ip 写成 0。这次 diff 没有动这个函数。
+
+2. 到 1.2 s 的固定圆盘，`ptoke0`，不是 1D 平衡。一致。`equilibrium_si` 仍是 `free = t_s > 1.2`，不大于 1.200 s 时调用 `disk`，圆心 6.200 m、a = 0.560 m。步首小于 1.2 s 时仍由 `_upstream_tpl_A` 写 tpl。`_dina_diffusion` 在步末不大于 1.201 s 时不跑 DIFMF。这次 diff 没有动这些函数。
+
+3. 1.2 s 之后 tpl 交给 `tpl_tor`，`al1` 用这个新 tpl，history 的 Ip 仍是柱电流。一致。`advance` 在 `dina_lag`、步末大于 1.200 s、`ntay > 1`、`tpl_kA` 有限时写 `new.ip = tpl_kA · 1000` 和 `dina_tpl0 = tpl_kA`。`rec.Ip` 在这之前已经取 `out.Ip`，后面没有再改；`_row` 写的是 `rec.Ip`。下一步 `equilibrium_si` 读的 `ip_A` 就是这个 `new.ip`，`al1 = tpl/TOK` 用它。1.2–3.5 s 仍由 `_dina_transport` 走 `en_01`。`_profiles_after_equilibrium` 在步末不大于 3.5 s 时仍把 ENERGY 留空，`CALL ENERGY` 在 DINA 这段也是注释。圆盘步会把 `ntay` 逐拍加 1，所以 1.202 s 这一步结束时 `ntay` 已经大于 1，1.204 s 的 `al1` 就会用到 `tpl_tor`。方案写的就是这个条件，没有要求 CEDES 把 101 kA 再多保持到 1.204 s。
+
+4. 3.5 s 之后的 `_dina_energy` 没有改。一致。
+
+5. 电压仍是 `_mode_b_voltages`，这次 diff 没有动它。一致。
+
+6. `ramp_model` 不是 dina 时 `dina_lag` 为假，上面的赋值不执行，`new.ip` 仍是 `out.Ip`。一致。没有新的电流或形状钳位。
+
+没有和方案不一致的条目。
