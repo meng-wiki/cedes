@@ -108,3 +108,9 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 图是 `dina-align-3s-cand.png`，history 在 `runs/dina-align-3s-cand/history.csv`。代码 `58dba0e`。1.208 s 的 Ip 相对误差是 0.544，超过 0.5，积分停住。末行 Ip = 49607 A，参考 108727 A，Rmin = 4.114 m，Rmax = 6.442 m，kappa = 3.682，z_cur = 0.606 m。
 
 四个有参考量的时间平均相对误差：Ip 0.029，Rmin 0.040，Rmax 0.043，kappa 0.245。四者平均 0.089。1.200 s 的 R 是 4.161–6.407 m，kappa 2.845，z_cur 是 1.532 m。圆盘是 R = 4.280–7.480 m、kappa 1、z = 0。面没有靠近圆盘，拉得更高。Ip 从 101 kA 收到 50 kA。z_cur 没有 Z 参考。没有进 10 s。
+
+## 第一次 tpl_cal 用这一步磁面的 dm0 之后
+
+图是 `dina-align-3s-tpl.png`，history 在 `runs/dina-align-3s-tpl/history.csv`。代码 `393f603`。1.236 s 的 Ip 相对误差是 0.540，超过 0.5，积分停住。末行 Ip = 64035 A，参考 139273 A，Rmin = 5.482 m，Rmax = 6.067 m，kappa = 0.747，z_cur = 0 m。
+
+四个有参考量的时间平均相对误差：Ip 0.063，Rmin 0.091，Rmax 0.079，kappa 0.162。四者平均 0.099。1.200 s 的 R 是 5.029–6.190 m，kappa 0.714，z_cur 是 0，和 98bdbd5 的面一样。psep 没有再改。Ip 先升过参考，再收到 64 kA，参考在往上走。z_cur 没有 Z 参考，交接后是 0。没有进 10 s。
