@@ -337,3 +337,7 @@ dina 路径上的限制器控制器、偏滤器控制器和前馈电压改成和
 上一节里 2 s 之前改走 `Curr. contr.`、另外再贴一份 DINA 电压表，这两句不作数。线圈电压只用 CEDES 自己的控制器、用这一步自己的观测量算出来。不把线圈电流写成 `scr_data` 或别的电流目标，也不把 DINA 控制器已经算出的电压写进来。
 
 接通仍按 DINA。`Lim. contr.` 的增益和状态方程不变，输入仍是 CEDES 量出的拉长比、间隙、Ip 和线圈电流误差。`tcont2` = 2 s 之前这 20 维是 0，输出再乘 `gain_cont2` = 0。2 s 到 2.3 s `gain_cont2` = `(t−2)/0.3`，从 0 升到 1，这段电压就是这一块的输出乘这个权重。偏滤器控制器只在 `|Ip| > 3.3 MA` 时接通，不再在 1.212 s 用 X 点锁上，所以 1.5–3 s 不是冻结限制器电压和活偏滤器电压的混合。前馈留在 CEDES 控制器里已有的那一项，不再外加一张 DINA 电压表。电流和形状不加钳位。
+
+4ae6db0 这次 3 秒里，1.500 s 的 Ip 是 427273 A，3.000 s 是 1.350e6 A，与 `scr_data` 第 2 列逐位相同。DINA 同一时刻是 493527 A 和 1.517e6 A，不是这张表。history 的 Ip 来自 `rec.Ip = out.Ip`。自由边界上 `equilibrium_si` 用 `al1 = tpl/TOK` 把柱电流拉到进入这一步的 `state.ip`，所以写进行的就是这个 tpl。1.2 s 之后 `step.py` 在 `tpl_cal` 已经得到边界电流之后，把 `new.ip` 改成下一时刻的 `sc.ip_A`，也就是 `scr_data` 第 2 列。下一步平衡再被拉到这一列。
+
+改成和 `tpl_cal_c` 一样。`al1 = tpl/TOK` 仍把这一步的柱电流拉到进入平衡的 tpl。线圈电压仍是 CEDES 控制器自己算的，电路照旧积分，不改成电流驱动，也不另贴 DINA 电压表。`t > 1.2 s` 且 `ntay > next`（`n_matlab_kav.f` 里 `next = 1`）时，下一步的 tpl 和这一行 history 的 Ip 都用 `tpl_tor = -coef·c2(n)·psi(n)`，`coef = 10/(4π)`，单位先是 kA，写出时乘 1000 成安培。不再把 `scr_data` 第 2 列写进 `new.ip` 或 `rec.Ip`。1.2 s 之前击穿段仍用 DINA 那条给定爬升（1.100 s 为 1 kA，每 2 ms 加 2 kA），`al1` 把柱电流拉到它；`tpl_cal` 在 `ntay > next` 之后才接手。电流和形状不加钳位。这次从 t = 0 跑到 1.5 s。
