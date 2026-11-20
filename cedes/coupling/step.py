@@ -1917,6 +1917,7 @@ def _profiles_after_equilibrium(ctx, state, ev):
                 float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
                 np.asarray(pre["geo"].s), te_prof, ti_prof,
                 np.asarray(pre["kin"]["ne"]),
+                boundary_m=getattr(out, "report_line", None),
             )
             # pp_calc is for the next time step. This step's later ptoke1
             # calls keep the pair already multiplied by al1.

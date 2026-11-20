@@ -1913,18 +1913,43 @@ def _profiles_on_grid(psi_si, R, Z, tables, sign, te, ti, ne, s_kin, rs0_cm):
     return pp, pff, ai
 
 
-def profiles_from_equilibrium(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, s_kin, te, ti, ne, rs0_cm=RS0_CM):
+def separatrix_shells(boundary_m, r_a_m, z_a_m, n_rad=65):
+    """``xpl = um + a*(uk − um)`` from ``add.f`` / ``ndop1`` (``ro = a``).
+
+    ``uk, vk`` are the axis-connected separatrix. Scaling that loop keeps a
+    second ψ curve off the mesh that ``MIDC`` integrates.
+    """
+    uk = np.asarray(boundary_m[0], dtype=np.float64) * CM_PER_M
+    vk = np.asarray(boundary_m[1], dtype=np.float64) * CM_PER_M
+    if uk.size >= 2 and np.hypot(uk[0] - uk[-1], vk[0] - vk[-1]) < 1.0:
+        uk = uk[:-1]
+        vk = vk[:-1]
+    a = np.linspace(0.0, 1.0, int(n_rad))
+    r_a = float(r_a_m) * CM_PER_M
+    z_a = float(z_a_m) * CM_PER_M
+    r_s = r_a + a[:, None] * (uk[None, :] - r_a)
+    z_s = z_a + a[:, None] * (vk[None, :] - z_a)
+    ha = np.zeros(int(n_rad), dtype=np.float64)
+    ha[1:] = np.diff(a)
+    return r_s, z_s, ha, a
+
+
+def profiles_from_equilibrium(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, s_kin, te, ti, ne, rs0_cm=RS0_CM, boundary_m=None):
     """``pp_calc`` and ``TOKK`` after the energy step, for the next equilibrium."""
     from cedes.cde.difmf3 import midc_shells, normalized_ha, psval_of
     from cedes.equilibrium.surfaces import flux_surfaces
 
-    r_s, z_s, s_surf, _pn = flux_surfaces(
-        psi_si, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
-    )
-    r_s = np.asarray(r_s, dtype=np.float64) * CM_PER_M
-    z_s = np.asarray(z_s, dtype=np.float64) * CM_PER_M
-    s_surf = np.asarray(s_surf, dtype=np.float64)
-    ha = normalized_ha(r_s, z_s)
+    use_line = boundary_m is not None and np.asarray(boundary_m[0]).size >= 8
+    if use_line:
+        r_s, z_s, ha, s_surf = separatrix_shells(boundary_m, R_A, Z_A)
+    else:
+        r_s, z_s, s_surf, _pn = flux_surfaces(
+            psi_si, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
+        )
+        r_s = np.asarray(r_s, dtype=np.float64) * CM_PER_M
+        z_s = np.asarray(z_s, dtype=np.float64) * CM_PER_M
+        s_surf = np.asarray(s_surf, dtype=np.float64)
+        ha = normalized_ha(r_s, z_s)
     c2, c3, spo, vi = midc_shells(r_s, z_s, ha)
     te_s = _on(s_kin, te, s_surf)
     ti_s = _on(s_kin, ti, s_surf)
