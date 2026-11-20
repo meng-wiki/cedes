@@ -1153,7 +1153,12 @@ def _mode_b_voltages(drive, supply, controllers, state, tables_j, tables, sc, se
     coil_err = i_now / 1.0e6 - i_ref / 1.0e6
     dina_gate = controllers.get("ramp_model") == "dina"
     if dina_gate:
-        sequence.observe_xpoint(t_s, meas["zsep"], z_cur, meas["wall_m"])
+        # Divertor matrices turn on only after |Ip| passes Ip_div. An X-point
+        # does not latch them, and the coil voltage stays this controller's.
+        ip_div = float(cd2["ip_div"]) * 1.0e6
+        if (not sequence.divertor_latched) and abs(float(state.ip)) > ip_div:
+            sequence.divertor_latched = True
+            sequence.t_div_s = t_s
     else:
         sequence.observe_ip(t_s, state.ip)
     # S18 is the burn-down factor. That schedule is not this path, so u_e stays 1
