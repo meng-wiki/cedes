@@ -341,3 +341,7 @@ dina 路径上的限制器控制器、偏滤器控制器和前馈电压改成和
 4ae6db0 这次 3 秒里，1.500 s 的 Ip 是 427273 A，3.000 s 是 1.350e6 A，与 `scr_data` 第 2 列逐位相同。DINA 同一时刻是 493527 A 和 1.517e6 A，不是这张表。history 的 Ip 来自 `rec.Ip = out.Ip`。自由边界上 `equilibrium_si` 用 `al1 = tpl/TOK` 把柱电流拉到进入这一步的 `state.ip`，所以写进行的就是这个 tpl。1.2 s 之后 `step.py` 在 `tpl_cal` 已经得到边界电流之后，把 `new.ip` 改成下一时刻的 `sc.ip_A`，也就是 `scr_data` 第 2 列。下一步平衡再被拉到这一列。
 
 改成和 `tpl_cal_c` 一样。`al1 = tpl/TOK` 仍把这一步的柱电流拉到进入平衡的 tpl。线圈电压仍是 CEDES 控制器自己算的，电路照旧积分，不改成电流驱动，也不另贴 DINA 电压表。`t > 1.2 s` 且 `ntay > next`（`n_matlab_kav.f` 里 `next = 1`）时，下一步的 tpl 和这一行 history 的 Ip 都用 `tpl_tor = -coef·c2(n)·psi(n)`，`coef = 10/(4π)`，单位先是 kA，写出时乘 1000 成安培。不再把 `scr_data` 第 2 列写进 `new.ip` 或 `rec.Ip`。1.2 s 之前击穿段仍用 DINA 那条给定爬升（1.100 s 为 1 kA，每 2 ms 加 2 kA），`al1` 把柱电流拉到它；`tpl_cal` 在 `ntay > next` 之后才接手。电流和形状不加钳位。这次从 t = 0 跑到 1.5 s。
+
+击穿段的初猜改成 DINA 写进 evolution 的那一套。`d15ma_flattop660_vsg025_zhold_vs1_ipint` 在 1.200 s 及以前每一行都是 `rmag_m` = 6.200 m、`zmag_m` = 0、`eu_m` = 1.120 m、`elong` = 1、`xleft_m` = 5.640 m、`xright_m` = 6.760 m。1.202 s 的 4.125–7.650 m 是自由边界第一步，不是初猜。`dop_pet` 写 `xleft = rmag − 0.5*eu`。CEDES 现在的圆盘是 R = 5.88 m、小半径 1.60 m，1.2 s 之前写出 R = 4.28–7.48 m、kappa = 1。
+
+1.2 s 之前的圆盘改为圆心 R = 6.200 m、Z = 0，小半径 a = 0.560 m（`eu/2`），拉长比 1。写出的 Rmin、Rmax、kappa 是 5.640 m、6.760 m、1。1.2 s 之后的自由边界搜索半径仍是 1.60 m。Ip 的算法不改，不把 `scr_data` 写回 Ip。电流和形状不加钳位。这次从 t = 0 跑到 1.5 s。
