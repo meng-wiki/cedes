@@ -355,3 +355,11 @@ dina 路径上的限制器控制器、偏滤器控制器和前馈电压改成和
 48825 A 不是被 `al1` 缩小的柱电流。1.212 s 写出的 Ip 是 109117 A，它作为 1.214 s 的 tpl 进入平衡。`al1 = tpl/TOK` 把这一步的柱电流拉到 109117 A。步末大于 1.201 s 且 `ntay > 1`，history 改写成 `tpl_tor = −(10/(4π))·c2(n)·ψ(n)` = 48.825 kA。边缘的 `ψ(n)` 来自 `ntay > next` 的边界：`(−dmn(n) + udd·tay·100 + pll0·tpl0) / x1b`，`x1b = pll·10·c2(n)/(4π·ha(n))`，`pll = 2π·〈pspl〉/tpl`。DINA 同一时刻的 Ip 是 124599 A，仍在从 101 kA 往上走。
 
 5.640–6.760 m 是 1.198 s 及以前的几何圆盘，半径 0.560 m。1.214 s 的 4.834–7.735 m 是这一步 `separatrix1` 的 `report_line`。`picard` 在迭代之前对混合磁通做一次 `plasma_boundary`：`psep` 是 134 条限制器射线上、ψ 回升前的最高极小，射线到壁仍在下降时改用壁上的 ψ；折线画在 `pbound = psep + 0.005·(pmag − psep)`。`_finish` 在 `kind` 不再是 disk 时用这条折线算 Rmin、Rmax、kappa。圆盘在 1.200 s 那一步就已经换成同一条折线，当时是 R = 4.141–7.406 m、kappa = 1.112。
+
+DINA 路径上的平衡和最外闭合磁面按源程序重写成 Python，不整文件搬 Fortran。`ramp_model` 不是 dina 时仍走原来的 EXL 平衡，不动 EXL 的 yaml。线圈电压仍只用 CEDES 控制器自己算出的电压。
+
+`ptoke0`（`neqm.f`）在步末时刻不大于 1.200 s 时使用。圆盘保持已经对齐的圆心 R = 6.200 m、Z = 0、小半径 a = 0.560 m、拉长比 1，写出的 Rmin、Rmax、kappa 是 5.640 m、6.760 m、1。`curd = tpl / (π a²)`，`TOK = Σ f · coef · dx · dy`，`al1 = tpl / TOK`，`coef = 10/(4π)`。边界上的 `pspl` 用 `tpl · fp / (2π)`。步末大于 1.200 s 才进入 `ptoke1`，和 evolution 里 1.200 s 仍是圆盘、1.202 s 才是自由边界一致。
+
+`ptoke1`（`neq0_sep_lim_32.f` 的 `ptoke1_c`）每次调用做一次边界和一次 Grad–Shafranov，`errm > eps2` 时再调用，最多 20 次。一次调用的顺序是：`psi_tot` 混合，`pom_lim`（`pomin_m`，`i_c = 0` 时不另加网格内框），`psi_b`，`separatrix1`，`pbound = psep + e_sep·(pmag − psep)`，`e_sep = 5e-3`，然后 `bound_coor`。`separatrix1` 从参考椭圆 `abeg = 0.5·eu`、`elong·abeg` 的 0.9 倍半径向外走，步长 `0.1·delta0`，保留回升前的最高极小；射线先从 `pom` 最短的那条开始。贴限制器时 `psi_b` 再沿接触点附近的壁段取 ψ 更大的点。折线不闭合时 `bound_coor` 把 `aval` 增加 `0.01·delaval`，最多 10 次，再用 `pomin` 写成 `xbound = um + pom·cos`、`ybound = vm + pom·sin`。下一调用的 `eu` 用这条折线的 `0.5·(Rmax − Rmin)`，`elong = b/a`。第一步自由边界的 `eu` 仍是击穿的 1.120 m。
+
+柱电流用 `cur_den_p`：`psix = sqrt((ψ − pmag)/(pbound − pmag))`，`f = −p′ R/rs0 − 0.5 f′ rs0/R`。结点不少于 4 个时，`p′`、`f′` 用 `feeti` 对 `poa` 上的 `ppx`、`pffx` 做四点插值（`ndop1_new2_400.f` 的 `feeti` 和 `fit.f` 的 `k = 1`）；结点更少时仍用 `fit_pp_pff` 的 502 点线性表。`al1 = tpl / TOK` 把这一列拉到进入平衡的 tpl。history 的 Ip 是这一列算出的电流，不再在 `al1` 之后改写成边缘的 `tpl_tor`。`tpl_tor` 可以留在状态里，不写入 `new.ip` 或 `rec.Ip`。电流和形状不加钳位。这次从 t = 0 跑到 1.5 s。
