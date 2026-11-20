@@ -131,9 +131,25 @@ class DinaScenario:
         return np.array([_interp(self.t_volt_ms, self.v_per_turn[:, k], t_ms) for k in range(self.v_per_turn.shape[1])])
 
     def pfres_ohm(self, t_s: float) -> np.ndarray:
-        """Twelve physical resistances, ohms. Column 12 is VS3."""
+        """Interpolated ``pfres.dat`` row, ohms. Column 12 is VS3.
+
+        The file is already the single-turn resistance of the ampere-turn
+        circuit. ``shape_pfres`` does not divide it by the turn count.
+        """
         n = self.pfres.shape[1]
         return np.array([_interp(self.t_pfres, self.pfres[:, k], t_s) for k in range(n)])
+
+    def pfres_hold_ohm(self, t_s: float) -> np.ndarray:
+        """``pfres.dat`` row held from the last node at or before ``t_s``.
+
+        ``shape_pfres`` replaces the whole row when the step lands on a node
+        and then leaves it unchanged. Neighbouring nodes such as 3.000 s and
+        3.002 s are a step. The numbers are single-turn ohms.
+        """
+        t = np.asarray(self.t_pfres, dtype=np.float64)
+        idx = int(np.searchsorted(t, float(t_s), side="right") - 1)
+        idx = min(max(idx, 0), max(t.size - 1, 0))
+        return np.asarray(self.pfres[idx], dtype=np.float64).copy()
 
     def gamma_at(self, name: str, t_ms: float) -> float:
         return self.gamma[name].at(t_ms)

@@ -164,14 +164,21 @@ def _reduced_resistance(R_phys, turns):
 
 
 def _resistance_now(R_phys, turns, experiment, t_ms: float):
-    """Single-turn resistances. A scenario may add a time-dependent pfres table."""
+    """Single-turn resistances.
+
+    ``R_phys`` is the winding resistance and is divided by N². ``pfres.dat``
+    is already the single-turn row that ``inv_gen`` adds (``a = L + tay*R*1e5``
+    with ``L`` the single-turn inductance). Dividing that row by N² drops the
+    ``I*R`` term that accounts for the 0.1 s PF1 difference.
+    """
+    R = _reduced_resistance(R_phys, turns)
     extra = getattr(experiment, "extra_resistance", None)
     if extra is None:
-        return _reduced_resistance(R_phys, turns)
-    R = np.array(R_phys, dtype=np.float64, copy=True)
+        return R
     add = np.asarray(extra(t_ms), dtype=np.float64).ravel()
-    R[: add.size] = R[: add.size] + add
-    return _reduced_resistance(R, turns)
+    n = min(add.size, R.size)
+    R[:n] = R[:n] + add[:n]
+    return R
 
 
 def _n_active(tables) -> int:

@@ -347,20 +347,26 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None, curr=No
         )
     v0 = np.asarray(drive.feedforward_volts(float(t_v[0]) * 1.0e3), dtype=np.float64)
     supply.v = np.zeros(13, dtype=np.float64)
-    supply.v[2:13] = v0[:n_coil]
+    supply.v[2:2 + n_coil] = v0[:n_coil]
     rows = [I.copy()]
     for k_step, t_next in enumerate(np.asarray(t_v, dtype=np.float64)[1:]):
-        R_phys = R_base.copy()
-        n_res = min(12, R_phys.size)
-        R_phys[:n_res] = R_phys[:n_res] + np.asarray(sc.pfres_ohm(float(t_next)), dtype=np.float64)[:n_res]
-        R_e = reduced_resistance(R_phys, turns)
+        # pfres.dat is the single-turn resistance. gen adds it after the
+        # inductance is already in ampere-turn form, so it is not divided by N².
+        R_e = reduced_resistance(R_base, turns)
+        n_res = min(12, R_e.size)
+        hold = getattr(sc, "pfres_hold_ohm", None)
+        if hold is not None:
+            row = np.asarray(hold(float(t_next)), dtype=np.float64).ravel()
+        else:
+            row = np.asarray(sc.pfres_ohm(float(t_next)), dtype=np.float64).ravel()
+        R_e[:n_res] = R_e[:n_res] + row[:n_res]
         if k_step == 0:
             # First gen() stores the currents and returns. The circuit does not step.
             rows.append(np.asarray(I, dtype=np.float64).copy())
             continue
         winding = np.asarray(drive.feedforward_volts(float(t_next) * 1.0e3), dtype=np.float64)
         cmd = np.zeros(13, dtype=np.float64)
-        cmd[2:13] = winding[:n_coil]
+        cmd[2:2 + n_coil] = winding[:n_coil]
         if curr is not None:
             # Reference at the start of this step, where ``I`` still sits.
             t_state = float(t_next) - float(dt)
@@ -374,8 +380,8 @@ def _dina_voltage_vacuum(tables, sc, drive, turns, t_v, dt, supply=None, curr=No
         n_turn = np.asarray(turns, dtype=np.float64)
         for i in range(n_coil):
             V[i] = reduced_voltage(float(winding[i]), float(n_turn[i]))
-        # M_ee is already the single-turn matrix. gen uses pmj and does not
-        # divide it by turn.dat. R is R/N^2 and V is V/N.
+        # M_ee is the single-turn matrix. The winding voltage is divided by N.
+        # Winding resistance was divided by N²; pfres.dat is already single-turn.
         A = M / float(dt) + np.diag(R_e)
         A = 0.5 * (A + A.T)
         rhs = (M @ I) / float(dt) + V
@@ -643,8 +649,12 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         t_next = zd.t_s + dt_z
         I_k_next = drive.coils_at(t_next * 1e3)
         dIk = I_k_next - I[k_idx]
-        R_phys[:12] = np.asarray(tables.R_e[:12]) + sc.pfres_ohm(t_next)
-        R_e = reduced_resistance(R_phys, turns)
+        R_e = reduced_resistance(tables.R_e, turns)
+        hold = getattr(sc, "pfres_hold_ohm", None)
+        row = hold(t_next) if hold is not None else sc.pfres_ohm(t_next)
+        row = np.asarray(row, dtype=np.float64).ravel()
+        n_res = min(12, R_e.size, row.size)
+        R_e[:n_res] = R_e[:n_res] + row[:n_res]
         if dina:
             frac = (t_next - t_vac) / max(t_eq - t_vac, 1.0e-9)
             Ip_next = float(ip_eq) * float(frac)

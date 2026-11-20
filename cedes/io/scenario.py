@@ -59,8 +59,12 @@ class ScenarioDrive:
         return MU0 * n * float(self.TF) / TWOPI
 
     def extra_resistance(self, t_ms: float) -> np.ndarray:
-        """Physical ohms added to the twelve active circuits at this time."""
-        return self.scenario.pfres_ohm(float(t_ms) * 1.0e-3)
+        """Single-turn ohms from ``pfres.dat``, held at the last node.
+
+        ``gen`` adds this row onto the single-turn inductance. It is not a
+        winding resistance and is not divided by N².
+        """
+        return self.scenario.pfres_hold_ohm(float(t_ms) * 1.0e-3)
 
     def feedforward_volts(self, t_ms: float) -> np.ndarray:
         """Eleven supply voltages, volts on the whole winding (per-turn times turns)."""
