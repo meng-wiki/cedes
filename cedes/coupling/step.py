@@ -1719,6 +1719,26 @@ def _dina_diffusion(ctx, state, ev, pre):
         udd = 0.0
     else:
         udd = -(float(fdd_delta) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
+    # equil's first free-boundary step (i_en2 == 1) returns at the write
+    # before label 2000. tpl_cal is not called, so tpl stays the column that
+    # al1 just scaled. pl_integ inside that ptoke1 still leaves pll and fdd;
+    # time_step copies them to pll0, tpl0, fdd0 for the next step's tpl_cal.
+    # Running DIFMF here and installing its tpl_tor is one beat early: the
+    # next al1 then scales the column to a ψ this step never publishes.
+    if not getattr(state, "dina_tpl_ready", False):
+        u = np.asarray(state.u, dtype=np.float64)
+        return u, {
+            "u_rho": u,
+            "dm0": np.asarray(getattr(state, "dina_dm0", np.zeros(u.size))),
+            "dfmax": np.asarray(getattr(state, "dina_dfmax", np.zeros(u.size))),
+            "ntay_next": ntay + 1,
+            "pll": None if pll_now is None else float(pll_now),
+            "fdd": None if fdd is None else float(fdd),
+            "udd": 0.0,
+            "fdd_line": (np.asarray(bound_R, dtype=np.float64).copy(),
+                         np.asarray(bound_Z, dtype=np.float64).copy()),
+            "tpl_ready": True,
+        }
     pll0_use = pll_now if _dina_prev_pll(state) is None else _dina_prev_pll(state)
     tpl0_use = _dina_prev_tpl(state, tpl_kA)
     try:
@@ -1737,10 +1757,9 @@ def _dina_diffusion(ctx, state, ev, pre):
             dfmax_prev=getattr(state, "dina_dfmax", None),
             udd=float(udd),
             pll=pll_now,
-            # The values inside this call are the ones that copy left behind.
-            # The first free-boundary step has no copy yet. L_p is 13.9 and the
-            # pll on this line is not that number, so the edge current collapses.
-            # That step uses its own pll; later steps use the stored pair.
+            # pll0 and tpl0 are the pair time_step copied at the end of the
+            # previous step. The first open step returns before this call, so
+            # the copy already exists and the edge is not pinned to L_p.
             pll0=pll0_use,
             tpl0=tpl0_use,
             next_=1,
@@ -2341,7 +2360,11 @@ def _finish(ctx, state, ev, outer, mix):
         if dina.get("pll") is not None:
             new.dina_pll = float(dina["pll"])
             new.dina_pll0 = float(dina["pll"])
+            # time_step copies tpl0 = tpl after tpl_cal. Until that call, tpl
+            # is still the column al1 scaled, which is out.Ip.
             new.dina_tpl0 = float(out.Ip) / 1.0e3
+        if dina.get("tpl_ready") or getattr(state, "dina_tpl_ready", False):
+            new.dina_tpl_ready = True
         if dina.get("fdd") is not None and np.isfinite(float(dina["fdd"])):
             new.dina_fdd0 = float(dina["fdd"])
         if dina.get("fdd_line") is not None:
@@ -2489,8 +2512,11 @@ def _finish(ctx, state, ev, outer, mix):
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
-        # tpl_cal sets tpl = tpl_tor after this equilibrium once ntay > next.
-        # The next al1 uses that tpl. This row's Ip stays the column out.Ip.
+        # tpl_cal runs after ptoke1. al1 = tpl/TOK already scaled this column
+        # to the tpl that entered the step, and that column is the row's Ip.
+        # ntay > next replaces tpl with this step's tpl_tor for the next al1
+        # and for the tpl0 that time_step copies. The first open step has not
+        # called tpl_cal, so it leaves the column tpl in place.
         dina_diff = ev.get("dina") or {}
         tpl_kA = dina_diff.get("tpl_kA")
         ntay = int(getattr(state, "dina_ntay", 1))
