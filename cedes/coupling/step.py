@@ -1602,26 +1602,47 @@ def _voltage_currents(ctx, state, out):
     Muu = M[np.ix_(u, u)]
     A = Muu / dt + np.diag(R[u])
     A = 0.5 * (A + A.T)
-    rhs = (Muu @ I_prev[u]) / dt
-    if k.size:
-        i_k = np.asarray(ctx.I_known, dtype=np.float64).ravel()
-        n_k = min(k.size, i_k.size)
-        rhs = rhs - M[np.ix_(u, k[:n_k])] @ ((i_k[:n_k] - I_prev[k[:n_k]]) / dt)
-    if n_int:
-        rhs = rhs - Mey[np.ix_(u, np.arange(n_int))] @ dIy
-    rhs = rhs + V[u]
-    try:
-        I_u = np.linalg.solve(A, rhs)
-    except np.linalg.LinAlgError:
+
+    def _euler(base):
+        rhs_e = (Muu @ base[u]) / dt
+        if k.size:
+            i_k = np.asarray(ctx.I_known, dtype=np.float64).ravel()
+            n_k = min(k.size, i_k.size)
+            rhs_e = rhs_e - M[np.ix_(u, k[:n_k])] @ ((i_k[:n_k] - base[k[:n_k]]) / dt)
+        if n_int:
+            rhs_e = rhs_e - Mey[np.ix_(u, np.arange(n_int))] @ dIy
+        rhs_e = rhs_e + V[u]
+        try:
+            solved = np.linalg.solve(A, rhs_e)
+        except np.linalg.LinAlgError:
+            return None
+        if not np.all(np.isfinite(solved)):
+            return None
+        stepped = base.copy()
+        stepped[u] = solved
+        if k.size:
+            i_k = np.asarray(ctx.I_known, dtype=np.float64).ravel()
+            n_k = min(k.size, i_k.size)
+            stepped[k[:n_k]] = i_k[:n_k]
+        return stepped
+
+    I_e = _euler(I_prev)
+    if I_e is None:
         return I_prev
-    if not np.all(np.isfinite(I_u)):
-        return I_prev
-    I_e = I_prev.copy()
-    I_e[u] = I_u
-    if k.size:
-        i_k = np.asarray(ctx.I_known, dtype=np.float64).ravel()
-        n_k = min(k.size, i_k.size)
-        I_e[k[:n_k]] = i_k[:n_k]
+    # The equil call that crosses t_end already ran gen (n_matlab_kav.f:647)
+    # and time_gen, then goes to 1001 and runs gen again (line 1132).
+    # One published step is two Euler updates. pl_integ's fdd drop on the
+    # next tpl_cal is that pair: DINA's PF step there is twice the following
+    # single gen, and the greens of the published 1.204 currents are only
+    # the second half.
+    if (
+        getattr(ctx, "dina_lag", False)
+        and not getattr(state, "dina_tpl_ready", False)
+        and float(ctx.t_next) > 1201.0
+    ):
+        stacked = _euler(I_e)
+        if stacked is not None:
+            I_e = stacked
     return I_e
 
 
