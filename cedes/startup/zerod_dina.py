@@ -446,9 +446,13 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
             n_d, n0 = en01_particles(
                 n_d, n0, ne, prog, R, a, kappa, dt, tau, Te, t_a,
             )
-            Te, Ti = _en01_temperatures(
+            te_new, ti_new = _en01_temperatures(
                 Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau,
             )
+            # The 1.304 s step wrote 2.6e9 eV and the next Te0 was 1e14 eV.
+            # That value is not an en_01 temperature and does not replace the previous one.
+            if np.isfinite(te_new) and np.isfinite(ti_new) and 0.2 <= te_new <= 1.0e6 and 0.0 <= ti_new <= 1.0e6:
+                Te, Ti = te_new, ti_new
         t_a = tau
     comp = _impurity_0d(Te, max(n_d, 1.0), f_be, f_w, imp_dir)
     ne = float(comp["ne"])

@@ -1866,15 +1866,28 @@ def _profiles_after_equilibrium(ctx, state, ev):
     try:
         from cedes.equilibrium.dina_picard import profiles_from_equilibrium
         out = updated["out"]
-        pp, pff, poa = profiles_from_equilibrium(
-            np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-            float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
-            np.asarray(pre["geo"].s), np.asarray(pre["kin"]["Te"]), np.asarray(pre["kin"]["Ti"]),
-            np.asarray(pre["kin"]["ne"]),
+        te_prof = np.asarray(pre["kin"]["Te"], dtype=np.float64)
+        ti_prof = np.asarray(pre["kin"]["Ti"], dtype=np.float64)
+        # Before 3.5 s the profiles are en_01. The runaway Te0 (1e14 eV) does not enter pp, pff.
+        runaway = (
+            float(ctx.t_next) <= t_2d_ms + 1.0e-6
+            and (
+                not np.all(np.isfinite(te_prof))
+                or not np.all(np.isfinite(ti_prof))
+                or float(np.nanmax(te_prof)) > 1.0e6
+                or float(np.nanmax(ti_prof)) > 1.0e6
+            )
         )
-        held = dict(updated.get("dina_eq") or {})
-        held.update(pp=pp, pff=pff, poa=poa)
-        updated["dina_eq"] = held
+        if not runaway:
+            pp, pff, poa = profiles_from_equilibrium(
+                np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+                float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
+                np.asarray(pre["geo"].s), te_prof, ti_prof,
+                np.asarray(pre["kin"]["ne"]),
+            )
+            held = dict(updated.get("dina_eq") or {})
+            held.update(pp=pp, pff=pff, poa=poa)
+            updated["dina_eq"] = held
     except Exception:
         pass
     return updated
@@ -2224,7 +2237,9 @@ def _finish(ctx, state, ev, outer, mix):
             "Z_min": -1.60, "Z_max": 1.60,
         }
     else:
-        line = getattr(ctx, "dina_polyline", None)
+        line = getattr(out, "report_line", None)
+        if line is None or np.asarray(line[0]).size < 4:
+            line = getattr(ctx, "dina_polyline", None)
         if line is not None and np.asarray(line[0]).size >= 4:
             shape = shape_of_lcfs(line[0], line[1], out.R_A, out.Z_A)
         else:
@@ -2399,11 +2414,15 @@ def _finish(ctx, state, ev, outer, mix):
         n_gmres_tot=int(getattr(ctx, "n_gmres_tot", 0)),
         n_eval_tot=int(getattr(ctx, "n_eval_tot", 0)),
     )
-    j_phi = getattr(out, "j_phi", None)
-    if j_phi is not None and getattr(out, "mask", None) is not None:
-        from cedes.equilibrium.shape import current_centre
-        _rc, _zc = current_centre(np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z), j_phi, out.mask)
-        new.z_cur = float(_zc)
+    z_column = getattr(out, "z_column", None)
+    if z_column is not None and np.isfinite(float(z_column)):
+        new.z_cur = float(z_column)
+    else:
+        j_phi = getattr(out, "j_phi", None)
+        if j_phi is not None and getattr(out, "mask", None) is not None:
+            from cedes.equilibrium.shape import current_centre
+            _rc, _zc = current_centre(np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z), j_phi, out.mask)
+            new.z_cur = float(_zc)
     new.rsep_m = float(getattr(out, "rsep_m", float("nan")))
     new.zsep_m = float(getattr(out, "zsep_m", float("nan")))
     if getattr(ctx, "dina_zvel", None) is not None:

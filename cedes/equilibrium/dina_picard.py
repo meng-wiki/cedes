@@ -1297,14 +1297,16 @@ def _limiter_contact_max(psi, R, Z, wall_r, wall_z, r_sep, z_sep):
     return float(best), float(br), float(bz)
 
 
-def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta0):
-    """``separatrix1``: the smallest ψ among the samples just before ψ rises.
+def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta0,
+                    p_floor=-1.0e14):
+    """``separatrix1``: the highest pre-rise minimum that stays above the floor.
 
-    Each ray starts at ``0.9 * 0.5 * eu`` and steps by ``0.1 * delta0``. The
-    sample before ψ rises is kept. ``psep`` is the smallest of those values.
-    A higher minimum on the inboard ray does not discard a ray that is still
-    falling at the disk edge; that ray keeps walking. The wall value is not
-    a minimum unless ψ rose on the previous sample.
+    ``p_min`` starts at the caller's lower bound. ``neq0`` passes ``-1e14``.
+    The sample before ψ rises is kept only when it is not below ``p_min``, and
+    it becomes the new ``p_min``, so the kept value is the highest such minimum.
+    A ray that falls below ``p_min`` drops the rest of that ray. A ray that is
+    still falling at the limiter writes the wall ψ when that value is not below
+    ``p_min``.
     """
     del wall_r, wall_z
     n = int(np.asarray(t_lim).size)
@@ -1313,6 +1315,7 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
     dpo = 0.1 * float(delta0)
     if dpo <= 0.0:
         dpo = 1.0e-4 * float(eu)
+    p_min = float(p_floor)
     best = None
     for i in range(n):
         if not valid[i]:
@@ -1327,7 +1330,6 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
         ze = float(z_a) + poi * s
         ps = 1.0e19
         poi -= dpo
-        hit = None
         for _step in range(10000):
             poi += dpo
             at_wall = poi >= pom
@@ -1341,28 +1343,29 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
                 break
             rose = ps > ps0
             if at_wall and not rose:
+                if ps >= p_min:
+                    p_min = float(ps)
+                    best = (float(re), float(ze), p_min)
+                break
+            if ps < p_min:
                 break
             if ps < ps0:
                 continue
             if ps0 < 1.0e18:
-                hit = (re0, ze0, float(ps0))
+                p_min = float(ps0)
+                best = (float(re0), float(ze0), p_min)
             break
-        if hit is None:
-            continue
-        if best is None or hit[2] < best[2]:
-            best = hit
     if best is None:
         return float("nan"), float("nan"), float("nan")
     return float(best[2]), float(best[0]), float(best[1])
 
 
 def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
-    """Iso-ψ polyline of the smallest pre-rise minimum, and the current inside it.
+    """Iso-ψ polyline of ``separatrix1`` and the current inside it.
 
-    ``separatrix1`` walks out from ``0.5*eu``. Every sample before ψ rises is
-    kept, and ``psep`` is the smallest of those. An inboard rise does not drop
-    a ray that is still falling further out. ``pbound`` is ``5e-3`` of the way
-    from that value back toward the axis.
+    ``psep`` is the highest pre-rise minimum that stays above the caller's
+    floor, or the wall ψ when the ray is still falling there. ``pbound`` is
+    ``5e-3`` of the way from that value back toward the axis.
     """
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
@@ -1475,26 +1478,38 @@ def picard(
     seed_r = float(rref)
     seed_z = float(zref)
     last_bound = None
+    column = None
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+        # spoint on the mixed flux, before virtual_field pins the gradient.
+        # rref, zref follow that axis, so it can leave the midplane.
+        axis_r, axis_z, _axis_psi = follow_axis(psi, R, Z, seed_r, seed_z, EU_CM)
+        if not np.isfinite(axis_r) or not np.isfinite(axis_z):
+            break
+        seed_r, seed_z = float(axis_r), float(axis_z)
+        rref, zref = seed_r, seed_z
+        if column is None:
+            # One separatrix1 on the flux this step starts with. Later passes
+            # of this step keep this column: a higher minimum on the updated
+            # flux is not a new psep, and the reported R, κ are this polyline.
+            col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
+                psi, R, Z, tables_m.inside_limiter,
+                np.asarray(tables_m.limiter_R) * CM_PER_M,
+                np.asarray(tables_m.limiter_Z) * CM_PER_M,
+                axis_r, axis_z, sign,
+            )
+            ax = getattr(plasma_boundary, "last_axis", None)
+            if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
+                seed_r, seed_z = float(ax[0]), float(ax[1])
+                rref, zref = seed_r, seed_z
+            line = getattr(plasma_boundary, "last_line", None)
+            column = (col_mask, col_psi_n, col_b, rb, zb, line)
         if virtual:
             psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
             psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, rref, zref)
         psi_g = psi
-        # The current is built on the spoint axis. A global O-point of the
-        # coil field is not the column.
-        axis_r, axis_z, _axis_psi = follow_axis(psi_g, R, Z, seed_r, seed_z, EU_CM)
-        if not np.isfinite(axis_r) or not np.isfinite(axis_z):
-            break
-        seed_r, seed_z = axis_r, axis_z
-        # psi_b's contact is the boundary of this pass and of the reported column.
-        col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
-            psi_g, R, Z, tables_m.inside_limiter,
-            np.asarray(tables_m.limiter_R) * CM_PER_M,
-            np.asarray(tables_m.limiter_Z) * CM_PER_M,
-            axis_r, axis_z, sign,
-        )
+        col_mask, col_psi_n, col_b, rb, zb, _line = column
         region = {"mask": col_mask, "psiN": col_psi_n}
         last_bound = (col_mask, col_psi_n, col_b, rb, zb)
         ok = bool(np.any(col_mask))
@@ -1517,7 +1532,7 @@ def picard(
     bound_psi = bound_r = bound_z = float("nan")
     if last_bound is not None:
         bound_mask, bound_n, bound_psi, bound_r, bound_z = last_bound
-    return PicardState(
+    state = PicardState(
         psi_pl=pspl, psi_total=psi_g, brad=brad, bvert=bvert,
         rref_cm=seed_r, zref_cm=seed_z, n_iter=n_iter, errm=errm, al1=al1,
         kind="equil" if float(omega) == OMEGA_EQUIL else "equil2",
@@ -1525,6 +1540,8 @@ def picard(
         mask=bound_mask, psi_n=bound_n, psi_b=float(bound_psi),
         rb_cm=float(bound_r), zb_cm=float(bound_z), diverted=False,
     )
+    state.report_line_cm = None if column is None else column[5]
+    return state
 
 
 def disk(R_cm, Z_cm, psi_ext, tpl, r0=R0_DISK_CM, z0=Z0_DISK_CM, eu=EU_CM):
@@ -1737,6 +1754,26 @@ def equilibrium_si(
     )
     result.rsep_m = float(region.get("rsep_m", float("nan")))
     result.zsep_m = float(region.get("zsep_m", float("nan")))
+    line_cm = getattr(state, "report_line_cm", None)
+    if line_cm is not None:
+        result.report_line = (
+            np.asarray(line_cm[0], dtype=np.float64) / CM_PER_M,
+            np.asarray(line_cm[1], dtype=np.float64) / CM_PER_M,
+        )
+    else:
+        result.report_line = None
+    # z_cur of this same column: f00 summed where the mask is the closed flux.
+    # A vanishing tok uses the polyline centroid, which stays inside the column.
+    w = np.where(np.asarray(result.mask), np.asarray(j, dtype=np.float64), 0.0)
+    tok = float(np.sum(w))
+    if abs(tok) >= 1.0e-12:
+        _rr, zz = np.meshgrid(R_m, Z_m, indexing="ij")
+        result.z_column = float(np.sum(zz * w) / tok)
+    elif result.report_line is not None and np.asarray(result.report_line[0]).size >= 3:
+        from cedes.equilibrium.shape import polygon_centroid
+        _rc, result.z_column = polygon_centroid(np.column_stack(result.report_line))
+    else:
+        result.z_column = float("nan")
     # pl_integ averages the plasma array pspl, not psi_g - psext. The virtual
     # field is added only to the total flux, and that difference stays near the
     # coil flux instead of L·I.
