@@ -299,7 +299,15 @@ def current_density(R, psix, inside, poa, pp, pff, rs0):
     f = np.zeros(inside.shape, dtype=np.float64)
     if not np.any(inside):
         return f
-    pprime, fprime = lookup_pp_pff(poa, pp, pff, np.sqrt(np.clip(psix, 0.0, 1.0)))
+    root = np.sqrt(np.clip(psix, 0.0, 1.0))
+    # cur_den_p reads fit_pp_pff. With at least four knots the same sample is
+    # feeti on poa, which is the interpolant map and the i_old branch use.
+    if np.asarray(poa).size >= 4 and np.asarray(pp).size >= 4 and np.asarray(pff).size >= 4:
+        from cedes.equilibrium.dina_bound import feeti_many
+        pprime = feeti_many(poa, pp, root)
+        fprime = feeti_many(poa, pff, root)
+    else:
+        pprime, fprime = lookup_pp_pff(poa, pp, pff, root)
     rs0 = float(rs0)
     radius = R[:, None] if R.ndim == 1 else R
     f_pp = -pprime * radius / rs0
@@ -1366,12 +1374,12 @@ def _separatrix_psi(psi, R, Z, r_a, z_a, t_lim, valid, wall_r, wall_z, eu, delta
     return float(best[2]), float(best[0]), float(best[1])
 
 
-def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
-    """Iso-ψ polyline of ``separatrix1`` and the current inside it.
+def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign, eu=None, elong=1.0):
+    """Iso-ψ polyline of one ``ptoke1`` boundary, and the current inside it.
 
-    ``psep`` is the highest pre-rise minimum that stays above the caller's
-    floor, or the wall ψ when the ray is still falling there. ``pbound`` is
-    ``5e-3`` of the way from that value back toward the axis.
+    ``pom_lim`` gives the limiter radius. ``separatrix1`` then ``psi_b`` give
+    ``psep``. ``pbound`` is ``5e-3`` of the way from that value back toward
+    the axis, and ``bound_coor`` traces it.
     """
     psi = np.asarray(psi, dtype=np.float64)
     R = np.asarray(R, dtype=np.float64)
@@ -1379,16 +1387,22 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign):
     plasma_boundary.last_line = None
     n_theta = 134
     # spoint from the seed. Farther than eu, mag_ax stays within half a cell.
-    eu = 1.60 if float(np.nanmax(np.abs(R))) < 50.0 else 160.0
-    r_a, z_a, psi_mag = follow_axis(psi, R, Z, r_a, z_a, eu)
+    axis_eu = 1.60 if float(np.nanmax(np.abs(R))) < 50.0 else 160.0
+    r_a, z_a, psi_mag = follow_axis(psi, R, Z, r_a, z_a, axis_eu)
     plasma_boundary.last_axis = (float(r_a), float(z_a), float(psi_mag))
     t, rr, zz, valid = limiter_rays(r_a, z_a, wall_r, wall_z, n_theta)
     if not np.any(valid):
         empty = np.zeros(psi.shape, dtype=bool)
         return empty, np.ones(psi.shape), float("nan"), float(r_a), float(z_a), False
     delta0 = 1.2 * float(np.hypot(float(R[1] - R[0]), float(Z[1] - Z[0])))
-    psi_sep, r_b, z_b = _separatrix_psi(
-        psi, R, Z, r_a, z_a, t, valid, wall_r, wall_z, eu, delta0,
+    cm = float(np.nanmax(np.abs(R))) >= 50.0
+    eu_ref = float(eu) if eu is not None and np.isfinite(float(eu)) else (
+        BREAK_EU_CM if cm else BREAK_EU_CM / CM_PER_M
+    )
+    from cedes.equilibrium.dina_bound import psep_from_separatrix
+    theta = np.linspace(0.0, 2.0 * np.pi, n_theta, endpoint=False)
+    psi_sep, r_b, z_b = psep_from_separatrix(
+        psi, R, Z, r_a, z_a, theta, t, valid, wall_r, wall_z, eu_ref, elong, delta0,
     )
     if not np.isfinite(psi_sep):
         k = int(np.argmin(np.where(valid, t, np.inf)))
@@ -1453,11 +1467,12 @@ def picard(
     tables_m, sign, R_m, Z_m,
     brad, bvert, rref, zref, virtual,
     max_iter=MAX_ITER,
+    eu_cm=None, elong=None,
 ):
-    """One time step of ``ptoke1``: mix, optional virtual field, current, boundary, solve, half-average.
+    """Repeated ``ptoke1`` calls: each one finds the boundary, then one solve.
 
     The right-hand side reads ``pp`` and ``pff`` from the previous step. ``al1``
-    only rescales that pair inside this Picard, which is what ``ptoke1`` does
+    only rescales that pair inside this call, which is what ``ptoke1`` does
     after ``cur_dens``. The arrays passed in are not mutated.
     """
     R = np.asarray(R_cm, dtype=np.float64)
@@ -1485,39 +1500,41 @@ def picard(
     seed_z = float(zref)
     last_bound = None
     column = None
-    # brz is applied once, about the axis the step starts with. hold_axis is not
-    # repeated before spoint: doing that pins the recorded axis at Z = 0.
-    psi_ref = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
-    if virtual:
-        psi_ref = virtual_field(psi_ref, R, Z, brad, bvert, seed_r, seed_z)
-        psi_ref, brad, bvert = hold_axis(psi_ref, R, Z, brad, bvert, seed_r, seed_z)
-    axis_r, axis_z, _axis_psi = follow_axis(psi_ref, R, Z, seed_r, seed_z, EU_CM)
-    if np.isfinite(axis_r) and np.isfinite(axis_z):
-        seed_r, seed_z = float(axis_r), float(axis_z)
-    col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
-        psi_ref, R, Z, tables_m.inside_limiter,
-        np.asarray(tables_m.limiter_R) * CM_PER_M,
-        np.asarray(tables_m.limiter_Z) * CM_PER_M,
-        seed_r, seed_z, sign,
-    )
-    ax = getattr(plasma_boundary, "last_axis", None)
-    if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
-        seed_r, seed_z = float(ax[0]), float(ax[1])
-    line = getattr(plasma_boundary, "last_line", None)
-    column = (col_mask, col_psi_n, col_b, rb, zb, line)
-    rref, zref = seed_r, seed_z
+    eu_now = BREAK_EU_CM if eu_cm is None or not np.isfinite(float(eu_cm)) else float(eu_cm)
+    elong_now = 1.0 if elong is None or not np.isfinite(float(elong)) or float(elong) <= 0.0 else float(elong)
+    wall_r = np.asarray(tables_m.limiter_R) * CM_PER_M
+    wall_z = np.asarray(tables_m.limiter_Z) * CM_PER_M
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
         if virtual:
-            psi = virtual_field(psi, R, Z, brad, bvert, rref, zref)
+            psi = virtual_field(psi, R, Z, brad, bvert, seed_r, seed_z)
+            # hold_axis once, about the axis the step starts with. Repeating it
+            # before spoint pins the recorded axis at Z = 0.
+            if n_iter == 1:
+                psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, seed_r, seed_z)
         # spoint on this flux. The reference is not pulled back to Z = 0.
         axis_r, axis_z, _axis_psi = follow_axis(psi, R, Z, seed_r, seed_z, EU_CM)
         if not np.isfinite(axis_r) or not np.isfinite(axis_z):
             break
         seed_r, seed_z = float(axis_r), float(axis_z)
         psi_g = psi
-        col_mask, col_psi_n, col_b, rb, zb, _line = column
+        col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
+            psi, R, Z, tables_m.inside_limiter, wall_r, wall_z,
+            seed_r, seed_z, sign, eu=eu_now, elong=elong_now,
+        )
+        ax = getattr(plasma_boundary, "last_axis", None)
+        if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
+            seed_r, seed_z = float(ax[0]), float(ax[1])
+        line = getattr(plasma_boundary, "last_line", None)
+        column = (col_mask, col_psi_n, col_b, rb, zb, line)
+        if line is not None and np.asarray(line[0]).size >= 4:
+            width = float(np.nanmax(line[0]) - np.nanmin(line[0]))
+            height = float(np.nanmax(line[1]) - np.nanmin(line[1]))
+            if width > 1.0e-6:
+                eu_now = 0.5 * width
+                elong_now = height / width
+        rref, zref = seed_r, seed_z
         region = {"mask": col_mask, "psiN": col_psi_n}
         last_bound = (col_mask, col_psi_n, col_b, rb, zb)
         ok = bool(np.any(col_mask))
@@ -1549,6 +1566,8 @@ def picard(
         rb_cm=float(bound_r), zb_cm=float(bound_z), diverted=False,
     )
     state.report_line_cm = None if column is None else column[5]
+    state.eu_cm = float(eu_now)
+    state.elong = float(elong_now)
     return state
 
 
@@ -1645,6 +1664,7 @@ def equilibrium_si(
     te=None, ti=None, ne=None, s_kin=None,
     brad=0.0, bvert=0.0, rref_cm=None, zref_cm=None,
     rs0_cm=RS0_CM, max_iter=MAX_ITER,
+    eu_cm=None, elong=None,
 ):
     """Run the disk or the free-boundary Picard and return an ``EqResult`` in SI.
 
@@ -1659,7 +1679,8 @@ def equilibrium_si(
     psi_pl = np.asarray(psi_pl_si, dtype=np.float64) / PSI_TO_SI
     psi_ext = np.asarray(psi_ext_si, dtype=np.float64) / PSI_TO_SI
     tpl = float(ip_A) / 1.0e3
-    free = float(t_s) >= T_EQ_S
+    # evolution still writes the disk at 1.200 s. ptoke1 starts on the next step.
+    free = float(t_s) > T_EQ_S
     if not free:
         state = disk(R, Z, psi_ext, tpl, r0=BREAK_R_CM, z0=BREAK_Z_CM, eu=BREAK_A_CM)
         f_scaled, _al1 = disk_current(R, Z, tpl, BREAK_R_CM, BREAK_Z_CM, BREAK_A_CM)
@@ -1683,6 +1704,8 @@ def equilibrium_si(
             # ptoke1 is called again while it1 ≠ 0, at most 20 times, and the
             # time step continues with the last column.
             max_iter=min(int(max_iter), 20),
+            eu_cm=None if eu_cm is None else float(eu_cm),
+            elong=None if elong is None else float(elong),
         )
         f_scaled = np.zeros_like(psi_pl)
     total_si = state.psi_total * PSI_TO_SI
@@ -1796,6 +1819,8 @@ def equilibrium_si(
         "errm": state.errm,
         "n_iter": state.n_iter,
         "al1": state.al1,
+        "eu_cm": float(getattr(state, "eu_cm", BREAK_EU_CM)),
+        "elong": float(getattr(state, "elong", 1.0)),
     }
     return result, info
 

@@ -1206,9 +1206,8 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
     _na = _n_active(tables)
     psi_ext = np.asarray(_external_flux_jit(tables, I_e_iter[:_na], I_e_iter[_na:]))
     psi = np.asarray(psi_pl) + psi_ext
-    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) < 1200.0:
-        # ptoke0's written surface is the geometric circle. An iso-psi of the coil field is not.
-        # At 1.2 s the traced field stays psi_pl + psi_ext, the total flux ptoke0 left in psi_g.
+    if getattr(ctx, "dina_lag", False) and float(ctx.t_next) <= 1200.0:
+        # ptoke0's written surface is the geometric circle through the step that ends at 1.200 s.
         R = np.asarray(tables.R, dtype=np.float64)
         Z = np.asarray(tables.Z, dtype=np.float64)
         RR, ZZ = np.meshgrid(R, Z, indexing="ij")
@@ -1220,7 +1219,7 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         loc = jax.device_get(_locate_pinned_jit(jnp.asarray(psi), tables, sign, jnp.asarray(pin[0])))
     has, R_A, Z_A, psi_A, psi_B, diverted, mask, _psiN, lim_ok = loc
     host_axis = (bool(has), float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted))
-    if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) >= 1200.0 - 1.0e-6:
+    if getattr(ctx, "dina_lag", False) and getattr(ctx, "dina_after", False) and float(ctx.t_next) > 1200.0:
         # First free boundary and every later one: psi_A and psi_B are samples of this
         # same total flux. The previous disk step's psi_A is a different number.
         from cedes.equilibrium.dina_picard import plasma_boundary
@@ -1229,9 +1228,13 @@ def _frozen_map(ctx, state, psi_pl, I_e_iter, ff_s, ff_y):
         if not np.isfinite(axis_r) or not np.isfinite(axis_z):
             axis_r, axis_z = 5.88, 0.0
         ctx.dina_polyline = None
+        eu_m = getattr(state, "dina_eu_cm", None)
+        elong = getattr(state, "dina_elong", None)
         bmask, _bn, bpsi, _br, _bz, bdiv = plasma_boundary(
             psi, np.asarray(tables.R), np.asarray(tables.Z), tables.inside_limiter,
             tables.limiter_R, tables.limiter_Z, axis_r, axis_z, sign,
+            eu=None if eu_m is None else float(eu_m) / 100.0,
+            elong=1.0 if elong is None else float(elong),
         )
         if np.any(bmask) and np.isfinite(bpsi):
             has = True
@@ -1449,6 +1452,8 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             rref_cm=getattr(state, "dina_rref_cm", None),
             zref_cm=getattr(state, "dina_zref_cm", None),
             max_iter=int(getattr(ctx, "dina_passes", 20) or 20),
+            eu_cm=getattr(state, "dina_eu_cm", None),
+            elong=getattr(state, "dina_elong", None),
         )
         out.I_e = _voltage_currents(ctx, state, out)
         # state.Iy is the passive-current vector, not the plasma grid. plasma0
@@ -2351,6 +2356,9 @@ def _finish(ctx, state, ev, outer, mix):
         new.dina_bvert = float(eq.get("bvert", getattr(state, "dina_bvert", 0.0)))
         new.dina_rref_cm = float(eq.get("rref_cm", getattr(state, "dina_rref_cm", float("nan"))))
         new.dina_zref_cm = float(eq.get("zref_cm", getattr(state, "dina_zref_cm", float("nan"))))
+        if eq.get("eu_cm") is not None and np.isfinite(float(eq["eu_cm"])):
+            new.dina_eu_cm = float(eq["eu_cm"])
+            new.dina_elong = float(eq.get("elong", 1.0))
         if eq.get("pp") is not None:
             new.dina_pp = np.asarray(eq["pp"])
             new.dina_pff = np.asarray(eq["pff"])
@@ -2466,16 +2474,13 @@ def _finish(ctx, state, ev, outer, mix):
                 f"phase C step jumped Ip {float(state.ip):.4e}→{float(out.Ip):.4e} A"
             )
     if getattr(ctx, "dina_lag", False) and float(ctx.t_next) > 1200.0:
-        # tpl_cal_c: tpl_tor = -coef*c2(n)*psi(n). Once ntay > next (next = 1)
-        # that edge current replaces tpl. scr_data column 2 stays a reference.
+        # The edge current is kept for the circuit. history Ip stays the column
+        # al1 already pulled to tpl, and is not replaced by tpl_tor.
         dina_diff = ev.get("dina") or {}
         tpl_kA = dina_diff.get("tpl_kA")
         ntay = int(getattr(state, "dina_ntay", 1))
         if tpl_kA is not None and ntay > 1 and np.isfinite(float(tpl_kA)):
             new.dina_tpl_tor = float(tpl_kA)
-            new.ip = float(tpl_kA) * 1.0e3
-            rec.Ip = new.ip
-            rec.Ip_1d = new.ip
     return new, rec
 
 
