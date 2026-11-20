@@ -150,3 +150,7 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 `dina-align-1p5-lcfs.png` 的 R 参考取的是 history 的 `g6`、`g3` 列，那是测到的壁间隙 `gaps_m`，1.200 s 分别是 2.174 m 和 1.580 m。改正后的图是 `dina-align-1p5-lcfs-g3g6.png`：Rmin 对 `g6.dat`（410.5 cm，4.105 m），Rmax 对 `g3.dat`（773.5 cm，7.735 m），时间用文件里的秒。CEDES 和 DINA 的曲线没有改。
 
 `dina-align-1p5-lcfs-g3g6.png` 的 Ip 纵轴是整条 DINA 曲线自动定的。evolution 在 47.644 s 的 Ip 是 10.076 MA，横轴只画到 1.294 s，这个点在画面右边外面，仍把纵轴撑到约 10 MA。`dina-align-1p5-lcfs-ip.png` 的 Ip 纵轴只用 0–1.294 s 里三条电流，范围是 0.001–0.252 MA，轴是 0–0.272 MA。
+
+## tpl 交给下一步之后
+
+图是 `dina-align-1p5-stages.png`，history 在 `runs/dina-align-1p5-stages/history.csv`。代码 `c064c87`。目标是 1.5 s。1.208 s 的 Ip 相对误差是 0.798，超过 0.5，积分停住。末行 Ip = 21924 A，参考 108727 A，Rmin = 5.856 m，Rmax = 7.270 m，kappa = 0.861，z_cur = 0.0006 m。1.200 s CEDES 仍是圆盘：Ip = 101000 A，R = 5.640–6.760 m，kappa = 1，z_cur = 0。同一时刻 DINA 的 Ip = 99000 A，R 相同，elong = 1，z_cur = 0。1.204 s 的柱电流升到 140945 A，随后掉到 1.208 s 的 21924 A。没有进更长的模拟。
