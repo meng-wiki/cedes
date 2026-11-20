@@ -1700,25 +1700,13 @@ def _dina_diffusion(ctx, state, ev, pre):
         np.asarray(psi_ext), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
         bound_R, bound_Z,
     )
-    # tpl_cal sets udd = -(fdd-fdd0)/(tay*100) before DIFMF. The first step
-    # has no stored fdd0, so that voltage is zero until the copy exists.
-    # The two averages in one difference stay on the polyline fdd0 used.
-    # The current line can jump by decimetres; that jump is not the coil voltage.
+    # tpl_cal: udd = -(fdd-fdd0)/(tay*100). fdd is this step's mean of psext
+    # on xbound. fdd0 is the copy time_step made from the previous step's fdd.
     fdd0 = getattr(state, "dina_fdd0", None)
-    prev_line = getattr(state, "dina_fdd_line", None)
-    fdd_delta = None
-    if (
-        fdd0 is not None and np.isfinite(float(fdd0)) and prev_line is not None
-        and np.asarray(prev_line[0]).size >= 2
-    ):
-        fdd_delta = fdd_of_boundary(
-            np.asarray(psi_ext), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-            np.asarray(prev_line[0]), np.asarray(prev_line[1]),
-        )
-    if fdd_delta is None or fdd0 is None or not np.isfinite(float(fdd0)):
+    if fdd is None or fdd0 is None or not np.isfinite(float(fdd)) or not np.isfinite(float(fdd0)):
         udd = 0.0
     else:
-        udd = -(float(fdd_delta) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
+        udd = -(float(fdd) - float(fdd0)) / (float(ctx.dt_ms) * 100.0)
     # equil's first free-boundary step (i_en2 == 1) returns at the write
     # before label 2000. tpl_cal is not called, so tpl stays the column that
     # al1 just scaled. pl_integ inside that ptoke1 still leaves pll and fdd;
