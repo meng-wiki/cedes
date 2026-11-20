@@ -1588,7 +1588,17 @@ def _voltage_currents(ctx, state, out):
     n_old = min(n_int, Iy_old.size)
     if n_old:
         old[:n_old] = Iy_old[:n_old]
-    dIy = (Iy - old) / dt
+    # gen steps the vessel with psp-psp0. On this machine that flux follows the
+    # net plasma current: DINA's vessel changes by a few kA per step through the
+    # disk-to-limiter jump, while the cell-wise difference of two equilibria
+    # whose centroids move moves tens of kA into and out of different cells and
+    # the vessel flux of that pair cancels. The passive row therefore sees the
+    # new current on the previous distribution.
+    ip_old = float(np.sum(old)) if n_old else 0.0
+    if getattr(ctx, "dina_lag", False) and abs(ip_old) > 1.0:
+        dIy = old * ((float(np.sum(Iy)) - ip_old) / ip_old) / dt
+    else:
+        dIy = (Iy - old) / dt
     Muu = M[np.ix_(u, u)]
     A = Muu / dt + np.diag(R[u])
     A = 0.5 * (A + A.T)
@@ -1779,12 +1789,22 @@ def _dina_diffusion(ctx, state, ev, pre):
         udm = float(diff.get("udm", float("nan")))
         dext = float(udd) * float(ctx.dt_ms) * 100.0
         phi = abs(u_edge) / (abs(u_edge) + udm) if np.isfinite(u_edge) and np.isfinite(udm) and (abs(u_edge) + udm) != 0.0 else float("nan")
+        ves_sum = ves_l1 = ves_fdd = float("nan")
+        if isinstance(I_prev, np.ndarray) and I_prev.shape == I_now.shape and I_now.size > na:
+            d_ves = I_now[na:] - I_prev[na:]
+            ves_sum = float(np.sum(d_ves))
+            ves_l1 = float(np.sum(np.abs(d_ves)))
+            psi_ves = np.asarray(_external_flux_jit(
+                ctx.tables, np.zeros(na), d_ves))
+            f_ves = fdd_of_boundary(psi_ves, R_ax, Z_ax, bound_R, bound_Z)
+            ves_fdd = float("nan") if f_ves is None else float(f_ves)
         print(
             f"tpl-terms t={t_s:.3f} pll={float(pll_now or float('nan')):.6g} pll0={float(pll0_use):.6g} "
             f"udd={float(udd):.6g} U={u_edge:.6g} UDM={udm:.6g} dext={dext:.6g} "
             f"phi={phi:.6g} tpl={float(diff.get('tpl_kA', float('nan'))):.6g} "
             f"fdd={float(fdd) if fdd is not None else float('nan'):.8g} "
-            f"fdd0={float(fdd0) if fdd0 is not None else float('nan'):.8g}",
+            f"fdd0={float(fdd0) if fdd0 is not None else float('nan'):.8g} "
+            f"dIves={ves_sum:.6g} |dIves|={ves_l1:.6g} fdd_ves={ves_fdd:.6g}",
             flush=True,
         )
     diff["fdd_line"] = (np.asarray(bound_R, dtype=np.float64).copy(),
