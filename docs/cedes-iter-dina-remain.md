@@ -345,3 +345,13 @@ dina 路径上的限制器控制器、偏滤器控制器和前馈电压改成和
 击穿段的初猜改成 DINA 写进 evolution 的那一套。`d15ma_flattop660_vsg025_zhold_vs1_ipint` 在 1.200 s 及以前每一行都是 `rmag_m` = 6.200 m、`zmag_m` = 0、`eu_m` = 1.120 m、`elong` = 1、`xleft_m` = 5.640 m、`xright_m` = 6.760 m。1.202 s 的 4.125–7.650 m 是自由边界第一步，不是初猜。`dop_pet` 写 `xleft = rmag − 0.5*eu`。CEDES 现在的圆盘是 R = 5.88 m、小半径 1.60 m，1.2 s 之前写出 R = 4.28–7.48 m、kappa = 1。
 
 1.2 s 之前的圆盘改为圆心 R = 6.200 m、Z = 0，小半径 a = 0.560 m（`eu/2`），拉长比 1。写出的 Rmin、Rmax、kappa 是 5.640 m、6.760 m、1。1.2 s 之后的自由边界搜索半径仍是 1.60 m。Ip 的算法不改，不把 `scr_data` 写回 Ip。电流和形状不加钳位。这次从 t = 0 跑到 1.5 s。
+
+`7b21b17` 的 `runs/dina-align-1p5-disk` 停在 1.214 s。对照的是 `d15ma_flattop660_vsg025_zhold_vs1_ipint` 的 `evolution_summary.csv`。
+
+1.200 s：CEDES 的 Ip = 101000 A，R = 4.141–7.406 m，kappa = 1.112，z_cur = −0.0140 m。DINA 的 Ip = 99000 A，xleft = 5.640 m，xright = 6.760 m，elong = 1，z_cur = 0。CEDES 这一行已经离开圆盘。步末时刻等于 1.200 s，`equilibrium_si` 用 `t ≥ 1.2` 走自由边界；进入这一步的 tpl 是击穿爬升在 1.200 s 的 101 kA，`al1 = tpl/TOK` 把柱电流拉到它，所以写出的 Ip 仍是 101000 A。`tpl_cal` 要到步末大于 1.201 s 才替换 Ip。DINA 在 1.200 s 仍写圆盘，自由边界从 1.202 s 才出现：那里 Ip = 101000 A，xleft = 4.125 m，xright = 7.650 m，elong = 1.053。
+
+1.214 s：CEDES 的 Ip = 48825 A，R = 4.834–7.735 m，kappa = 1.214，z_cur ≈ 0。DINA 的 Ip = 124599 A，xleft = 4.115 m，xright = 7.790 m，elong = 1.058，z_cur = −0.00328 m。
+
+48825 A 不是被 `al1` 缩小的柱电流。1.212 s 写出的 Ip 是 109117 A，它作为 1.214 s 的 tpl 进入平衡。`al1 = tpl/TOK` 把这一步的柱电流拉到 109117 A。步末大于 1.201 s 且 `ntay > 1`，history 改写成 `tpl_tor = −(10/(4π))·c2(n)·ψ(n)` = 48.825 kA。边缘的 `ψ(n)` 来自 `ntay > next` 的边界：`(−dmn(n) + udd·tay·100 + pll0·tpl0) / x1b`，`x1b = pll·10·c2(n)/(4π·ha(n))`，`pll = 2π·〈pspl〉/tpl`。DINA 同一时刻的 Ip 是 124599 A，仍在从 101 kA 往上走。
+
+5.640–6.760 m 是 1.198 s 及以前的几何圆盘，半径 0.560 m。1.214 s 的 4.834–7.735 m 是这一步 `separatrix1` 的 `report_line`。`picard` 在迭代之前对混合磁通做一次 `plasma_boundary`：`psep` 是 134 条限制器射线上、ψ 回升前的最高极小，射线到壁仍在下降时改用壁上的 ψ；折线画在 `pbound = psep + 0.005·(pmag − psep)`。`_finish` 在 `kind` 不再是 disk 时用这条折线算 Rmin、Rmax、kappa。圆盘在 1.200 s 那一步就已经换成同一条折线，当时是 R = 4.141–7.406 m、kappa = 1.112。
