@@ -533,19 +533,26 @@ def evolve_dina(
     pfi = 2.0 * np.pi * float(R_A) * c3 * f
     dfmax = np.cumsum(pfi * ha)
     dfmax[0] = 0.0
-    if dfmax_prev is None or np.asarray(dfmax_prev).size != n:
+    prev_f = None if dfmax_prev is None else np.asarray(dfmax_prev, dtype=np.float64)
+    if prev_f is None or prev_f.size != n or float(np.max(np.abs(prev_f))) == 0.0:
         dfmax0 = dfmax.copy()
     else:
-        dfmax0 = np.asarray(dfmax_prev, dtype=np.float64)
+        dfmax0 = prev_f
     psval = psval_of(float(psi_A), float(psi_B), s_surf, bool(diverted))
     # map.f stores dm0 = 2π psval in the units write_eqdsk undoes with 1e-5.
     # pll*tpl and fdd are already in those units. An SI dm0 leaves -dmn too
     # small to cancel pll0*tpl0, and tpl then follows pll0/pll.
     dm0 = dm0_from_psval(psval) / 1.0e-5
-    if dm0_prev is None or np.asarray(dm0_prev).size != n:
+    # Steps before 1.2 s do not call DIFMF and leave a zero placeholder.
+    # That is not dm_help. The first tpl_cal starts from this surface.
+    prev_dm = None if dm0_prev is None else np.asarray(dm0_prev, dtype=np.float64)
+    if (
+        prev_dm is None or prev_dm.size != n or not np.any(np.isfinite(prev_dm))
+        or float(np.max(np.abs(prev_dm))) == 0.0
+    ):
         dmn = dm0.copy()
     else:
-        dmn = np.asarray(dm0_prev, dtype=np.float64) / 1.0e-5
+        dmn = prev_dm / 1.0e-5
     te = _interp(s_rho, Te_rho, s_surf)
     ne = _interp(s_rho, ne_rho, s_surf)
     q = _interp(s_rho, q_rho, s_surf)
