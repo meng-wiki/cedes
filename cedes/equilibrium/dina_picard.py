@@ -1422,7 +1422,12 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign, eu=None, 
     closed = False
     for _try in range(10):
         pts = _inside_vessel(_level_crossings(psi, R, Z, aval), r_a, z_a, t, valid)
-        grown = _axis_chain(pts, r_a, z_a, delta0)
+        # bound_coor keeps fluxcont's first curve of this pbound, the one
+        # through the separatrix, then pomin. The crossing nearest the axis
+        # can be an inner island of the same ψ.
+        anchor_r = float(r_b) if np.isfinite(float(r_b)) else float(r_a)
+        anchor_z = float(z_b) if np.isfinite(float(z_b)) else float(z_a)
+        grown = _axis_chain(pts, anchor_r, anchor_z, delta0)
         if grown is not None:
             chain = grown
             psi_b = float(aval)
@@ -1496,45 +1501,47 @@ def picard(
     if not np.isfinite(rref) or rref <= 0.0:
         rref = R0_DISK_CM
         zref = Z0_DISK_CM
-    seed_r = float(rref)
-    seed_z = float(zref)
+    # rref, zref stay the control point set when free boundary starts
+    # (the disk centre). br_bz_rus_kav samples there on every ptoke1.
+    # The magnetic axis is a separate point and does not replace them.
+    ctrl_r = float(rref)
+    ctrl_z = float(zref)
+    seed_r = float(ctrl_r)
+    seed_z = float(ctrl_z)
     last_bound = None
     column = None
-    eu_now = BREAK_EU_CM if eu_cm is None or not np.isfinite(float(eu_cm)) else float(eu_cm)
-    elong_now = 1.0 if elong is None or not np.isfinite(float(elong)) or float(elong) <= 0.0 else float(elong)
+    eu_in = BREAK_EU_CM if eu_cm is None or not np.isfinite(float(eu_cm)) else float(eu_cm)
+    elong_in = 1.0 if elong is None or not np.isfinite(float(elong)) or float(elong) <= 0.0 else float(elong)
+    eu_now = float(eu_in)
+    elong_now = float(elong_in)
     wall_r = np.asarray(tables_m.limiter_R) * CM_PER_M
     wall_z = np.asarray(tables_m.limiter_Z) * CM_PER_M
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
         if virtual:
-            psi = virtual_field(psi, R, Z, brad, bvert, seed_r, seed_z)
-            # hold_axis once, about the axis the step starts with. Repeating it
-            # before spoint pins the recorded axis at Z = 0.
-            if n_iter == 1:
-                psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, seed_r, seed_z)
-        # spoint on this flux. The reference is not pulled back to Z = 0.
-        axis_r, axis_z, _axis_psi = follow_axis(psi, R, Z, seed_r, seed_z, EU_CM)
+            # psi_tot adds the stored field at (rref, zref), then br_bz_rus_kav
+            # samples the gradient there four times. The next spoint starts at
+            # that control point, not at the magnetic axis.
+            psi = virtual_field(psi, R, Z, brad, bvert, ctrl_r, ctrl_z)
+            psi, brad, bvert = hold_axis(psi, R, Z, brad, bvert, ctrl_r, ctrl_z)
+            axis_r, axis_z, _axis_psi = follow_axis(psi, R, Z, ctrl_r, ctrl_z, EU_CM)
+        else:
+            axis_r, axis_z, _axis_psi = follow_axis(psi, R, Z, seed_r, seed_z, EU_CM)
         if not np.isfinite(axis_r) or not np.isfinite(axis_z):
             break
         seed_r, seed_z = float(axis_r), float(axis_z)
         psi_g = psi
         col_mask, col_psi_n, col_b, rb, zb, _div = plasma_boundary(
             psi, R, Z, tables_m.inside_limiter, wall_r, wall_z,
-            seed_r, seed_z, sign, eu=eu_now, elong=elong_now,
+            seed_r, seed_z, sign, eu=eu_in, elong=elong_in,
         )
         ax = getattr(plasma_boundary, "last_axis", None)
         if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
             seed_r, seed_z = float(ax[0]), float(ax[1])
         line = getattr(plasma_boundary, "last_line", None)
         column = (col_mask, col_psi_n, col_b, rb, zb, line)
-        if line is not None and np.asarray(line[0]).size >= 4:
-            width = float(np.nanmax(line[0]) - np.nanmin(line[0]))
-            height = float(np.nanmax(line[1]) - np.nanmin(line[1]))
-            if width > 1.0e-6:
-                eu_now = 0.5 * width
-                elong_now = height / width
-        rref, zref = seed_r, seed_z
+        # index_calc writes eu after the equilibrium. This search keeps eu_in.
         region = {"mask": col_mask, "psiN": col_psi_n}
         last_bound = (col_mask, col_psi_n, col_b, rb, zb)
         ok = bool(np.any(col_mask))
@@ -1557,15 +1564,24 @@ def picard(
     bound_psi = bound_r = bound_z = float("nan")
     if last_bound is not None:
         bound_mask, bound_n, bound_psi, bound_r, bound_z = last_bound
+    line = None if column is None else column[5]
+    if line is not None and np.asarray(line[0]).size >= 4:
+        width = float(np.nanmax(line[0]) - np.nanmin(line[0]))
+        height = float(np.nanmax(line[1]) - np.nanmin(line[1]))
+        if width > 1.0e-6:
+            eu_now = 0.5 * width
+            elong_now = height / width
     state = PicardState(
         psi_pl=pspl, psi_total=psi_g, brad=brad, bvert=bvert,
-        rref_cm=seed_r, zref_cm=seed_z, n_iter=n_iter, errm=errm, al1=al1,
+        rref_cm=ctrl_r, zref_cm=ctrl_z, n_iter=n_iter, errm=errm, al1=al1,
         kind="equil" if float(omega) == OMEGA_EQUIL else "equil2",
         pp=pp_w, pff=pff_w, poa=poa,
         mask=bound_mask, psi_n=bound_n, psi_b=float(bound_psi),
         rb_cm=float(bound_r), zb_cm=float(bound_z), diverted=False,
     )
-    state.report_line_cm = None if column is None else column[5]
+    state.axis_r_cm = float(seed_r)
+    state.axis_z_cm = float(seed_z)
+    state.report_line_cm = line
     state.eu_cm = float(eu_now)
     state.elong = float(elong_now)
     return state
@@ -1718,8 +1734,8 @@ def equilibrium_si(
         # is not that axis, and it trips the vertical check before 1.2 s.
         region = _fallback_axis(total_si, R_m, Z_m, sign, state.kind)
     else:
-        axis_r = float(state.rref_cm)
-        axis_z = float(state.zref_cm)
+        axis_r = float(getattr(state, "axis_r_cm", state.rref_cm))
+        axis_z = float(getattr(state, "axis_z_cm", state.zref_cm))
         axis_psi = _sample(R, Z, state.psi_total, axis_r, axis_z)
         if state.mask is not None and np.any(state.mask) and np.isfinite(state.psi_b):
             psi_b_si = float(state.psi_b) * PSI_TO_SI

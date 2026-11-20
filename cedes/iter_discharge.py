@@ -466,6 +466,26 @@ def _build_state(eq, c0, I, zd, Te, Ti, ne, t_ms, t0_ms, t_handover_ms, t_temp_o
     return state, geo
 
 
+_DINA_EVOLUTION = Path(
+    "/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/python/runs/"
+    "d15ma_flattop660_vsg025_zhold_vs1_ipint/output/evolution_summary.csv"
+)
+_DINA_IP_SERIES: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def _dina_evolution_ip_A(t_s: float) -> float:
+    """Ip from the DINA evolution at this time, in amperes."""
+    global _DINA_IP_SERIES
+    if _DINA_IP_SERIES is None:
+        raw = np.genfromtxt(_DINA_EVOLUTION, delimiter=",", names=True)
+        _DINA_IP_SERIES = (
+            np.asarray(raw["time_ms"], dtype=np.float64) * 1.0e-3,
+            np.asarray(raw["ip_A"], dtype=np.float64),
+        )
+    t, ip = _DINA_IP_SERIES
+    return float(np.interp(float(t_s), t, ip))
+
+
 def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         from_dina: str | None = None, resume: str | None = None) -> dict:
     if from_dina or resume:
@@ -944,7 +964,7 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
         if phase == "stop":
             break
         if dina and state.t_ms >= t_vac * 1.0e3 - 1.0:
-            ip_ref_now = float(sc.ip_A(state.t_ms * 1.0e-3))
+            ip_ref_now = _dina_evolution_ip_A(state.t_ms * 1.0e-3)
             rel_ip = abs(float(rec.Ip) - ip_ref_now) / max(abs(ip_ref_now), 1.0)
             if rel_ip > 0.5:
                 ip_rel_stop = True
@@ -952,7 +972,7 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
                 ip_ref_stop_A = ip_ref_now
                 print(
                     f"Ip relative error {rel_ip:.3f} at {state.t_ms/1e3:.3f}s: "
-                    f"Ip={rec.Ip:.6g} A  Ip_ref={ip_ref_now:.6g} A",
+                    f"Ip={rec.Ip:.6g} A  DINA={ip_ref_now:.6g} A",
                     flush=True,
                 )
                 break
