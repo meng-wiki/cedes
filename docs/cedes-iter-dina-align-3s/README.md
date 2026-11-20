@@ -138,3 +138,7 @@ history 上四个有参考的量，时间平均相对误差：Ip 0.156，Rmin 0.
 ## tpl_cal 的边界电流写成 Ip 之后
 
 图是 `dina-align-1p5-tpl.png`，history 在 `runs/dina-align-1p5-tpl/history.csv`。代码 `0323a2f`。目标是 1.5 s。1.202 s 的 Ip 相对误差是 0.842，超过 0.5，积分停住。末行 Ip = 188201 A，参考 102182 A，Rmin = 4.346 m，Rmax = 7.509 m，kappa = 1.254，z_cur ≈ 0。同一时刻 DINA 的 Ip = 101000 A，xleft = 4.125 m，xright = 7.650 m，elong = 1.053，z_cur = −6.9×10⁻⁵ m。墙钟 46.4 s。没有进更长的模拟。
+
+## 击穿圆盘改成 evolution 的 6.20 m 之后
+
+图是 `dina-align-1p5-disk.png`，history 在 `runs/dina-align-1p5-disk/history.csv`。代码 `7b21b17`。初猜圆心 R = 6.200 m、Z = 0，小半径 a = 0.560 m，拉长比 1。1.198 s 及以前写出的 R 是 5.640–6.760 m，kappa = 1。目标是 1.5 s。1.214 s 的 Ip 相对误差是 0.576，超过 0.5，积分停住。末行 Ip = 48825 A，参考 115273 A，Rmin = 4.834 m，Rmax = 7.735 m，kappa = 1.214，z_cur ≈ 0。墙钟 102 s。没有进更长的模拟。
