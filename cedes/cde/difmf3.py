@@ -272,7 +272,10 @@ def difmf1_edge(
     else:
         udm = 0.0
         zdm = float(tpl) * 4.0 * np.pi / (10.0 * f_n)
-    _dm, wdm = _progp(a, b, c, teta, agk, fdm, zdm, udm)
+    dm_solved, wdm = _progp(a, b, c, teta, agk, fdm, zdm, udm)
+    # The copy in DIFMF_1 starts at i=2. dm0(1) stays the value map_ps stored.
+    dm = np.array(dm0, copy=True)
+    dm[1:] = dm_solved[1:]
     psi_n = wdm[n - 1] / gk[n - 1]
     tpl_kA = -COEF * c2[n - 1] * psi_n
     return {
@@ -282,6 +285,7 @@ def difmf1_edge(
         "tpl_kA": float(tpl_kA),
         "udm": float(udm),
         "zdm": float(zdm),
+        "dm": dm,
     }
 
 
@@ -782,8 +786,10 @@ def evolve_dina(
     )
     out["tpl_kA"] = float(edge["tpl_kA"])
     out["psi_edge"] = float(edge["psi_n"])
-    # The tridiagonal ran in the Fortran units. u and the stored dm0 stay SI.
-    out["dm0"] = out["dm0"] * 1.0e-5
+    # DIFMF_1 writes dm0 from the same PROGP pass as WDM. That array, not the
+    # DIFMF_3 difference, is what time_step copies into DMN and what the next
+    # surfaces read. Stored dm0 stays SI.
+    out["dm0"] = np.asarray(edge["dm"], dtype=np.float64) * 1.0e-5
     out["psi"] = out["psi"] * 1.0e-5
     psval_new = out["dm0"] / (2.0 * np.pi)
     u_s = -float(sign) * psval_new
