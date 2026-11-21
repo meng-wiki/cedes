@@ -268,6 +268,41 @@ def ha_and_ai(n: int):
     return ha, ai
 
 
+def one2_mesh(n: int = 50, alf: float = 0.95):
+    """Radial knots from ``ONE2`` (``ndop1_new2_400.f``).
+
+    The scenario mesh has ``n = 50``. ``a(i) = (i-1.5)/(n-1.5)`` for
+    ``i = 2..n``, then ``ha(i) = ha(i-1)*alf`` from ``i >= n/2`` with
+    ``alf = 0.95``. ``ha`` is scaled to sum to 1 and ``a`` is rebuilt from
+    it, with ``a(n) = 1``. The first cell is ``ha(2) = 0.013701``.
+    ``TOKK`` differentiates on the midpoint ``ai(2) = 0.5*a(2)``.
+    """
+    n = int(n)
+    a = np.zeros(n, dtype=np.float64)
+    ha = np.zeros(n, dtype=np.float64)
+    if n < 2:
+        return a, ha
+    denom = float(n) - 1.5
+    for fi in range(2, n + 1):
+        i = fi - 1
+        a[i] = (float(fi) - 1.5) / denom
+        ha[i] = a[i] - a[i - 1]
+    half = n // 2
+    for fi in range(2, n + 1):
+        i = fi - 1
+        if fi >= half:
+            ha[i] = ha[i - 1] * float(alf)
+    total = float(np.sum(ha[1:]))
+    if total > 0.0:
+        scale = 1.0 / total
+        for i in range(1, n):
+            ha[i] *= scale
+            a[i] = a[i - 1] + ha[i]
+    a[-1] = 1.0
+    ha[1:] = np.diff(a)
+    return a, ha
+
+
 def _tokk_ai(a):
     """Midpoint coordinate ``ONE2`` stores in ``ai`` and ``TOKK`` differentiates on.
 
@@ -2159,24 +2194,24 @@ def _profiles_on_grid(psi_si, R, Z, tables, sign, te, ti, ne, s_kin, rs0_cm):
     return pp, pff, ai
 
 
-def separatrix_shells(boundary_m, r_a_m, z_a_m, n_rad=65):
+def separatrix_shells(boundary_m, r_a_m, z_a_m, n_rad=50):
     """``xpl = um + a*(uk − um)`` from ``add.f`` / ``ndop1`` (``ro = a``).
 
     ``uk, vk`` are the axis-connected separatrix. Scaling that loop keeps a
-    second ψ curve off the mesh that ``MIDC`` integrates.
+    second ψ curve off the mesh that ``MIDC`` integrates. ``a`` and ``ha``
+    are ``ONE2``'s knots (``n = 50``, first cell ``0.013701``), not a uniform
+    ``1/64`` split. ``TOKK`` rebuilds ``c20`` and ``aak`` on that mesh.
     """
     uk = np.asarray(boundary_m[0], dtype=np.float64) * CM_PER_M
     vk = np.asarray(boundary_m[1], dtype=np.float64) * CM_PER_M
     if uk.size >= 2 and np.hypot(uk[0] - uk[-1], vk[0] - vk[-1]) < 1.0:
         uk = uk[:-1]
         vk = vk[:-1]
-    a = np.linspace(0.0, 1.0, int(n_rad))
+    a, ha = one2_mesh(int(n_rad))
     r_a = float(r_a_m) * CM_PER_M
     z_a = float(z_a_m) * CM_PER_M
     r_s = r_a + a[:, None] * (uk[None, :] - r_a)
     z_s = z_a + a[:, None] * (vk[None, :] - z_a)
-    ha = np.zeros(int(n_rad), dtype=np.float64)
-    ha[1:] = np.diff(a)
     return r_s, z_s, ha, a
 
 

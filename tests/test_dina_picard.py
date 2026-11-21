@@ -21,12 +21,15 @@ from cedes.equilibrium.dina_picard import (
     fp,
     interp_quadratic,
     omega_of,
+    one2_mesh,
     operator_stencil,
     pff_tokk,
     pp_calc,
     require_iter_grid,
+    separatrix_shells,
     solve_dirichlet,
     virtual_field,
+    _tokk_ai,
 )
 
 
@@ -80,6 +83,23 @@ def test_pff_matches_the_tokk_line():
     )
     assert pff[1] == pytest.approx(expect)
     assert pff[0] == pytest.approx(pff[1])
+
+
+def test_tokk_mesh_is_one2():
+    a, ha = one2_mesh(50)
+    ai = _tokk_ai(a)
+    assert ha[1] == pytest.approx(0.013701213395610194)
+    assert ai[1] == pytest.approx(0.5 * ha[1])
+    assert ai[1] == pytest.approx(6.850606697805097e-3)
+    assert a[-1] == pytest.approx(1.0)
+    assert float(np.sum(ha[1:])) == pytest.approx(1.0)
+    r_s, z_s, ha_s, a_s = separatrix_shells(
+        (np.array([6.0, 8.0, 6.0, 4.0]), np.array([0.0, 1.0, 2.0, 1.0])),
+        6.2, 0.0,
+    )
+    assert a_s.size == 50
+    assert ha_s[1] == pytest.approx(ha[1])
+    assert r_s.shape[0] == 50
 
 
 def test_axis_tok1_keeps_the_live_derivative():
