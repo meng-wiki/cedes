@@ -522,9 +522,6 @@ def _dina_cycle(ctx, state, extrapolate):
                 ctx.dina_pp_from_calc = False
                 it1 = True
                 int_tok = 0
-                # This pp_calc loop's current reads pspl+psext. The contour
-                # stays on psi_tot. The limiter step above does not.
-                state.dina_j_bare = True
                 while it1 and int_tok < 20:
                     int_tok += 1
                     ev = _evaluate(
@@ -1617,7 +1614,6 @@ def _solve_frozen(ctx, state, pre, guess, extrapolate, newton_iter):
             max_iter=int(getattr(ctx, "dina_passes", 20) or 20),
             eu_cm=getattr(state, "dina_eu_cm", None),
             elong=getattr(state, "dina_elong", None),
-            j_bare=bool(getattr(state, "dina_j_bare", False)),
         )
         out.I_e = _voltage_currents(ctx, state, out)
         # state.Iy is the passive-current vector, not the plasma grid. plasma0
@@ -2593,8 +2589,6 @@ def _finish(ctx, state, ev, outer, mix):
             new.dina_tpl_ready = True
         if getattr(state, "dina_curprof_used", False):
             new.dina_curprof_used = True
-        if getattr(state, "dina_j_bare", False):
-            new.dina_j_bare = True
         if dina.get("fdd_hold_used"):
             new.dina_fdd_hold = None
         elif dina.get("fdd_hold") is not None:
