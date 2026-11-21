@@ -1534,6 +1534,26 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign, eu=None, 
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 
+def cur_prof(n=50, alfa0=0.04, beta=0.1, alfa1=-1.0):
+    """``cur_prof`` with ``kefit = 2`` (``ndop1_new2_400.f``).
+
+    ``for002`` sets ``alfa0 = 0.04``, ``beta = 0.1``, ``alfa1 = -1``, and
+    ``dina_standalone_init`` sets ``n = 50`` with ``a(i) = (i-1)/(n-1)``.
+    The first free-boundary ``ptoke1`` still reads this ``ppx``, not the
+    transport ``pp`` written after the equilibrium. ``ppx(1) = ppx(2)``.
+    """
+    n = int(n)
+    a = np.arange(n, dtype=np.float64) / float(n - 1)
+    xpsi = a * a
+    expa = float(np.exp(alfa1))
+    expon = (np.exp(alfa1 * (1.0 - xpsi)) - 1.0) / (expa - 1.0)
+    pp = -float(alfa0) * float(beta) * expon
+    pff = -2.0 * float(alfa0) * (1.0 - float(beta)) * expon
+    pp[0] = pp[1]
+    pff[0] = pff[1]
+    return pp, pff, a
+
+
 def ppx_pffx_corr2(pp, pff):
     """Edge of the profile ``cur_dens`` reads, from ``ppx_pffx`` and ``ppx_pffx_corr2``.
 

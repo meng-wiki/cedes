@@ -382,6 +382,16 @@ def _dina_cycle(ctx, state, extrapolate):
     from cedes.equilibrium.dina_picard import BRAD_DECAY, EPS2, NEXT2
 
     saved = _dina_snapshot(state)
+    # The disk never reaches ptoke1, so cur_prof's ppx is still what the first
+    # free-boundary solve reads. Transport pp is installed only after that
+    # equilibrium. The crossing step keeps the limiter contour it already publishes.
+    if (
+        getattr(state, "dina_tpl_ready", False)
+        and not getattr(ctx, "dina_used_curprof", False)
+    ):
+        from cedes.equilibrium.dina_picard import cur_prof
+        state.dina_pp, state.dina_pff, state.dina_poa = cur_prof(50)
+        ctx.dina_used_curprof = True
     # ppx_pffx writes ppx(n)=pffx(n)=0, then ppx_pffx_corr2 tapers the outer
     # fifth, once before the ptoke1 loop. Later passes only multiply by al1.
     if getattr(state, "dina_pp", None) is not None and getattr(state, "dina_pff", None) is not None:
