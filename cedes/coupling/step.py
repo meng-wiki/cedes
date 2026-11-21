@@ -2144,8 +2144,9 @@ def _profiles_after_equilibrium(ctx, state, ev):
             if built is None:
                 raise RuntimeError("en_01 temperatures are not finite")
             pp, pff, poa, _te_a = built
-            # pp_calc is for the next time step. al1 scaled this step's
-            # published current and is not written onto this pair.
+            # pp_calc is the next time step. This cycle already wrote al1
+            # into its own pp, pff and solved once more. That factor is not
+            # applied to this pair.
             held = dict(updated.get("dina_eq") or {})
             held.update(pp_next=pp, pff_next=pff, poa_next=poa)
             updated["dina_eq"] = held

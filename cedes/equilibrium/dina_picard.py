@@ -1756,9 +1756,11 @@ def picard(
 ):
     """Repeated ``ptoke1`` calls: each one finds the boundary, then one solve.
 
-    The right-hand side reads ``pp`` and ``pff`` from the previous step. ``al1``
-    scales the current of this call so its TOK equals ``tpl``. The pair passed
-    in is returned unchanged: the next cycle does not see this factor again.
+    The right-hand side reads ``pp`` and ``pff`` from the previous step. When
+    the column is about to be published and ``al1`` is still away from 1, that
+    factor is written into this cycle's pair and the column is solved once
+    more. The exit ``al1`` is the one from that second solve. The next cycle's
+    ``pp_calc`` pair is not multiplied again.
     """
     R = np.asarray(R_cm, dtype=np.float64)
     Z = np.asarray(Z_cm, dtype=np.float64)
@@ -1797,7 +1799,12 @@ def picard(
     elong_now = float(elong_in)
     wall_r = np.asarray(tables_m.limiter_R) * CM_PER_M
     wall_z = np.asarray(tables_m.limiter_Z) * CM_PER_M
-    for n_iter in range(1, int(max_iter) + 1):
+    # One extra pass after al1 is written into this cycle's pp, pff.
+    limit = int(max_iter)
+    extra = False
+    n_iter = 0
+    while n_iter < limit + 1:
+        n_iter += 1
         pspl_temp = np.array(pspl, copy=True)
         psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
         if virtual:
@@ -1837,10 +1844,18 @@ def picard(
         solved = solve_plasma(R, Z, work_f, boundary)
         errm = _errm(solved, pspl_temp)
         # psi_pl writes pspl(kk)=u(kk). The 0.5 mix was held until pp matched.
-        # al1 scales work_f, the current this call publishes. It is not written
-        # back onto pp: the next cycle would multiply that pair a second time.
         pspl = solved
-        if errm <= EPS2:
+        # The pass after pp, pff were multiplied is the exit solve. Its al1 is
+        # near 1 because those profiles already integrate to tpl.
+        if extra:
+            break
+        done = errm <= EPS2 or n_iter >= limit
+        if done and ok and abs(al1 - 1.0) > 1.0e-3:
+            pp_w *= al1
+            pff_w *= al1
+            extra = True
+            continue
+        if done:
             break
     bound_mask = bound_n = None
     bound_psi = bound_r = bound_z = float("nan")
@@ -2049,13 +2064,13 @@ def equilibrium_si(
             )
     j = j_phi_si(f_scaled, float(R[1] - R[0]), float(Z[1] - Z[0]))
     if state.kind != "disk" and region.get("mask") is not None and pp is not None:
-        # al1 multiplies the current this cycle publishes. TOK of that current
-        # is tpl. pp itself is the pair the next cycle reads, without this factor.
+        # The exit solve already multiplied this cycle's pp, pff and resolved.
+        # al1 here is that column's tpl/TOK. j stays on psi_tot.
         f = current_density(R, region["psiN"], region["mask"], state.poa, state.pp, state.pff, rs0_cm)
         al1, tok_raw = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
         j = j_phi_si(f * al1, float(R[1] - R[0]), float(Z[1] - Z[0]))
         state.al1 = float(al1)
-        state.tok = float(tok_raw) * float(al1)
+        state.tok = float(tok_raw)
         state.tpl = float(tpl)
     dA = float(R_m[1] - R_m[0]) * float(Z_m[1] - Z_m[0])
     ip = float(np.sum(j) * dA)
