@@ -455,12 +455,73 @@ def g_calc(S, al1, f):
     S.c_bound3.g[...] = -out
 
 
+def _bnd_points(x, y):
+    """Boundary nodes of ``bndmat_c``: counter-clockwise from (r1, z1), closed (2ni+2nj-3 points)."""
+    ni, nj = x.size, y.size
+    xk = np.concatenate([x[:ni], np.full(nj - 1, x[-1]), x[ni - 2::-1], np.full(nj - 1, x[0])])
+    yk = np.concatenate([np.full(ni, y[0]), y[1:], np.full(ni - 1, y[-1]), y[nj - 2::-1]])
+    return xk, yk
+
+
+def _bint(X, Y, R0, Z0, R1, Z1):
+    """``bint`` (pet.f) with I=1, for field points never within H/4 of a segment midpoint."""
+    def d(x1, y1, x2, y2):
+        return np.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2)
+
+    H = d(R0, Z0, R1, Z1)
+    eps = 1.0e-8 * H
+
+    def tint(T, pscal, pvec):
+        return (T - pscal) * (0.5 * np.log(pvec ** 2 + (T - pscal) ** 2 + eps ** 2) - 1.0) + pvec * np.arctan((T - pscal) / (pvec + eps))
+
+    RM = 0.5 * (R0 + R1)
+    ZM = 0.5 * (Z0 + Z1)
+    DTM = d(X, Y, RM, ZM)
+    DFM = d(-X, Y, RM, ZM)
+    if np.any(DTM < 0.25 * H):
+        raise NotImplementedError("bint near-midpoint branch")
+    pscal = ((-X - R0) * (R1 - R0) + (Y - Z0) * (Z1 - Z0)) / H
+    pvec = ((-X - R0) * (Z1 - Z0) - (Y - Z0) * (R1 - R0)) / H
+    W = tint(H, pscal, pvec) - tint(0.0, pscal, pvec)
+    pscal = ((X - R0) * (R1 - R0) + (Y - Z0) * (Z1 - Z0)) / H
+    pvec = ((X - R0) * (Z1 - Z0) - (Y - Z0) * (R1 - R0)) / H
+    W = W - (tint(H, pscal, pvec) - tint(0.0, pscal, pvec))
+    W = (W - H * np.log(DFM / DTM)) * DFM
+    E = fp(X, RM, Y, ZM) / (4.0 * 3.14159265358 / 5.0)
+    F = E * H + 0.25 * W
+    return F / 3.14159265358
+
+
+def bndmat(S, st):
+    """``bndmat_c``: boundary nodes into ``c_bound1`` and ``green_b(ibc, ib)`` (kept in ``st.memo``)."""
+    x, y = S.eq1.x, S.eq1.y
+    xk, yk = _bnd_points(x, y)
+    nb = xk.size
+    S.c_bound1.x_bb[:nb] = xk
+    S.c_bound1.y_bb[:nb] = yk
+    nbnd = nb - 1
+    X = xk[None, :nbnd]
+    Y = yk[None, :nbnd]
+    st.memo["green_b"] = _bint(X, Y, xk[:nbnd, None], yk[:nbnd, None], xk[1:, None], yk[1:, None]).reshape(nbnd, nbnd)
+    return st.memo["green_b"]
+
+
+def green_b(S, st):
+    gb = st.memo.get("green_b")
+    if gb is None:
+        xk, yk = _bnd_points(S.eq1.x, S.eq1.y)
+        nbnd = xk.size - 1
+        gb = _bint(xk[None, :nbnd], yk[None, :nbnd], xk[:nbnd, None], yk[:nbnd, None], xk[1:, None], yk[1:, None]).reshape(nbnd, nbnd)
+        st.memo["green_b"] = gb
+    return gb
+
+
 def bound_pet(S, st):
     x = S.eq1.x
     dr, dz = float(S.eq1.dx), float(S.eq1.dy)
     g = S.c_bound3.g
     ni, nj = g.shape
-    gb = st["c_bound2"].green_b
+    gb = green_b(S, st)
     nbnd = gb.shape[0]
     d = np.zeros(nbnd + 1)
     ib = 0
@@ -581,6 +642,8 @@ def ptoke1(S, st, pptab, fptab):
     pl_out(S, st, f)
     if int(S.keys2.key_b) == 1:
         raise NotImplementedError("pspl_b1")
+    if int(S.c_bound4.i_bound) == 1:
+        bndmat(S, st)
     g_calc(S, al1, f)
     bound_pet(S, st)
     b_temp(S)

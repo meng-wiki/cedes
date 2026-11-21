@@ -79,6 +79,8 @@ SCALE_FLOOR = {
     "cont13.zmag": 1.0, "cont13e.zmag0": 1.0, "pol4.vm": 1.0, "point1.z0": 1.0,
     "vic_rz_cur.z_cur": 1.0, "vic_rz_cur.z_cur0": 1.0, "eq15.zsep": 1.0, "ge7.zout": 1.0,
     "eq14e.zsep_pf": 1.0, "con1.zref": 1.0,
+    # triangularities pass through zero; compare on the O(1) shape scale
+    "graf1.tri": 1.0, "graf1.tri_up": 1.0, "graf1.tri_dw": 1.0,
 }
 
 

@@ -534,51 +534,50 @@ def separatrix1(psi, r, z, dr, dz, i1, i2, i3, m, uk, vk, um, vm, pom, sinus, co
     Returns ``(psep, rsep, zsep, isep, ksep)``; ``None`` entries mean DINA
     leaves the caller's value untouched.
     """
-    p_min = psep
-    rsep = zsep = isep = ksep = None
+    # Each ray's DINA walk stops at its first psi rise (candidate = the point
+    # before it, ksep=1) or at the limiter (candidate = last point, ksep=-1);
+    # an earlier psi < p_min only happens if the candidate is < p_min too, so
+    # the walk reduces to "accept the candidate if >= p_min", in ray order.
+    rays = []
     for i0 in range(i1, i2 + 1):
         i = i0 + i3 - i1
         if i > i2:
             i = i - i2 + 1
         c = i - 1
-        ps = 1.0e19
         po = math.sqrt((uk[c] - um) ** 2 + (vk[c] - vm) ** 2)
         dpo = pocoef
         poi = 0.9 * po
         cs, sn, pm = float(cosin[c]), float(sinus[c]), float(pom[c])
-        re = um + poi * cs
-        ze = vm + poi * sn
         nstep = max(int((pm - poi) / dpo) + 3, 2)
         seq = np.cumsum(np.concatenate([[poi - dpo], np.full(nstep, dpo)]))[1:]
         hit = np.nonzero(seq >= pm)[0]
         if hit.size:
             seq = seq[:hit[0] + 1]
             seq[-1] = pm
-        klms = np.zeros(seq.size, int)
-        if hit.size:
-            klms[-1] = 1
-        res = um + seq * cs
-        zes = vm + seq * sn
-        pss = boxdl_many(psi, r, z, dr, dz, res, zes).tolist()
-        for k in range(seq.size):
-            klm = int(klms[k])
-            re0, ze0 = re, ze
-            re, ze = float(res[k]), float(zes[k])
-            ps0 = ps
-            ps = pss[k]
-            if ps > ps0:
-                klm = 0
-            if klm == 1:
-                if ps >= p_min:
-                    p_min, rsep, zsep, isep, ksep, psep = ps, re, ze, i, -1, ps
-                break
-            if ps < p_min:
-                break
-            if ps < ps0:
-                if k == seq.size - 1:
-                    raise RuntimeError("separatrix1: ray ended without a decision")
-                continue
-            ps = ps0
-            p_min, rsep, zsep, isep, ksep, psep = ps, re0, ze0, i, 1, ps
-            break
+        rays.append((i, um + seq * cs, vm + seq * sn, bool(hit.size)))
+    res_all = np.concatenate([a[1] for a in rays])
+    zes_all = np.concatenate([a[2] for a in rays])
+    ps_all = boxdl_many(psi, r, z, dr, dz, res_all, zes_all)
+    p_min = psep
+    rsep = zsep = isep = ksep = None
+    o = 0
+    for i, res, zes, at_lim in rays:
+        n = res.size
+        pss = ps_all[o:o + n]
+        o += n
+        stop = pss[1:] >= pss[:-1]
+        if at_lim and n > 1:
+            stop[-1] = pss[-1] > pss[-2]
+        rise = np.nonzero(stop)[0]
+        if rise.size:
+            k = int(rise[0]) + 1
+            v, re0, ze0, ks = float(pss[k - 1]), float(res[k - 1]), float(zes[k - 1]), 1
+        elif at_lim:
+            v, re0, ze0, ks = float(pss[-1]), float(res[-1]), float(zes[-1]), -1
+        else:
+            if float(pss[-1]) >= p_min:
+                raise RuntimeError("separatrix1: ray ended without a decision")
+            continue
+        if v >= p_min:
+            p_min, rsep, zsep, isep, ksep, psep = v, re0, ze0, i, ks, v
     return psep, rsep, zsep, isep, ksep
