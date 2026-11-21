@@ -206,9 +206,15 @@ def dina2(S, st, R, pf_voltages=None, tpl_target=0.0, tt_dw=0.0):
         S.c_force_vctrl.k_force_vctrl = 0
         S.c_force_vctrl.zref_force = 0.0
     if float(S.ge2.tt) > float(S.c_tt_kavin.tt_kavin_c):
-        raise NotImplementedError("equil2 phase (tt > tt_kavin)")
-    S.eq12.omega = 1.0
-    equil(S, st, R)
+        # libdina.base.so resets tay to tay_c around equil2 (not in a_dina.f)
+        from cedes.dmod import m10_equil2 as m10
+        S.ge2.tay = S.c_for002_kav.tay_c
+        S.eq12.omega = 0.33
+        m10.equil2(S, st, R)
+        S.ge2.tay = S.c_for002_kav.tay_c
+    else:
+        S.eq12.omega = 1.0
+        equil(S, st, R)
     if float(S.ge2.tt) > float(S.ge2e.t_end) + float(S.ge2.tay):
         R["separ_coor"](S, st)
         R["separ_coor2"](S, st)

@@ -1,8 +1,8 @@
-# ITER 15 MA：DINA 模块化复现（0–1.5 s）
+# ITER 15 MA：DINA 模块化复现（0–5 s）
 
 代码在 `cedes/dmod/`，闭环驱动 `tools/dmod_run.py`，报告 `tools/dmod_report.py`，逐模块测试 `tools/dmod_tests/`。
 对照对象是 DINA 运行 `d15ma_flattop660_vsg025_zhold_vs1_ipint`（逐次调用转储 `dump1p5/`，`/tmp/dina-bvert-1204.log` 已复制进该运行目录）。
-DINA Fortran、EXL yaml、3.5 s 之后的 ENERGY 都没有改。
+DINA Fortran（包括 3.5 s 之后的 ENERGY）和 EXL yaml 都没有改；ENERGY 只是按原样移植成 Python（`cedes/dmod/m10_equil2.py`）。
 
 闭环（`tools/dmod_run.py`）只读仓库里的文件，不打开 DINA 目录，也不加载 `libdina`（strace 核对过，见下文「起点与仓库数据」）。
 
@@ -46,25 +46,67 @@ DINA Fortran、EXL yaml、3.5 s 之后的 ENERGY 都没有改。
   - `gen` 的矩阵向量积改成按列顺序累加，与 DINA 求和顺序一致。
   - 加速前后闭环结果逐位相同。
 
-## 向 5 s 推进（Python 控制器，仓库起点）
+## 0–5 s（Python 控制器，仓库起点）
 
-- 命令：`tools/dmod_run.py --t-end 5000`。strace 显示没有打开 DINA、`runs` 或 `libdina` 路径。
-- 运行停在 t = 3.502 s。原因不是 Ip 早停（Ip 误差最大 3.7e-3，远低于 50 % 门限），而是 `tt > tt_kavin`（3.5 s）后 DINA 进入 `equil2` 阶段（3.5 s 之后的 ENERGY 输运），这部分还没移植，代码按约定抛出异常。
-- 2.004 s 之前的误差仍在 1e-12 量级。从 2.006 s 这一步开始偏离：Ip 相对误差在 2.006 s 为 6e-11，2.014 s 为 1.7e-8，2.5 s 为 1.5e-3。
-  - 不是控制器的问题：2.004 s 时控制器的输入和输出与 DINA 只差约 1e-12。到 2.006 s，第 4 路 PF 电流（`in2[9]`）一步之内从差 5e-5 A 变成差 3 A。
-  - 因此 2.006 s 这一步里有某个在 0–1.5 s 从未走到的分支或事件。电阻表的断点在 3.0 s；`zyb` 的门限 `q_test` 是 0，不会触发。两者都已排除。
-  - 要定位，需要 DINA 在 2.004 s 和 2.006 s 的逐次调用转储；现有转储只到 1.5 s。
-- 末端（3.502 s）相对误差：Ip 3.7e-3，Rmin 2.1e-5，Rmax 7.7e-5，κ 1.2e-2，g1–g6 5e-3 到 1.9e-2。Zmag 两边都只有约 1e-13 m（按 1 cm 下限算，相对误差 5e-13）。g1 的最大误差 1.99 出在约 2.58 s 的符号跳变处，那里 CEDES 与 DINA 的跳变时刻相差几步。
-- 图：`docs/cedes-iter-dina-align-3s/dina-modular-5s.png`，横轴是实际窗口 0–3.502 s。1.2 s 之后平均每步 0.30 s。
+- 命令：`tools/dmod_run.py --t-end 5000`。闭环跑到 5.000 s，没有早停（门限是 Ip 相对误差 > 0.5）。0–5 s 全程约 16 分钟；3.5 s 之后平均每步 0.31 s。
+- strace 跟踪了整个运行（`open`、`openat`、`stat`、`access`、`execve`）：没有打开任何 DINA、`runs` 或 `libdina` 路径。
+- 从 3.5 s 检查点续跑和从 t=0 重跑，得到的 2500 点历史逐位相同。
+- 相对 DINA 参考运行的相对误差。分母是 max(|DINA|, 下限)，Zmag 的下限是 1 cm，g1–g6 是 1 cm：
+
+| 量 | 全窗口平均 | 3.5 s 之后平均 | 3.5 s 之后最大 | 5.000 s |
+|---|---|---|---|---|
+| Ip | 1.6e-12 | 6.8e-13 | 3.1e-12 | 1.7e-13 |
+| Rmin | 2.4e-14 | 1.4e-14 | 7.4e-14 | 8.0e-15 |
+| Rmax | 1.5e-13 | 6.9e-14 | 4.8e-13 | 1.2e-13 |
+| κ | 1.1e-12 | 5.1e-13 | 4.7e-12 | 8.1e-13 |
+| Zmag | 2.5e-12 | 1.6e-12 | 5.9e-12 | 1.8e-12 |
+| g1 | 1.4e-12 | 1.0e-12 | 4.1e-12 | 2.4e-12 |
+| g2 | 3.7e-12 | 6.6e-13 | 2.9e-12 | 1.6e-12 |
+| g3 | 6.1e-12 | 3.3e-12 | 1.3e-11 | 6.7e-12 |
+| g4 | 3.1e-12 | 1.9e-12 | 1.1e-11 | 3.0e-12 |
+| g5 | 8.0e-13 | 5.3e-13 | 2.9e-12 | 5.3e-13 |
+| g6 | 9.9e-12 | 2.3e-12 | 1.0e-11 | 2.0e-12 |
+
+- 5.000 s 的值（CEDES）：Ip 1.99737e6 A，Rmin 4.11349 m，Rmax 8.09043 m，κ 1.15468，g1–g6 为 −1.853、2.112、0.207、1.010、2.370、0.231 m。两边的 Zmag 都只有约 1e-14 m。
+- 图：`docs/cedes-iter-dina-align-3s/dina-modular-5s-eq2.png`（md5 `4230fe900a1bb47a5650f274e3260f00`），横轴是实际窗口 0–5 s。旧图 `dina-modular-5s.png` 是停在 3.502 s 的那次运行。
+
+### 2.006 s 第 4 路 PF 电流的分叉
+
+- 上一版写「参考运行用的是 DINA HEAD 的控制器」，这是错的。参考运行加载的是 v8 的 `libdina.so`，它的 `t15_2.c` 带有工作区里未提交的 `kmc_*` 改动：κ 限幅增益 5、Ip 积分、VS3 z 锁存、`div_vs_gain` 0.25。
+- 用同一配置录了 2.004–2.010 s 的逐次调用转储。HEAD 和 v8 的控制器从 2.002 s 起输出开始不同（κ 限幅介入），2.006 s 第 4 路 PF 电流的分叉就是这样来的，并不是物理部分某个没走过的分支。
+- 改法：按 v8 的 C 源重新生成 `kmc_t15_2.py`，相应修改 `m1_kmc.py` 和 `control_init_1.dat`（见「控制器」）。改完后闭环到 3.5 s 的 Ip 相对误差约 2e-12。
+
+### equil2 阶段（3.5 s 之后）
+
+`tt > tt_kavin`（3.5 s）之后，DINA 的 `dina2` 改调 `equil2`：解一维电子和离子的能量方程（`ENERGY`），输运系数来自 `ENIT_c`，能量平衡由 `DOPP_c` 计算。移植在 `cedes/dmod/m10_equil2.py`，内容包括：
+
+- `equil2_c`：首次调用的初始化块和每步的主路径（label 2323 起）。
+- `ENERGY`/`PROGPM`；`ENIT_c`，连同 `ZRAD`/`AReffm`、`bohm_gb`、`p_loss`；`DOPP_c`，连同 `w_filter` 和 `dop_vs_pfw_1.inc`（含 `ygr` 时间迹）。
+- 表格和小例程：`shape_emo`、`den_read_t`、`dens_prof`、`bet_li_dat`、`gamma_z1..4_read`、`dens_prog_dt`、`vic_tay`、`vic_t_edge`、`vic_dens_dt`、`z_cur_calc`、`time_st_ppx_pffx`。
+
+DINA 用 `-freal-4-real-8 -fno-automatic` 编译：所有实数都是 double，局部变量在两次调用之间保值，第一次调用前为 0。这些局部变量放在 `st.memo['m10']`。`x**2` 写成 `x*x`，实数指数用 libm 的 `pow`，与 gfortran 的结果逐位相同。
+
+`dina2` 的行为以实际加载的 `libdina.base.so` 为准（反汇编核对），它与工作区的 `a_dina.f` 有两处不同：
+
+- 调 `equil2` 前后都执行 `tay = tay_c`（2 ms），并在调用前设 `eq12.omega = 0.33`。`equil2` 内部前 30 步会把 `tay` 乘 1.2，并调用 `cam_t`、`shape_pfres`、`inv_gen`，但下一步开始前 `tay` 又回到 2 ms。
+- CS1 燃尽判据用 `pf(3)/pf_turns(3)` 和 `CS1_eob` 比较，越过时锁存 `tt_dw`（工作区源码里的 `cs1_nturn` 改动不在这个库里）。这个算例的 `pf(3)` 约为 1.86e4，远高于 −44，5 s 内不会触发。
+
+验证：
+
+- 逐次调用：`tools/dmod_tests/test_m10_equil2.py` 在 3.504–3.560 s 的 tap 上（每个例程 30 次调用）比较全部 COMMON 块：`ENERGY`、`ENIT_c` 和各表格例程全部逐位相同。`DOPP_c` 只差 `graf1.tri`（2e-3）和由它派生的 `maksim_03.wr`（1e-7）。这是因为测试从 CEDES 的 3.5 s 检查点取 `tri_filter` 的局部历史，中间少了 DINA 3.500 s 和 3.502 s 两步；闭环里这段历史是连续的。
+- 整步：`tools/dmod_tests/diag_eq2.py` 从 DINA 在 3.504–3.512 s 每步的入口状态出发，用 DINA 当步的 `vchopper` 跑完一步 `dina2`，并在每次子调用后比较整套状态。每步末的最大相对误差都在 1e-9 以下，调用顺序和次数与 DINA 一致。
+- 这次的 equil2 tap 本身在 3.5 s 与参考运行就差 0.37 %（Ip），所以只用来逐例程校验；0–5 s 的闭环对照的是参考运行 `dina_ref_5s.json`。
+
+DINA 中这个算例走不到的分支（`ksepa=1`、`key_t11` 2/3、H 模剖面切换、ramp-down、`write_equil`、`zv_max` 限速等）都没有移植，走到时会抛 `NotImplementedError`。
 
 ## 控制器
 
-- **对照的版本**：参考运行用的是 DINA HEAD 的 `src/controllers/kmc/t15_2.c`（模型 1.1161，Simulink Coder 8.5 R2013b），编译在 `libdina.base.so` 里。该库里没有 `kmc_lim_kappa_gain` 符号，所以 DINA 工作区里未提交的 v8 改动（κ 增益、vsg 0.25、VS3 z 增益 1300、Ip 积分、按 In1[14] 切换）这次没有用到，也没有移植。
-- **移植方法**：`tools/kmc_c2py.py` 从 `git show HEAD:` 读 C 源，逐条语句翻译成 `cedes/dmod/kmc_t15_2.py`（自动生成，不要手改）；参数表 `t15_2_P` 存成 `cedes/dmod/data/kmc/t15_2_params.npz`。
+- **对照的版本**：参考运行加载的是 v8 `libdina.so`，它的 `src/controllers/kmc/t15_2.c` 带有工作区里未提交的 `kmc_*` 改动：κ 限幅增益 5、Ip 积分、VS3 z 锁存、`div_vs_gain` 0.25（模型 1.1161，Simulink Coder 8.5 R2013b）。
+- **移植方法**：`tools/kmc_c2py.py` 读取工作区的 C 源，逐条语句翻译成 `cedes/dmod/kmc_t15_2.py`（自动生成，不要手改）；参数表 `t15_2_P` 存成 `cedes/dmod/data/kmc/t15_2_params.npz`。
   - 语句顺序、double 运算和 uint32 随机数发生器（`rt_urand`）都保持原样。C 用默认 `-O0` 编译、没有 fast-math，所以逐条翻译后结果逐位相同。
   - 17 个 S-function（读 `control_init_1.dat`、`scr_data.dat`、`volt.dat`）按 C 的读文件顺序重写在 `m1_kmc.py`；`scr_data` 的 `%f` 按 float32 舍入。
 - **接口**：`KavContr(c_input1, c_input2)` 与 `kav_contr` 一样：第一次调用时初始化，`a_in = c_input1[0:15] + c_input2[0:123]`，返回 `to_DINA[0:38]`。`KMCController` 的打包、回路映射、X 点标志、NaN 保护和 ±100 V 限幅与独立工作流的 `controller.py` 相同。没有引入新的量。
-- **验证**：`tools/dmod_tests/test_kmc.py`。用 DINA 0–5 s 的历史（2499 次调用）分别喂给 `libdina.base.so` 和 Python 版，输入输出存为 `tools/dmod_tests/data/kmc_io_5s.npz`。比对结果：2499 次全部逐位相同，每次 14 ms。把 `VScontr_D` 扰动 1e-12，有 750 次调用的输出变了，说明这个比对确实能发现差异。闭环里不再调用 libdina；只有 `--record` 录制对照数据时才用到它。
+- **验证**：`tools/dmod_tests/test_kmc.py`。参考运行把每次实际加到线圈上的电压写进 `output/kmc_voltages.dat`（`%.15e`），0–5 s 的这些行存为 `tools/dmod_tests/data/kmc_v8_volt_5s.npz`。用同一段历史喂给 Python 版，2499 次调用按 `%.15e` 逐字符相同。闭环里不调用 libdina；只有 `--record` 录制对照数据时才读 DINA 运行目录。
 
 ## 起点与仓库数据
 
@@ -100,6 +142,7 @@ DINA Fortran、EXL yaml、3.5 s 之后的 ENERGY 都没有改。
 | M7 `en_01` 与 0D | `en_01`、`den_imp_0d`、`en_loss`、`to_0d`、`enit_kav`、`dopp_kav` | 3.7e-15 | `en_01` 0.25；`en_loss` 0.55；`dopp_kav` 1.21 | 0.21；2.49；0.41 | 595；595；199 |
 | M8 `time_step` | `time_step`、`time_step_00` | 0 | 0.083 | 0.128 | 751 |
 | M9 `equil` 驱动与间隙 | `dina2`/`equil`/`free_step`、`separ_coor`、`get_gaps` | 间隙 0（148 步） | `get_gaps` 6.0；`separ_coor` 4.4 | — | 148；298 |
+| M10 `equil2`（3.5 s 之后） | `ENERGY`、`ENIT_c`、`DOPP_c`、`z_cur_calc`、表格例程 | 0（`DOPP_c` 见上文） | `ENERGY` 33；`ENIT_c` 30；`DOPP_c` 1.7；`z_cur_calc` 9.9 | — | 每步各 1–2 次 |
 | 整步（1.2 s 后自由边界段） | | | 690 | 448 | 149 |
 
 比 DINA 快的例程有 `map_ps`、`v_sec`、`den_imp_0d`、`en_loss`、`dfmax_calc`、`pp_calc`、`ppx_pffx_corr2`、`time_step`。
@@ -129,6 +172,9 @@ PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_run.py --t-end 1500 --out 
 PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_report.py --run /tmp/dmod_py1p5 \
     --png docs/cedes-iter-dina-align-3s/dina-modular-1p5-pykmc.png --json /tmp/dmod_py1p5/report.json
 PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_tests/test_kmc.py   # 控制器对照
+PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_run.py --t-end 5000 --out /tmp/dmod_full_5s
+PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_report.py --run /tmp/dmod_full_5s \
+    --png docs/cedes-iter-dina-align-3s/dina-modular-5s-eq2.png --json /tmp/dmod_full_5s/report.json
 ```
 
 `--dina-dumps` 会另外做整套状态对照，并和 DINA 比较耗时。这两项要读 DINA 的转储和 `timing.json`，所以默认不做。
