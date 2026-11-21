@@ -36,8 +36,8 @@ from cedes.startup.initial_eq import C0Params, continuation, evaluate, profile
 from cedes.startup.seed_current import SeedShape, plasma_flux, seed_current, shafranov_bv
 from cedes.startup.vacuum import integrate, poloidal_field, vacuum_psi
 from cedes.startup.zerod_dina import (
-    ZerodState, field_null, minor_radius, mutual_row, plasma_inductance,
-    plasma_resistance, step_zerod, step_zerod_dina,
+    ZerodState, en01_eu_m, en01_minor_radius, field_null, minor_radius, mutual_row,
+    plasma_inductance, plasma_resistance, step_zerod, step_zerod_dina,
 )
 from cedes.cde.solver import init_from_current_jit
 from cedes.transport.ts import TSSeries
@@ -160,6 +160,10 @@ def _dina_transport(zd, dt, pec, sc, imp_dir, *, ip, kappa, p_oh, q_edge, bt):
 
 
 def _stamp_zd(state, zd) -> None:
+    prev_te = float(getattr(state, "zd_te", float("nan")))
+    prev_ti = float(getattr(state, "zd_ti", float("nan")))
+    state.zd_te_prev = prev_te if np.isfinite(prev_te) else float(zd.Te)
+    state.zd_ti_prev = prev_ti if np.isfinite(prev_ti) else float(zd.Ti)
     state.zd_te = float(zd.Te)
     state.zd_ti = float(zd.Ti)
     state.zd_ne = float(zd.ne)
@@ -620,6 +624,11 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     BR, BZ = poloidal_field(tables, psi)
     R0, Z0 = field_null(tables.R, tables.Z, BR, BZ, tables.inside_limiter)
     a0 = minor_radius(R0, Z0, tables.limiter_R, tables.limiter_Z)
+    # en_01's a is the placeholder eu (1.12 m on this grid) until the
+    # contour half-width exceeds it. The wall clearance is not that radius.
+    eu_m = en01_eu_m([machine.grid.Rmin, machine.grid.Rmax], [machine.grid.Zmin, machine.grid.Zmax])
+    if dina:
+        a0 = eu_m
     Mp = mutual_row(tables, R0, Z0, a0)
     init_vals = sc.codeparam.get("init_values", [0.001, 0.002, 0.002])
     # init.dat stores p, Te, Ti in DINA units (keV for temperature).
@@ -968,10 +977,11 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             if "ech" in sc.waveforms:
                 pec_now = float(sc.waveforms["ech"].at(state.t_ms * 1.0e-3)) * 1.0e6
             kappa_zd = float(rec.kappa) if np.isfinite(rec.kappa) and rec.kappa > 0.2 else 1.0
+            a_half = 0.5 * abs(float(rec.R_out) - float(rec.R_in))
             zd = ZerodState(
                 t_before * 1.0e-3, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, float(state.ip),
                 0.5 * (float(rec.R_in) + float(rec.R_out)),
-                0.5 * abs(float(rec.R_out) - float(rec.R_in)), float(rec.Z_A),
+                en01_minor_radius(a_half, eu_m), float(rec.Z_A),
             )
             q_edge = float(rec.q95) if np.isfinite(rec.q95) and rec.q95 > 0.0 else None
             zd = _dina_transport(

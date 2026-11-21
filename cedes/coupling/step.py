@@ -356,6 +356,53 @@ def _dina_plant_equilibrium(state, ev):
         state.dina_zref_cm = float(info["zref_cm"])
 
 
+def _en01_pressure_profiles(ctx, state, out):
+    """``pp`` / ``pff`` from the ``te0`` ``into_imp_kav`` writes before ``pp_calc``.
+
+    The shape stays ``1+(1-a²)*(te_a-1)`` with a flat ``pne``. ``te_a`` is the
+    axis that makes the ``VI*HA`` average equal the zero-dimensional ``t_e``,
+    not ``t_e`` itself and not a peaked density.
+    """
+    from cedes.equilibrium.dina_picard import (
+        equilibrium_shells, into_imp_kav_axes, ppx_pffx_corr2, profiles_from_equilibrium,
+    )
+
+    te = float(getattr(state, "zd_te", np.nan))
+    ti = float(getattr(state, "zd_ti", np.nan))
+    ne_0 = float(getattr(state, "zd_ne", np.nan))
+    if not (np.isfinite(te) and np.isfinite(ti) and np.isfinite(ne_0) and ne_0 > 0.0):
+        return None
+    te0 = float(getattr(state, "zd_te_prev", te))
+    ti0 = float(getattr(state, "zd_ti_prev", ti))
+    if not np.isfinite(te0):
+        te0 = te
+    if not np.isfinite(ti0):
+        ti0 = ti
+    boundary = getattr(out, "report_line", None)
+    a, vi, ha = equilibrium_shells(
+        np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+        float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
+        boundary_m=boundary,
+    )
+    # n_matlab after pl_bound: vol = a*rmag*pi*eu**2*elong, so vi is constant
+    # and the weight of (1-a**2) is 2/3. That average is what writes te0 = 162 eV
+    # from t_e = 108 eV. The geometric shell volume weights the edge (factor 1/2).
+    del vi
+    te_a, ti_a = into_imp_kav_axes(te, te0, ti, ti0, a, np.ones_like(ha), ha)
+    shape = 1.0 - np.clip(a, 0.0, 1.0) ** 2.0
+    te_prof = 1.0 + shape * (te_a - 1.0)
+    ti_prof = 1.0 + shape * (ti_a - 1.0)
+    ne_prof = np.full(a.shape, ne_0)
+    pp, pff, poa = profiles_from_equilibrium(
+        np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+        float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
+        a, te_prof, ti_prof, ne_prof,
+        boundary_m=boundary,
+    )
+    pp, pff = ppx_pffx_corr2(pp, pff)
+    return np.asarray(pp, dtype=np.float64), np.asarray(pff, dtype=np.float64), np.asarray(poa, dtype=np.float64), float(te_a)
+
+
 def _dina_pp_after_first(ctx, state, ev):
     """Profile the second free-boundary ``ptoke1`` reads.
 
@@ -365,36 +412,15 @@ def _dina_pp_after_first(ctx, state, ev):
     ``ptoke1`` reads. The first solve of this step still uses ``cur_prof``.
     The axis is the value that difference produces.
     """
-    from cedes.equilibrium.dina_picard import ppx_pffx_corr2, profiles_from_equilibrium
-
     out = ev["out"]
-    pre = ev.get("pre") or {}
-    geo = pre.get("geo")
-    rho = None if geo is None else np.asarray(getattr(geo, "rho", None), dtype=np.float64)
-    if rho is None or rho.size < 4:
-        rho = np.linspace(0.0, 1.0, 65)
-    te_a = float(getattr(state, "zd_te", np.nan))
-    ti_a = float(getattr(state, "zd_ti", np.nan))
-    ne_0 = float(getattr(state, "zd_ne", np.nan))
-    if not (np.isfinite(te_a) and np.isfinite(ti_a) and np.isfinite(ne_0) and ne_0 > 0.0):
+    built = _en01_pressure_profiles(ctx, state, out)
+    if built is None:
         return False
-    te_b, ti_b = 1.0, 1.0
-    te_a = max(te_a, te_b)
-    ti_a = max(ti_a, ti_b)
-    shape = 1.0 - np.clip(rho, 0.0, 1.0) ** 2.0
-    te_prof = te_b + shape * (te_a - te_b)
-    ti_prof = ti_b + shape * (ti_a - ti_b)
-    ne_prof = np.full(rho.shape, ne_0)
-    pp, pff, poa = profiles_from_equilibrium(
-        np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-        float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
-        rho, te_prof, ti_prof, ne_prof,
-        boundary_m=getattr(out, "report_line", None),
-    )
-    pp, pff = ppx_pffx_corr2(pp, pff)
-    state.dina_pp = np.asarray(pp, dtype=np.float64)
-    state.dina_pff = np.asarray(pff, dtype=np.float64)
-    state.dina_poa = np.asarray(poa, dtype=np.float64)
+    pp, pff, poa, te_a = built
+    state.dina_pp = pp
+    state.dina_pff = pff
+    state.dina_poa = poa
+    state.zd_te_axis = float(te_a)
     return True
 
 
@@ -2068,7 +2094,6 @@ def _profiles_after_equilibrium(ctx, state, ev):
     # pp and pff for the next equilibrium, from the temperatures this step just stored.
     # The equilibrium above already consumed the previous step's pair.
     try:
-        from cedes.equilibrium.dina_picard import profiles_from_equilibrium
         out = updated["out"]
         te_prof = np.asarray(pre["kin"]["Te"], dtype=np.float64)
         ti_prof = np.asarray(pre["kin"]["Ti"], dtype=np.float64)
@@ -2086,35 +2111,14 @@ def _profiles_after_equilibrium(ctx, state, ev):
         # so a disk step must not hand its pair to that ptoke1.
         if (not runaway) and float(ctx.t_next) > 1200.0:
             # en_01 writes Te on the uniform radial index. pp_calc divides by
-            # ψ(a) on that same index. geo.s is the traced surface label, which
-            # sits at 0.002 on the first knot while the temperature knot is at
-            # 1/64, so the lookup turned the core drop into pp[1] ≈ −0.25.
-            # The same routine then writes te(a)=1+(1-a^2)*(te_a-1) with te_a
-            # the zero-dimensional temperature, ti the same way, and a flat
-            # pne. The kinetic mesh instead volume-scales that temperature, so
-            # its axis is about twice te_a, and multiplies by a peaked density.
-            # On the a^2 well that product is pp≈-0.011 at the mid radius,
-            # while en_01 on the same well is about -0.0026.
-            rho = np.asarray(pre["geo"].rho, dtype=np.float64)
-            te_a = float(getattr(state, "zd_te", np.nan))
-            ti_a = float(getattr(state, "zd_ti", np.nan))
-            ne_0 = float(getattr(state, "zd_ne", np.nan))
-            if np.isfinite(te_a) and np.isfinite(ti_a) and np.isfinite(ne_0) and ne_0 > 0.0:
-                te_b, ti_b = 1.0, 1.0
-                te_a = max(te_a, te_b)
-                ti_a = max(ti_a, ti_b)
-                shape = 1.0 - np.clip(rho, 0.0, 1.0) ** 2.0
-                te_prof = te_b + shape * (te_a - te_b)
-                ti_prof = ti_b + shape * (ti_a - ti_b)
-                ne_prof = np.full(rho.shape, ne_0)
-            else:
-                ne_prof = np.asarray(pre["kin"]["ne"], dtype=np.float64)
-            pp, pff, poa = profiles_from_equilibrium(
-                np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
-                float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
-                rho, te_prof, ti_prof, ne_prof,
-                boundary_m=getattr(out, "report_line", None),
-            )
+            # ψ(a) on that same index. The kinetic mesh volume-scales the
+            # temperature and multiplies by a peaked density; that product is
+            # not the en_01 profile. into_imp_kav keeps (1-a²) and a flat pne,
+            # and moves only the axis so the VI*HA average equals t_e.
+            built = _en01_pressure_profiles(ctx, state, out)
+            if built is None:
+                raise RuntimeError("en_01 temperatures are not finite")
+            pp, pff, poa, _te_a = built
             # pp_calc is for the next time step. This step's later ptoke1
             # calls keep the pair already multiplied by al1.
             held = dict(updated.get("dina_eq") or {})

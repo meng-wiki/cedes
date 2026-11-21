@@ -2061,6 +2061,67 @@ def separatrix_shells(boundary_m, r_a_m, z_a_m, n_rad=65):
     return r_s, z_s, ha, a
 
 
+def equilibrium_shells(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, boundary_m=None):
+    """Normalized radius, ``VI`` and ``HA`` that ``into_imp_kav`` averages over."""
+    from cedes.cde.difmf3 import midc_shells, normalized_ha
+    from cedes.equilibrium.surfaces import flux_surfaces
+
+    use_line = boundary_m is not None and np.asarray(boundary_m[0]).size >= 8
+    if use_line:
+        r_s, z_s, ha, s_surf = separatrix_shells(boundary_m, R_A, Z_A)
+    else:
+        r_s, z_s, s_surf, _pn = flux_surfaces(
+            psi_si, R, Z, float(R_A), float(Z_A), float(psi_A), float(psi_B), bool(diverted),
+        )
+        r_s = np.asarray(r_s, dtype=np.float64) * CM_PER_M
+        z_s = np.asarray(z_s, dtype=np.float64) * CM_PER_M
+        s_surf = np.asarray(s_surf, dtype=np.float64)
+        ha = normalized_ha(r_s, z_s)
+    _c2, _c3, _spo, vi = midc_shells(r_s, z_s, ha)
+    return np.asarray(s_surf, dtype=np.float64), np.asarray(vi, dtype=np.float64), np.asarray(ha, dtype=np.float64)
+
+
+def into_imp_kav_axes(t_e, t_e0, t_i, t_i0, a, vi, ha, pw=2.0):
+    """Axis of the ``te0`` / ``tq0`` that ``pp_calc`` reads.
+
+    ``into_imp_kav_c`` sets ``te_a = 0.5*(t_e+t_e0)`` in eV (the Fortran
+    temperatures are keV and are multiplied by 1e3 on that line), then
+    ``te_a *= 0.75*al1+0.25`` with ``al1 = t_e/tec`` until the ``VI*HA``
+    average of ``1+(1-a**pw)*(te_a-1)`` equals ``t_e``. The edge stays 1 eV.
+    The density profile is not part of this update.
+    """
+    a = np.asarray(a, dtype=np.float64)
+    w = np.asarray(vi, dtype=np.float64) * np.asarray(ha, dtype=np.float64)
+    te_b = ti_b = 1.0
+    te_a = max(0.5 * (float(t_e) + float(t_e0)), te_b)
+    ti_a = max(0.5 * (float(t_i) + float(t_i0)), ti_b)
+
+    def average(axis, edge):
+        prof = edge + (1.0 - np.clip(a, 0.0, 1.0) ** float(pw)) * (axis - edge)
+        acc = 0.0
+        norm = 0.0
+        for i in range(1, prof.size):
+            acc += 0.5 * (float(prof[i]) + float(prof[i - 1])) * float(w[i])
+            norm += float(w[i])
+        if norm <= 0.0:
+            return float(axis)
+        return acc / norm
+
+    tec = average(te_a, te_b)
+    tqc = average(ti_a, ti_b)
+    for _ in range(50):
+        tec1 = tec
+        al1 = float(t_e) / tec if tec > 0.0 else 1.0
+        al2 = float(t_i) / tqc if tqc > 0.0 else 1.0
+        te_a = max(te_a * (0.75 * al1 + 0.25), te_b)
+        ti_a = max(ti_a * (0.75 * al2 + 0.25), ti_b)
+        tec = average(te_a, te_b)
+        tqc = average(ti_a, ti_b)
+        if tec > 0.0 and abs(tec1 - tec) / tec <= 1.0e-4:
+            break
+    return float(te_a), float(ti_a)
+
+
 def profiles_from_equilibrium(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, s_kin, te, ti, ne, rs0_cm=RS0_CM, boundary_m=None):
     """``pp_calc`` and ``TOKK`` after the energy step, for the next equilibrium."""
     from cedes.cde.difmf3 import midc_shells, normalized_ha, psval_of
