@@ -1678,6 +1678,7 @@ def picard(
     brad, bvert, rref, zref, virtual,
     max_iter=MAX_ITER,
     eu_cm=None, elong=None,
+    j_bare=False,
 ):
     """Repeated ``ptoke1`` calls: each one finds the boundary, then one solve.
 
@@ -1723,7 +1724,9 @@ def picard(
     wall_z = np.asarray(tables_m.limiter_Z) * CM_PER_M
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
-        psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+        # Bare flux. The stored field is added only for the contour and for bvert.
+        psi_bare = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+        psi = psi_bare
         if virtual:
             # psi_tot adds the stored field at (rref, zref), then br_bz_rus_kav
             # samples the gradient there four times. The next spoint starts at
@@ -1749,12 +1752,26 @@ def picard(
         # index_calc writes eu after the equilibrium. This search keeps eu_in.
         region = {"mask": col_mask, "psiN": col_psi_n}
         last_bound = (col_mask, col_psi_n, col_b, rb, zb)
-        ok = bool(np.any(col_mask))
+        # Current reads pspl+psext. The contour above stays on psi_tot.
+        # The opening limiter step keeps j on psi_tot, so Rmax stays 7.834 m.
+        j_mask, j_psi_n = col_mask, col_psi_n
+        if virtual and j_bare:
+            held_line = getattr(plasma_boundary, "last_line", None)
+            held_axis = getattr(plasma_boundary, "last_axis", None)
+            b_mask, b_psi_n, _b_b, _b_r, _b_z, _b_div = plasma_boundary(
+                psi_bare, R, Z, tables_m.inside_limiter, wall_r, wall_z,
+                ctrl_r, ctrl_z, sign, eu=eu_in, elong=elong_in,
+            )
+            plasma_boundary.last_line = held_line
+            plasma_boundary.last_axis = held_axis
+            if np.any(b_mask):
+                j_mask, j_psi_n = b_mask, b_psi_n
+        ok = bool(np.any(j_mask))
         if not ok:
             f = np.zeros_like(pspl)
             al1 = 1.0
         else:
-            f = current_density(R, region["psiN"], region["mask"], poa, pp_w, pff_w, rs0)
+            f = current_density(R, j_psi_n, j_mask, poa, pp_w, pff_w, rs0)
             al1, _tok = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
         work_f = f * al1
         boundary = boundary_from_current(R, Z, -work_f * R[:, None])
@@ -1887,6 +1904,7 @@ def equilibrium_si(
     brad=0.0, bvert=0.0, rref_cm=None, zref_cm=None,
     rs0_cm=RS0_CM, max_iter=MAX_ITER,
     eu_cm=None, elong=None,
+    j_bare=False,
 ):
     """Run the disk or the free-boundary Picard and return an ``EqResult`` in SI.
 
@@ -1930,6 +1948,7 @@ def equilibrium_si(
             max_iter=min(int(max_iter), 20),
             eu_cm=None if eu_cm is None else float(eu_cm),
             elong=None if elong is None else float(elong),
+            j_bare=bool(j_bare),
         )
         f_scaled = np.zeros_like(psi_pl)
     total_si = state.psi_total * PSI_TO_SI
