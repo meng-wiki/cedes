@@ -356,6 +356,48 @@ def _dina_plant_equilibrium(state, ev):
         state.dina_zref_cm = float(info["zref_cm"])
 
 
+def _dina_pp_after_first(ctx, state, ev):
+    """Profile the second free-boundary ``ptoke1`` reads.
+
+    After the first loop of ``equil`` returns, ``pp_calc`` writes ``pp`` from
+    ``en_01``'s ``te0``, ``tq0`` and ``pne``, ``TOKK`` (inside ``pff_calc``)
+    writes ``pff``, and ``ppx_pffx`` plus ``ppx_pffx_corr2`` are what the next
+    ``ptoke1`` reads. The first solve of this step still uses ``cur_prof``.
+    The axis is the value that difference produces.
+    """
+    from cedes.equilibrium.dina_picard import ppx_pffx_corr2, profiles_from_equilibrium
+
+    out = ev["out"]
+    pre = ev.get("pre") or {}
+    geo = pre.get("geo")
+    rho = None if geo is None else np.asarray(getattr(geo, "rho", None), dtype=np.float64)
+    if rho is None or rho.size < 4:
+        rho = np.linspace(0.0, 1.0, 65)
+    te_a = float(getattr(state, "zd_te", np.nan))
+    ti_a = float(getattr(state, "zd_ti", np.nan))
+    ne_0 = float(getattr(state, "zd_ne", np.nan))
+    if not (np.isfinite(te_a) and np.isfinite(ti_a) and np.isfinite(ne_0) and ne_0 > 0.0):
+        return False
+    te_b, ti_b = 1.0, 1.0
+    te_a = max(te_a, te_b)
+    ti_a = max(ti_a, ti_b)
+    shape = 1.0 - np.clip(rho, 0.0, 1.0) ** 2.0
+    te_prof = te_b + shape * (te_a - te_b)
+    ti_prof = ti_b + shape * (ti_a - ti_b)
+    ne_prof = np.full(rho.shape, ne_0)
+    pp, pff, poa = profiles_from_equilibrium(
+        np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
+        float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
+        rho, te_prof, ti_prof, ne_prof,
+        boundary_m=getattr(out, "report_line", None),
+    )
+    pp, pff = ppx_pffx_corr2(pp, pff)
+    state.dina_pp = np.asarray(pp, dtype=np.float64)
+    state.dina_pff = np.asarray(pff, dtype=np.float64)
+    state.dina_poa = np.asarray(poa, dtype=np.float64)
+    return True
+
+
 def _dina_plant_profiles(state, ev):
     """pp, pff and the diffusion state for another pass of label 2000."""
     info = ev.get("dina_eq") or {}
@@ -392,8 +434,12 @@ def _dina_cycle(ctx, state, extrapolate):
         from cedes.equilibrium.dina_picard import cur_prof
         state.dina_pp, state.dina_pff, state.dina_poa = cur_prof(50)
         ctx.dina_used_curprof = True
+        # The first ptoke1 of this step still reads cur_prof. The next one
+        # reads pp_calc / TOKK, the block after equil's first loop returns.
+        ctx.dina_pp_from_calc = True
     # ppx_pffx writes ppx(n)=pffx(n)=0, then ppx_pffx_corr2 tapers the outer
-    # fifth, once before the ptoke1 loop. Later passes only multiply by al1.
+    # fifth, once before the ptoke1 loop. The pass after the first solve
+    # replaces this pair; later passes of that profile only scale by al1.
     if getattr(state, "dina_pp", None) is not None and getattr(state, "dina_pff", None) is not None:
         from cedes.equilibrium.dina_picard import ppx_pffx_corr2
         state.dina_pp, state.dina_pff = ppx_pffx_corr2(state.dina_pp, state.dina_pff)
@@ -438,6 +484,9 @@ def _dina_cycle(ctx, state, extrapolate):
                 )
                 n_eq += 1
                 _dina_plant_equilibrium(state, ev)
+                if int_tok == 1 and getattr(ctx, "dina_pp_from_calc", False) and not cross:
+                    _dina_pp_after_first(ctx, state, ev)
+                    ctx.dina_pp_from_calc = False
                 it1 = int_tok <= 3 or float(ev["out"].resid) > EPS2
             ctx.dina_skip_gen = False
             if cross and ev is not None and not getattr(ctx, "dina_second_done", False):
