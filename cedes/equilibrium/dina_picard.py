@@ -244,6 +244,20 @@ def ha_and_ai(n: int):
     return ha, ai
 
 
+def _tokk_ai(a):
+    """Midpoint coordinate ``ONE2`` stores in ``ai`` and ``TOKK`` differentiates on.
+
+    ``c20(i)`` is the value on surface ``i``. Fortran pairs it with
+    ``ai(i) = 0.5*(a(i)+a(i-1))``, not with the knot ``a(i)``. The knot
+    radius stays the ``feet_p`` abscissa.
+    """
+    a = np.asarray(a, dtype=np.float64)
+    ai = np.zeros_like(a)
+    if a.size > 1:
+        ai[1:] = 0.5 * (a[1:] + a[:-1])
+    return ai
+
+
 def profiles_from_surfaces(te, ti, ne, psval_dina, ha, c2, c3, s, vi, ai=None, rs0=RS0_CM):
     """``pp_calc`` then ``TOKK``, on one radial mesh."""
     if ai is None:
@@ -254,7 +268,9 @@ def profiles_from_surfaces(te, ti, ne, psval_dina, ha, c2, c3, s, vi, ai=None, r
             ai[0] = 0.0
     psi_1d = psi_1d_of(psval_dina, ha)
     pp = pp_calc(te, ti, ne, ha, psi_1d, rs0)
-    pff = pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0)
+    # The pressure term keeps VI/(rs0*S). The derivative that writes tok1 is
+    # taken on the midpoint ai, which is what flips d(tok1)/da.
+    pff = pff_tokk(pp, psi_1d, c2, c3, s, vi, _tokk_ai(ai), rs0)
     return pp, pff, np.asarray(ai, dtype=np.float64)
 
 
