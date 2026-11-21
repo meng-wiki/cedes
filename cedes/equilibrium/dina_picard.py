@@ -1534,6 +1534,43 @@ def plasma_boundary(psi, R, Z, inside, wall_r, wall_z, r_a, z_a, sign, eu=None, 
     return mask, psi_n, float(psi_b), r_b, z_b, False
 
 
+def ppx_pffx_corr2(pp, pff):
+    """Edge of the profile ``cur_dens`` reads, from ``ppx_pffx`` and ``ppx_pffx_corr2``.
+
+    ``ppx(n) = 0`` and ``pffx(n) = 0`` are written before the average. From
+    index ``0.8 n`` the values ramp to that average, then linearly to 0 at the
+    boundary. Mid-radius knots are left as ``pp_calc`` wrote them.
+    """
+    pp = np.array(pp, dtype=np.float64, copy=True)
+    pff = np.array(pff, dtype=np.float64, copy=True)
+    n = int(pp.size)
+    if n < 4 or int(pff.size) != n:
+        return pp, pff
+    # ppx_pffx, after the interpolation onto a(i).
+    pp[-1] = 0.0
+    pff[-1] = 0.0
+    # n_pol and ip_max are default integers, so the real products truncate.
+    n_pol = int(0.8 * n)
+    ip_max = int(0.5 * (n_pol + n))
+    if n_pol < 1 or ip_max <= n_pol or ip_max >= n:
+        return pp, pff
+
+    def _taper(arr):
+        outer = arr[n_pol:n]
+        av = float(np.sum(outer) / outer.size)
+        span = float(ip_max - n_pol)
+        base = float(arr[n_pol - 1])
+        for i in range(n_pol, ip_max + 1):
+            arr[i - 1] = base + (av - base) * float(i - n_pol) / span
+        held = float(arr[ip_max - 1])
+        span2 = float(n - ip_max)
+        for i in range(ip_max, n + 1):
+            arr[i - 1] = held * (1.0 - float(i - ip_max) / span2)
+        return arr
+
+    return _taper(pp), _taper(pff)
+
+
 def picard(
     R_cm, Z_cm, psi_pl, psi_ext, psi_g,
     *,

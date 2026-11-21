@@ -382,6 +382,11 @@ def _dina_cycle(ctx, state, extrapolate):
     from cedes.equilibrium.dina_picard import BRAD_DECAY, EPS2, NEXT2
 
     saved = _dina_snapshot(state)
+    # ppx_pffx writes ppx(n)=pffx(n)=0, then ppx_pffx_corr2 tapers the outer
+    # fifth, once before the ptoke1 loop. Later passes only multiply by al1.
+    if getattr(state, "dina_pp", None) is not None and getattr(state, "dina_pff", None) is not None:
+        from cedes.equilibrium.dina_picard import ppx_pffx_corr2
+        state.dina_pp, state.dina_pff = ppx_pffx_corr2(state.dina_pp, state.dina_pff)
     # gen() multiplies a_gen by t_gen0, the current at the start of this
     # step. time_gen copies t_gen onto t_gen0 only after the step. The
     # passes inside this step must not each take another Euler step.
