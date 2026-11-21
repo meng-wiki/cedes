@@ -1,18 +1,19 @@
-"""KMC controller: Python ``kav_contr``/``t15_2`` against DINA's compiled one.
+"""KMC controller: Python ``KMCController`` (v8 ``kav_contr``/``t15_2``) against the reference run.
 
-The fixture ``tools/dmod_tests/data/kmc_io_5s.npz`` holds, for every 2 ms
-controller call of the DINA run 0-5 s, the ``kav_contr`` inputs (``In1``,
-``In2``) and outputs (``to_DINA[38]``) of ``libdina.base.so``. The inputs are
-built from DINA's ``evolution_history.json`` the way the standalone workflow's
-``KMCController`` builds them.
+The reference run ``d15ma_flattop660_vsg025_zhold_vs1_ipint`` used the v8
+``libdina.so`` (``t15_2.c`` with the ``kmc_*`` additions, limiter kappa gain 5)
+and wrote every applied coil voltage to ``output/kmc_voltages.dat``
+(``%.15e``). ``tools/dmod_tests/data/kmc_v8_volt_5s.npz`` holds those rows
+for 0-5 s as text. The port is fed the same history
+(``cedes/dmod/data/dina_ref_5s.json``) and its voltages, printed with
+``%.15e``, must match the file character by character.
 
-    python tools/dmod_tests/test_kmc.py            # compare the port with the fixture
-    python tools/dmod_tests/test_kmc.py --record   # rebuild the fixture (needs DINA, libdina)
+    python tools/dmod_tests/test_kmc.py            # compare
+    python tools/dmod_tests/test_kmc.py --record   # rebuild the fixture (reads the DINA run dir)
 """
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import os
 import sys
@@ -22,74 +23,61 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
-FIXTURE = os.path.join(ROOT, "tools", "dmod_tests", "data", "kmc_io_5s.npz")
+FIXTURE = os.path.join(ROOT, "tools", "dmod_tests", "data", "kmc_v8_volt_5s.npz")
 HIST = os.path.join(ROOT, "cedes", "dmod", "data", "dina_ref_5s.json")
+START = os.path.join(ROOT, "cedes", "dmod", "data", "start_t2ms.npz")
+REF_RUN = ("/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/python/runs/"
+           "d15ma_flattop660_vsg025_zhold_vs1_ipint")
 
 
 def history():
     with open(HIST) as fh:
         h = json.load(fh)
     keys = list(h)
-    n = len(h["time_ms"])
-    return [{k: h[k][i] for k in keys} for i in range(n)]
+    return [{k: h[k][i] for k in keys} for i in range(len(h["time_ms"]))]
 
 
 def record():
-    from cedes.dmod.m1_kmc import KMCController, DATA
-    dina = "/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/python/core"
-    lib = ctypes.CDLL(os.path.join(dina, "libdina.base.so"))
-    D = ctypes.POINTER(ctypes.c_double)
-    lib.kmc_step_standalone.argtypes = [D, D, D, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-    packer = KMCController(np.array([0.0, 1.0, 1.0]), np.array([0.0, 0.0, 1.0]))
-    cwd = os.getcwd()
-    os.chdir(DATA)
-    saved = os.dup(1)
-    devnull = os.open(os.devnull, os.O_WRONLY)
-    in1, in2, out = [], [], []
-    try:
-        for cs in history():
-            i1, i2 = packer.inputs(cs)
-            o = np.zeros(38)
-            os.dup2(devnull, 1)
-            lib.kmc_step_standalone(i1.ctypes.data_as(D), i2.ctypes.data_as(D), o.ctypes.data_as(D), 15, 200, 38)
-            os.dup2(saved, 1)
-            in1.append(i1.copy())
-            in2.append(i2[:123].copy())
-            out.append(o)
-    finally:
-        os.dup2(saved, 1)
-        os.chdir(cwd)
-    os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
-    np.savez_compressed(FIXTURE, in1=np.array(in1), in2=np.array(in2), out=np.array(out))
-    print(f"recorded {len(out)} calls -> {FIXTURE}")
+    rows = []
+    with open(os.path.join(REF_RUN, "output", "kmc_voltages.dat")) as fh:
+        for line in fh:
+            if float(line.split()[0]) > 5000.0 + 1e-9:
+                break
+            rows.append(line.split())
+    np.savez_compressed(FIXTURE, rows=np.array(rows))
+    print(f"recorded {len(rows)} rows -> {FIXTURE}")
+
+
+def controller():
+    from cedes.dmod.m1_kmc import KMCController
+    from cedes.dmod.state import DState
+    z = np.load(START)
+    S = DState({k: z[k] for k in ("eq2_", "pf1_")})
+    ke = int(S.eq2.ke)
+    return KMCController(S.eq2.xu[:ke] / 100.0, S.eq2.yu[:ke] / 100.0, num_pf_coils=int(S.pf1.npf))
 
 
 def compare():
-    from cedes.dmod.m1_kmc import KavContr
-    z = np.load(FIXTURE)
-    kav = KavContr()
-    worst, nbad, first = 0.0, 0, None
+    rows = np.load(FIXTURE)["rows"]
+    ctrl = controller()
+    hist = history()
+    nbad, first, worst = 0, None, 0.0
     t0 = time.perf_counter()
-    for k in range(len(z["out"])):
-        c1 = np.zeros(200)
-        c2 = np.zeros(200)
-        c1[:15] = z["in1"][k]
-        c2[:123] = z["in2"][k]
-        o = np.array(kav(c1, c2))
-        ref = z["out"][k]
-        if not np.array_equal(o, ref):
+    for k, (cs, row) in enumerate(zip(hist, rows)):
+        assert float(row[0]) == cs["time_ms"], (row[0], cs["time_ms"])
+        v = ctrl.get_voltages(cs, {})
+        got = [f"{x:.15e}" for x in v]
+        if got != list(row[1:1 + len(v)]):
             nbad += 1
-            d = np.max(np.abs(o - ref) / np.maximum(np.abs(ref), 1e-300))
-            worst = max(worst, d)
+            ref = np.array([float(x) for x in row[1:1 + len(v)]])
+            worst = max(worst, float(np.max(np.abs(v - ref) / np.maximum(np.abs(ref), 1e-300))))
             if first is None:
-                first = (k, z["in1"][k][8], np.nonzero(o != ref)[0][:6], o[:12], ref[:12])
-    dt = (time.perf_counter() - t0) / len(z["out"])
-    print(f"kav_contr: {len(z['out'])} calls, {nbad} differ (worst rel {worst:.3e}), {dt * 1e3:.2f} ms/call")
+                first = (k, cs["time_ms"], got[:4], list(row[1:5]))
+    dt = (time.perf_counter() - t0) / len(rows)
+    print(f"KMC v8: {len(rows)} calls 0-{rows[-1][0]} ms, {nbad} differ in %.15e (worst rel {worst:.3e}), "
+          f"{dt * 1e3:.2f} ms/call")
     if first:
-        k, t, idx, o, r = first
-        print(f"first difference at call {k} (t={t} ms), outputs {idx}")
-        print("  port:", o)
-        print("  DINA:", r)
+        print("first difference:", first)
     print("PASS" if nbad == 0 else "FAIL")
     return nbad == 0
 

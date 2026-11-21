@@ -1,16 +1,21 @@
 """Translate DINA's KMC controller ``t15_2`` (Simulink Coder 8.5 C) to Python.
 
-Reads ``src/controllers/kmc/{t15_2.c,t15_2.h,t15_2_data.c}`` at the DINA
-repository's HEAD (the version linked into ``libdina.base.so``) and writes
+Reads ``src/controllers/kmc/{t15_2.c,t15_2.h,t15_2_data.c}`` of the DINA
+repository and writes
 
 * ``cedes/dmod/kmc_t15_2.py``: ``step`` (``t15_2_step``) and ``init_states``
   (the state part of ``t15_2_initialize``), statement by statement, same
   operation order;
 * ``cedes/dmod/data/kmc/t15_2_params.npz``: ``t15_2_P`` and the struct layouts.
 
+``--rev WORKTREE`` (default) takes ``t15_2.c`` from the working tree: the v8
+controller (``kmc_*`` globals: limiter kappa gain, divertor VS gain, VS3 z
+gain, Ip integrator) that the reference run's ``libs/v8/libdina.so`` was built
+from. ``--rev HEAD`` gives the original model (``libdina.base.so``).
+
 Only needed when the C changes; the run uses the generated files.
 
-    python tools/kmc_c2py.py [--dina /path/to/DINA-IMAS-standalone-workflow] [--rev HEAD]
+    python tools/kmc_c2py.py [--dina /path/to/DINA-IMAS-standalone-workflow] [--rev WORKTREE]
 """
 from __future__ import annotations
 
@@ -34,8 +39,26 @@ INT_TYPES = {"boolean_T", "uint8_T", "uint32_T", "int32_T", "int_T"}
 
 
 def git_show(dina, rev, rel):
+    if rev == "WORKTREE":
+        with open(os.path.join(dina, rel)) as fh:
+            return fh.read()
     return subprocess.run(["git", "-C", dina, "show", f"{rev}:{rel}"], capture_output=True,
                           text=True, check=True).stdout
+
+
+def parse_kmc_globals(src):
+    """File-scope ``kmc_*`` variables of the v8 ``t15_2.c`` -> ``{name: initial value}``."""
+    out = {}
+    for m in re.finditer(r"^(?:static\s+)?(?:const\s+)?(real_T|int|FILE\s*\*)\s*(kmc_\w+)(\[\d+\])?\s*=\s*(.*?);",
+                         src, flags=re.M | re.S):
+        typ, name, dim, val = m.groups()
+        if typ.startswith("FILE"):
+            out[name] = None
+        elif dim:
+            out[name] = [float(x) for x in re.split(r"[\s,{}]+", val) if x]
+        else:
+            out[name] = float(val) if typ == "real_T" else int(val)
+    return out
 
 
 def strip_comments(src):
@@ -139,6 +162,10 @@ class Translator:
         e = e.strip()
         for g, a in GLOBALS.items():
             e = re.sub(r"\b%s\." % g, a + ".", e)
+        e = re.sub(r"(?<![\w.])(kmc_\w+)", r"K.\1", e)
+        e = re.sub(r"\bNULL\b", "None", e)
+        e = re.sub(r"\b(K\.kmc_\w+)\s*==\s*None", r"\1 is None", e)
+        e = re.sub(r"\b(K\.kmc_\w+)\s*!=\s*None", r"\1 is not None", e)
         e = re.sub(r"\b(\d+)[Uu]\b", r"\1", e)
         e = re.sub(r"rt_urand_Upu32_Yd_f_pw_snf\s*\(\s*&\s*DW\.RandSeed\s*\)", "_urand(DW)", e)
         for typ, fn in (("real_T", "_f"), ("uint8_T|int32_T|int_T|uint32_T|boolean_T", "_i")):
@@ -204,6 +231,15 @@ class Translator:
             return
         if s.startswith("t15_2_M->Timing.t[0]") or re.fullmatch(r"fclose\(f2?\)", s):
             return
+        # kmc_ipint.csv log: only whether it is open matters (it gates the log clock)
+        m = re.fullmatch(r"(kmc_\w+)\s*=\s*fopen\(.*\)", s)
+        if m:
+            self.emit(f"K.{m.group(1)} = 1")
+            return
+        if re.fullmatch(r"(fflush|fclose)\(kmc_\w+\)", s):
+            if s.startswith("fclose"):
+                self.emit(f"K.{s[7:-1]} = None")
+            return
         if re.match(r"(f|f2)\s*=\s*fopen", s) or s.startswith("rtmSetStopRequested"):
             if s.startswith("rtmSetStopRequested"):
                 self.emit("stop[0] = 1")
@@ -230,11 +266,15 @@ class Translator:
         if m:
             self.emit(f"{m.group(1)} = [0.0] * {m.group(2)}")
             return
-        m = re.fullmatch(r"(?:int_T|int32_T|uint32_T)\s+(\w+)\s*=\s*(.+)", s)
+        m = re.fullmatch(r"(?:int_T|int32_T|uint32_T|int)\s+(\w+)\s*=\s*(.+)", s)
         if m:
             self.emit(f"{m.group(1)} = {self.expr(m.group(2))}")
             return
-        if re.fullmatch(r"(?:real_T|int_T|int32_T|uint32_T|boolean_T)\s+\w+", s):
+        m = re.fullmatch(r"real_T\s+(\w+)\s*=\s*(.+)", s)
+        if m:
+            self.emit(f"{m.group(1)} = _f({self.expr(m.group(2))})")
+            return
+        if re.fullmatch(r"(?:real_T|int_T|int32_T|uint32_T|boolean_T|int)\s+\w+", s):
             return
         m = re.fullmatch(r"(?:\(void\)\s*)?memcpy\(\s*&?([\w.]+)(?:\[(.+?)\])?\s*,\s*&?([\w.]+)(?:\[(.+?)\])?\s*,\s*(.+)\)", s, flags=re.S)
         if m:
@@ -336,7 +376,7 @@ def fix_else(src):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dina", default="/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow")
-    ap.add_argument("--rev", default="HEAD")
+    ap.add_argument("--rev", default="WORKTREE")
     args = ap.parse_args()
 
     c = git_show(args.dina, args.rev, f"{KMC}/t15_2.c")
@@ -346,6 +386,7 @@ def main():
     params = parse_params(data, layout["P"])
 
     src = strip_comments(c)
+    kmc_globals = parse_kmc_globals(src)
     step = src[src.index("void t15_2_step(void)"):src.index("void t15_2_initialize(void)")]
     step = step[step.index("{") + 1:step.rindex("}")]
     step = re.sub(r"\{\s*SimStruct \*rts = t15_2_M->childSfunctions\[(\d+)\];\s*sfcnOutputs\(rts, 0\);\s*\}",
@@ -384,10 +425,11 @@ def main():
     hdr = [
         '"""DINA KMC controller ``t15_2`` (model 1.1161, Simulink Coder 8.5), translated from C.',
         "",
-        "Generated by ``tools/kmc_c2py.py`` from ``src/controllers/kmc/t15_2.c`` (DINA HEAD, the",
-        "version linked into ``libdina.base.so``). Do not edit by hand. Statement order and",
+        f"Generated by ``tools/kmc_c2py.py`` from ``src/controllers/kmc/t15_2.c`` ({'working tree, v8' if args.rev == 'WORKTREE' else args.rev}).",
+        "Do not edit by hand. Statement order and",
         "arithmetic order follow the C; ``B``/``DW``/``P``/``U``/``Y`` are ``t15_2_B``,",
-        "``t15_2_DWork``, ``t15_2_P``, ``t15_2_U``, ``t15_2_Y``.",
+        "``t15_2_DWork``, ``t15_2_P``, ``t15_2_U``, ``t15_2_Y``; ``K`` holds the file-scope",
+        "``kmc_*`` variables (initial values in ``KMC_GLOBALS``).",
         '"""',
         "# flake8: noqa",
         "import math",
@@ -479,7 +521,8 @@ def main():
     for name, vals in tr.consts:
         hdr.append(f"{name} = {tuple(vals)!r}")
     hdr.append(f"SFUNCTIONS = {sfuns!r}")
-    hdr += ["", "", "def step(B, DW, P, U, Y, sfun, stop):",
+    hdr.append(f"KMC_GLOBALS = {kmc_globals!r}")
+    hdr += ["", "", "def step(B, DW, P, U, Y, sfun, stop, K=None):",
             "    tmin = u = u_0 = 0.0", "    i = i_0 = 0"]
     lines = hdr + step_py + ["", "", "def init_states(B, DW, P):", "    i = r = 0"] + init_py + [""]
     with open(OUT_PY, "w") as fh:

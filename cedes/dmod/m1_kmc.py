@@ -1,6 +1,7 @@
 """DINA's KMC controller in Python: ``kav_contr`` around ``t15_2`` and its S-functions.
 
-Same contract as the standalone workflow's ``KMCController`` on ``libdina.base.so``:
+Same contract as the standalone workflow's ``KMCController`` on the v8 ``libdina.so``
+of the reference run (``t15_2.c`` with the ``kmc_*`` additions, limiter kappa gain 5):
 ``get_voltages(state)`` takes the dict built from ``put_dina_signals`` and returns
 the 12 coil voltages (V/turn). Inside, ``kav_contr`` (kav_contr.f) packs
 ``In1[15]``/``In2[123]``, runs ``t15_2_step`` (:mod:`cedes.dmod.kmc_t15_2`,
@@ -117,6 +118,9 @@ class KavContr:
         self.i_en = 0
         self.f = None
         self.stop = [0]
+        self.K = Struct()
+        for name, v in t15.KMC_GLOBALS.items():
+            setattr(self.K, name, list(v) if isinstance(v, list) else v)
         self._st = {"pf_lookup3.i_en": 0, "scen.kmax": 0, "read_volt.kl": 0, "control_data2.kl": 0,
                     "read_gaps.kl": [0] * 7, "read_gaps_term.k": [0] * 7, "tt_kavin2.kl": 0}
 
@@ -132,6 +136,9 @@ class KavContr:
         self.DW = self._alloc("DW")
         self.U = self._alloc("U")
         self.Y = self._alloc("Y")
+        K = self.K
+        K.kmc_ipint, K.kmc_ipint_tprev, K.kmc_ipint_tlog, K.kmc_ipint_frozen = 0.0, -1.0, -1.0, 0
+        K.kmc_ipint_log = None
         t15.init_states(self.B, self.DW, self.P)
         self._pf = {"t": [0.0] * 9997, "tpl": [0.0] * 9997, "pf": [[0.0] * 15 for _ in range(9997)],
                     "t_val": [0.0] * 9997, "tpl_val": [0.0] * 9997, "pf_val": [0.0] * 9997}
@@ -145,7 +152,7 @@ class KavContr:
         U.In1[0:15] = [float(x) for x in a_in[0:15]]
         U.In2[0:123] = [float(x) for x in a_in[15:138]]
         self.f = CFile(self.control_text)
-        t15.step(self.B, self.DW, self.P, self.U, self.Y, self._sfun, self.stop)
+        t15.step(self.B, self.DW, self.P, self.U, self.Y, self._sfun, self.stop, self.K)
         self.f = None
         return list(self.Y.to_DINA[0:38])
 
@@ -390,6 +397,8 @@ class KMCController:
     NPF_KMC = 15
     TPL_DIR = +1.0
     V_MAX_DEFAULT = 100.0
+    # reference run (d15ma_flattop660_vsg025_zhold_vs1_ipint): "限幅器 κ 增益=5.0"
+    LIM_KAPPA_GAIN = 5.0
     GAP_SIGN = (1.0, 1.0)
     XPT_WALL_TOL_M = 0.005
     XPT_CONFIRM_CALLS = 5
@@ -398,6 +407,7 @@ class KMCController:
         self.num_pf_coils = num_pf_coils
         self.v_max = self.V_MAX_DEFAULT if v_max is None else v_max
         self.kav = KavContr(data_dir)
+        self.kav.K.kmc_lim_kappa_gain = float(self.LIM_KAPPA_GAIN)
         xw, yw = np.asarray(wall_r_m, float), np.asarray(wall_z_m, float)
         self._wall = (np.r_[xw, xw[0]], np.r_[yw, yw[0]])
         self._xpt_count = 0
