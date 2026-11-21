@@ -1553,7 +1553,8 @@ def picard(
         boundary = boundary_from_current(R, Z, -work_f * R[:, None])
         solved = solve_plasma(R, Z, work_f, boundary)
         errm = _errm(solved, pspl_temp)
-        pspl = 0.5 * (pspl_temp + solved)
+        # psi_pl writes pspl(kk)=u(kk). The 0.5 mix was held until pp matched.
+        pspl = solved
         pp_w *= al1
         pff_w *= al1
         if errm <= EPS2:
