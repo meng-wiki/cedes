@@ -1554,12 +1554,91 @@ def cur_prof(n=50, alfa0=0.04, beta=0.1, alfa1=-1.0):
     return pp, pff, a
 
 
+def _fit_p(f, ai, i, x):
+    """``fit_p``: quadratic in the coordinate through knots ``i-1, i, i+1``."""
+    a0, a1, a2 = float(ai[i - 1]), float(ai[i]), float(ai[i + 1])
+    f0, f1, f2 = float(f[i - 1]), float(f[i]), float(f[i + 1])
+    delt = (
+        a2 ** 2 * a1 + a1 ** 2 * a0 + a0 ** 2 * a2
+        - a0 ** 2 * a1 - a1 ** 2 * a2 - a2 ** 2 * a0
+    )
+    if abs(delt) < 1.0e-14:
+        span = a2 - a0
+        if abs(span) < 1.0e-30:
+            return f1
+        return f0 + (float(x) - a0) * (f2 - f0) / span
+    aak = (f2 * a1 + f1 * a0 + f0 * a2 - f0 * a1 - f1 * a2 - f2 * a0) / delt
+    bbk = (
+        a2 ** 2 * f1 + a1 ** 2 * f0 + a0 ** 2 * f2
+        - a0 ** 2 * f1 - a1 ** 2 * f2 - a2 ** 2 * f0
+    ) / delt
+    cck = f1 - aak * a1 ** 2 - bbk * a1
+    return aak * float(x) * float(x) + bbk * float(x) + cck
+
+
+def _feet_p(f, x, xp):
+    """``feet_p``. The first bracket uses the next knot, so the axis stays finite."""
+    n1 = int(len(f)) - 1
+    for i in range(n1):
+        if (float(xp) - float(x[i + 1])) * (float(xp) - float(x[i])) > 0.0:
+            continue
+        centre = i if i != 0 else i + 1
+        if centre < 1 or centre + 1 >= len(f):
+            return float(f[i])
+        return _fit_p(f, x, centre, xp)
+    return float(f[-1])
+
+
+def ppx_pffx(pp, pff, a, dm0):
+    """``ppx_pffx``: the profile the next ``ptoke1`` reads, from the raw ``pp``.
+
+    ``poa = sqrt((dm0 - dm0(1)) / (dm0(n) - dm0(1)))`` and ``aiz`` is the
+    midpoint of that ``poa``. ``feet_p`` then samples ``pp`` at ``a(i)``.
+    The Fortran calls ``inter_h0`` and then stores 0, so the extra knot is 0
+    at ``aiz = 1``. ``ppx(1) = ppx(2)`` and ``ppx(n) = 0``. The axis is that
+    sample, not a stored constant.
+    """
+    pp = np.array(pp, dtype=np.float64, copy=True)
+    pff = np.array(pff, dtype=np.float64, copy=True)
+    a = np.asarray(a, dtype=np.float64)
+    dm0 = np.asarray(dm0, dtype=np.float64)
+    n = int(pp.size)
+    if n < 4 or int(pff.size) != n or int(a.size) != n or int(dm0.size) != n:
+        return pp, pff
+    span = float(dm0[-1] - dm0[0])
+    if abs(span) < 1.0e-30:
+        pp[0] = pp[1]
+        pff[0] = pff[1]
+        pp[-1] = 0.0
+        pff[-1] = 0.0
+        return pp, pff
+    poa = np.zeros(n, dtype=np.float64)
+    poa[1:] = np.sqrt(np.clip((dm0[1:] - float(dm0[0])) / span, 0.0, None))
+    aiz = np.zeros(n + 1, dtype=np.float64)
+    aiz[1:n] = 0.5 * (poa[1:] + poa[:-1])
+    aiz[n] = 1.0
+    pp[0] = pp[1]
+    pff[0] = pff[1]
+    pp_ext = np.zeros(n + 1, dtype=np.float64)
+    pff_ext = np.zeros(n + 1, dtype=np.float64)
+    pp_ext[:n] = pp
+    pff_ext[:n] = pff
+    ppx = np.zeros(n, dtype=np.float64)
+    pffx = np.zeros(n, dtype=np.float64)
+    for i in range(1, n - 1):
+        ppx[i] = _feet_p(pp_ext, aiz, a[i])
+        pffx[i] = _feet_p(pff_ext, aiz, a[i])
+    ppx[0] = ppx[1]
+    pffx[0] = pffx[1]
+    return ppx, pffx
+
+
 def ppx_pffx_corr2(pp, pff):
-    """Edge of the profile ``cur_dens`` reads, from ``ppx_pffx`` and ``ppx_pffx_corr2``.
+    """Edge taper ``ppx_pffx_corr2`` applies after ``ppx_pffx``.
 
     ``ppx(n) = 0`` and ``pffx(n) = 0`` are written before the average. From
     index ``0.8 n`` the values ramp to that average, then linearly to 0 at the
-    boundary. Mid-radius knots are left as ``pp_calc`` wrote them.
+    boundary. Mid-radius knots stay on the ``feet_p`` sample.
     """
     pp = np.array(pp, dtype=np.float64, copy=True)
     pff = np.array(pff, dtype=np.float64, copy=True)
@@ -2124,7 +2203,7 @@ def into_imp_kav_axes(t_e, t_e0, t_i, t_i0, a, vi, ha, pw=2.0):
 
 def profiles_from_equilibrium(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, s_kin, te, ti, ne, rs0_cm=RS0_CM, boundary_m=None):
     """``pp_calc`` and ``TOKK`` after the energy step, for the next equilibrium."""
-    from cedes.cde.difmf3 import midc_shells, normalized_ha, psval_of
+    from cedes.cde.difmf3 import dm0_from_psval, midc_shells, normalized_ha, psval_of
     from cedes.equilibrium.surfaces import flux_surfaces
 
     use_line = boundary_m is not None and np.asarray(boundary_m[0]).size >= 8
@@ -2149,7 +2228,13 @@ def profiles_from_equilibrium(psi_si, R, Z, R_A, Z_A, psi_A, psi_B, diverted, s_
     if ai[-1] > 0:
         ai = ai / ai[-1]
     ai[0] = 0.0
-    return profiles_from_surfaces(te_s, ti_s, ne_s, psval, ha, c2, c3, spo, vi, ai, rs0_cm)
+    pp, pff, ai = profiles_from_surfaces(
+        te_s, ti_s, ne_s, psval, ha, c2, c3, spo, vi, ai, rs0_cm,
+    )
+    # ppx_pffx, then the caller applies ppx_pffx_corr2. The solve reads this
+    # ppx, sampled from the raw pp at a(i) on the aiz grid.
+    pp, pff = ppx_pffx(pp, pff, ai, dm0_from_psval(psval))
+    return pp, pff, ai
 
 
 def _on(s_src, y, s_dst):
