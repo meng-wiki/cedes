@@ -179,13 +179,17 @@ def interp_quadratic(f, ai):
     return aak, bbk, cck
 
 
-def pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0):
+def pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0, ha=None):
     """``PFF`` assigned in ``TOKK`` (``diter_1.f``).
 
     ``DKOF = 10/(4π)``. ``c20(1) = 0`` and ``c20(i+1) = -c2(i+1) * psi(i+1)``.
-    ``tok1`` is the quadratic derivative of that array. The ``PFF`` line is copied
-    as written. ``pff(1) = pff(2)`` follows the same edge copy ``pp_calc`` uses
-    for ``pp``; ``TOKK`` itself starts the loop at ``i = 2``.
+    The axis ``tok1`` is the quadratic derivative on the midpoint ``ai``.
+    From the next surface, ``tok1(i)`` is the ``c20`` increment
+
+    ``(c20(i)-c20(i-1))*2 / (ha(i)*s(i)+ha(i-1)*s(i-1))``
+
+    which does not read ``pp``. ``pff(1) = pff(2)`` follows the same edge copy
+    ``pp_calc`` uses for ``pp``; ``TOKK`` itself starts the loop at ``i = 2``.
     """
     pp = np.asarray(pp, dtype=np.float64)
     psi_1d = np.asarray(psi_1d, dtype=np.float64)
@@ -207,6 +211,15 @@ def pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0):
         tok1[i] = dkof * (2.0 * aak[i] * ai[i] + bbk[i]) / s[i]
     if n > 1:
         tok1[0] = tok1[1]
+    # Outward of the axis copy: the c20 increment, not the pp slope.
+    # tok1(i)=(c20(i)-c20(i-1))*2/(ha(i)*s(i)+ha(i-1)*s(i-1))
+    if ha is not None and n > 2:
+        ha = np.asarray(ha, dtype=np.float64)
+        for i in range(2, n):
+            den = ha[i] * s[i] + ha[i - 1] * s[i - 1]
+            if abs(den) < 1.0e-30:
+                continue
+            tok1[i] = (c20[i] - c20[i - 1]) * 2.0 / den
     pff = np.zeros(n)
     rs0 = float(rs0)
     for i in range(1, n):
@@ -268,9 +281,9 @@ def profiles_from_surfaces(te, ti, ne, psval_dina, ha, c2, c3, s, vi, ai=None, r
             ai[0] = 0.0
     psi_1d = psi_1d_of(psval_dina, ha)
     pp = pp_calc(te, ti, ne, ha, psi_1d, rs0)
-    # The pressure term keeps VI/(rs0*S). The derivative that writes tok1 is
-    # taken on the midpoint ai, which is what flips d(tok1)/da.
-    pff = pff_tokk(pp, psi_1d, c2, c3, s, vi, _tokk_ai(ai), rs0)
+    # The pressure term keeps VI/(rs0*S). The axis derivative stays on the
+    # midpoint ai. The outward tok1 is the c20 increment on the knot ha.
+    pff = pff_tokk(pp, psi_1d, c2, c3, s, vi, _tokk_ai(ai), rs0, ha)
     return pp, pff, np.asarray(ai, dtype=np.float64)
 
 
