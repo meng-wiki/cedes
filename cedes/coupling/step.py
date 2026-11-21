@@ -1870,9 +1870,11 @@ def _dina_diffusion(ctx, state, ev, pre):
     # pl_integ: fdd = 2π * boxda mean of psext on this xbound. psext is
     # PF·FLUXARR + tcam·vesarr, the conductor field only.
     # tpl_cal writes udd = -(fdd-fdd0)/(tay*100) and does not average
-    # udd_ex with the previous beat. time_step copies this step's fdd onto
-    # fdd0. The next tpl_cal subtracts that stored mean, not a fresh sample
-    # of the previous currents on this step's line.
+    # udd_ex with the previous beat. time_step's fdd0 is that same mean
+    # from the currents before this gen. DINA's xbound moves by centimetres,
+    # so the subtraction is the change of the conductor field over tay.
+    # A stored fdd0 was sampled on the previous polyline; when that line
+    # jumps by decimetres the geometry change enters udd (43 V, then 2.5 V).
     na = _n_active(ctx.tables)
     R_ax = np.asarray(ctx.tables.R)
     Z_ax = np.asarray(ctx.tables.Z)
@@ -1896,14 +1898,8 @@ def _dina_diffusion(ctx, state, ev, pre):
             hold_used = True
     psi_now = np.asarray(_external_flux_jit(ctx.tables, I_now[:na], I_now[na:]))
     fdd = fdd_of_boundary(psi_now, R_ax, Z_ax, bound_R, bound_Z)
-    # time_step's fdd0 is the previous step's fdd. Resampling I_prev on this
-    # xbound makes the two means share the line, so at 1.206 s they differ by
-    # tens instead of the stored drop.
-    stored_fdd0 = getattr(state, "dina_fdd0", None)
     fdd0 = None
-    if stored_fdd0 is not None and np.isfinite(float(stored_fdd0)):
-        fdd0 = float(stored_fdd0)
-    elif I_prev is not None:
+    if I_prev is not None:
         I_prev = np.asarray(I_prev, dtype=np.float64)
         if I_prev.shape == I_now.shape:
             psi_prev = np.asarray(_external_flux_jit(ctx.tables, I_prev[:na], I_prev[na:]))
@@ -2148,8 +2144,8 @@ def _profiles_after_equilibrium(ctx, state, ev):
             if built is None:
                 raise RuntimeError("en_01 temperatures are not finite")
             pp, pff, poa, _te_a = built
-            # pp_calc is for the next time step. This step's later ptoke1
-            # calls keep the pair already multiplied by al1.
+            # pp_calc is for the next time step. al1 scaled this step's
+            # published current and is not written onto this pair.
             held = dict(updated.get("dina_eq") or {})
             held.update(pp_next=pp, pff_next=pff, poa_next=poa)
             updated["dina_eq"] = held

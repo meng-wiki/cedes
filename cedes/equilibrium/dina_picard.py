@@ -1757,8 +1757,8 @@ def picard(
     """Repeated ``ptoke1`` calls: each one finds the boundary, then one solve.
 
     The right-hand side reads ``pp`` and ``pff`` from the previous step. ``al1``
-    only rescales that pair inside this call, which is what ``ptoke1`` does
-    after ``cur_dens``. The arrays passed in are not mutated.
+    scales the current of this call so its TOK equals ``tpl``. The pair passed
+    in is returned unchanged: the next cycle does not see this factor again.
     """
     R = np.asarray(R_cm, dtype=np.float64)
     Z = np.asarray(Z_cm, dtype=np.float64)
@@ -1837,9 +1837,9 @@ def picard(
         solved = solve_plasma(R, Z, work_f, boundary)
         errm = _errm(solved, pspl_temp)
         # psi_pl writes pspl(kk)=u(kk). The 0.5 mix was held until pp matched.
+        # al1 scales work_f, the current this call publishes. It is not written
+        # back onto pp: the next cycle would multiply that pair a second time.
         pspl = solved
-        pp_w *= al1
-        pff_w *= al1
         if errm <= EPS2:
             break
     bound_mask = bound_n = None
@@ -2049,12 +2049,14 @@ def equilibrium_si(
             )
     j = j_phi_si(f_scaled, float(R[1] - R[0]), float(Z[1] - Z[0]))
     if state.kind != "disk" and region.get("mask") is not None and pp is not None:
-        # The last Picard pass already applied al1. Report the current that matches tpl.
+        # al1 multiplies the current this cycle publishes. TOK of that current
+        # is tpl. pp itself is the pair the next cycle reads, without this factor.
         f = current_density(R, region["psiN"], region["mask"], state.poa, state.pp, state.pff, rs0_cm)
-        # state.pp was multiplied by every al1, so this f is already the scaled density
-        # only if a further al1 is ~1. Scale once more to tpl so Ip matches the constraint.
-        al1, _tok = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
+        al1, tok_raw = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
         j = j_phi_si(f * al1, float(R[1] - R[0]), float(Z[1] - Z[0]))
+        state.al1 = float(al1)
+        state.tok = float(tok_raw) * float(al1)
+        state.tpl = float(tpl)
     dA = float(R_m[1] - R_m[0]) * float(Z_m[1] - Z_m[0])
     ip = float(np.sum(j) * dA)
     if abs(ip) < 1.0e-6:
