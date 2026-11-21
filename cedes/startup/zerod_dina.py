@@ -45,6 +45,11 @@ class ZerodState:
     # Previous en_01 volumes. time_step_00 copies V_p and V_v0 into these.
     v_p0: float = float("nan")
     v_v00: float = float("nan")
+    # a_filter memory, the rmag en_01 keeps, and the half-width the next call sees.
+    en01_filt: dict | None = None
+    en01_R: float = float("nan")
+    en01_wide: bool = False
+    en01_half: float = float("nan")
 
 
 def spitzer_eta(Te_eV, zeff: float = 2.0, lnL: float = 15.0) -> float:
@@ -291,7 +296,9 @@ def en01_powers(te_eV: float, ti_eV: float, ne_m3: float, nd_m3: float, n0_m3: f
     ne, nd, n0 = _n20(ne_m3), _n20(nd_m3), _n20(n0_m3)
     R = max(float(R_m), 1.0e-3)
     a = max(float(a_m), 1.0e-3)
-    elong = max(float(kappa), 0.2)
+    # Same elong the en_01 print keeps at 1. p_ech and p_oh share this V_p.
+    elong = 1.0
+    del kappa
     v_p = 2.0 * np.pi * R * np.pi * a * a * elong
     z = max(float(zeff), 1.0)
     qlog = _en01_qlog(te, ne, z)
@@ -346,6 +353,66 @@ def en01_minor_radius(a_half_m: float, eu_m: float) -> float:
     if not np.isfinite(a) or a < eu:
         return eu
     return a
+
+
+def en01_a_filter(a_raw: float, t_s: float, tay_s: float, memory: dict | None) -> tuple[float, dict]:
+    """``a_filter_c`` in ``add.f``. ``taup = 5*tay``.
+
+    One call per en_01 time. The three calls inside a step repeat the same
+    ``tt`` and return the same radius. The first call returns its input.
+    """
+    st = dict(memory or {})
+    st.setdefault("time", -1.0)
+    st.setdefault("time1", -1.0)
+    st.setdefault("f9a", 0.0)
+    st.setdefault("f9af", 0.0)
+    st.setdefault("e1", 0.0)
+    st.setdefault("v1", 0.0)
+    st.setdefault("i_en", 0)
+    tt = float(t_s)
+    tay = max(float(tay_s), 1.0e-9)
+    if st["time"] < tt - 0.5 * tay:
+        st["e1"] = st["f9a"]
+        st["v1"] = st["f9af"]
+        st["time1"] = st["time"]
+    st["time"] = tt
+    st["f9a"] = float(a_raw)
+    st["i_en"] = int(st["i_en"]) + 1
+    if st["i_en"] == 1:
+        st["e1"] = st["f9a"]
+        st["f9af"] = st["e1"]
+        st["v1"] = st["f9af"]
+        st["time1"] = st["time"]
+    taup = 5.0 * tay
+    qqp = 0.5 * (st["time"] - st["time1"]) / taup
+    st["f9af"] = (qqp * (st["f9a"] + st["e1"]) - (qqp - 1.0) * st["v1"]) / (qqp + 1.0)
+    return float(st["f9af"]), st
+
+
+def en01_geometry(a_half_m: float, eu_m: float, R_geom_m: float, t_s: float, tay_s: float,
+                  *, filt: dict | None, held_R: float, wide: bool, half_lag: float):
+    """``r`` and ``a`` that this step's ``en_01`` writes into ``V_p``.
+
+    The step that first carries the contour outside ``eu`` does not call
+    ``en_01`` (``k_ener`` is still off). ``V_p`` stays on the previous radius,
+    so it is the same volume as ``V_p0``. The next call filters the half-width
+    that opening step left behind. ``elong`` in the volume is 1, and ``rmag``
+    is not replaced by the geometric centre.
+    """
+    eu = float(eu_m)
+    half = abs(float(a_half_m))
+    R_hold = float(held_R) if np.isfinite(held_R) else float(R_geom_m)
+    if half <= eu:
+        R_hold = float(R_geom_m)
+    opening = half > eu and not wide
+    if opening:
+        return float(R_hold), eu, filt, float(R_hold), True, half
+    if wide and np.isfinite(half_lag):
+        a_raw = en01_minor_radius(half_lag, eu)
+    else:
+        a_raw = en01_minor_radius(half, eu)
+    a_f, filt = en01_a_filter(a_raw, t_s, tay_s, filt)
+    return float(R_hold), float(a_f), filt, float(R_hold), bool(wide), half
 
 
 # ``en_01`` initialises these and the 15MA log keeps them. ``alf_n`` scales the
@@ -523,7 +590,9 @@ def _en01_volumes(R_m, a_m, kappa, te_eV, ne_m3) -> tuple[float, float, float]:
     ne = _n20(ne_m3)
     R = max(float(R_m), 1.0e-3)
     a = max(float(a_m), 1.0e-3)
-    elong = max(float(kappa), 0.2)
+    # en_01 prints elong = 1 through the expansion. The plasma kappa is not this factor.
+    elong = 1.0
+    del kappa
     v_p = 2.0 * np.pi * R * np.pi * a * a * elong
     v_v = 2.0 * np.pi * _EN01_RVES * np.pi * _EN01_AVES ** 2 * _EN01_EVES
     siz = _en01_siz(te)
@@ -619,6 +688,7 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
     v_v00 = float(getattr(state, "v_v00", float("nan")))
     if not np.isfinite(v_p0) or not np.isfinite(v_v00):
         v_p0, _, v_v00 = _en01_volumes(R, a, kappa, Te, ne)
+    v_p_used = float(v_p0)
     v_p_now, v_v0_now = v_p0, v_v00
     for _ in range(3):
         # sel is the value en_loss wrote on the previous pass.
@@ -655,6 +725,12 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
     ne = float(comp["ne"])
     zeff = float(comp["zeff"])
     p_line = float(comp["p_line"])
+    if 1.198 <= state.t_s + dt <= 1.220:
+        print(
+            f"en01-vol t={state.t_s + dt:.3f} V_p={v_p_now:.4f} V_p0={v_p_used:.4f} "
+            f"a={a:.4f} R={R:.4f}",
+            flush=True,
+        )
     return ZerodState(
         state.t_s + dt,
         float(np.clip(ne, 1e12, 5e20)), float(Te), float(Ti),
@@ -663,4 +739,8 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
         tau_e=float(tau), zeff=float(zeff), q_edge=float(q_used), tau_branch=str(branch),
         p_line=float(p_line), f_be=float(f_be), f_w=float(f_w), n_prog=float(prog),
         qlos_imp=float(qlos), v_p0=float(v_p_now), v_v00=float(v_v0_now),
+        en01_filt=getattr(state, "en01_filt", None),
+        en01_R=float(getattr(state, "en01_R", float("nan"))),
+        en01_wide=bool(getattr(state, "en01_wide", False)),
+        en01_half=float(getattr(state, "en01_half", float("nan"))),
     )

@@ -36,7 +36,7 @@ from cedes.startup.initial_eq import C0Params, continuation, evaluate, profile
 from cedes.startup.seed_current import SeedShape, plasma_flux, seed_current, shafranov_bv
 from cedes.startup.vacuum import integrate, poloidal_field, vacuum_psi
 from cedes.startup.zerod_dina import (
-    ZerodState, en01_eu_m, en01_minor_radius, field_null, minor_radius, mutual_row,
+    ZerodState, en01_eu_m, en01_geometry, en01_minor_radius, field_null, minor_radius, mutual_row,
     plasma_inductance, plasma_resistance, step_zerod, step_zerod_dina,
 )
 from cedes.cde.solver import init_from_current_jit
@@ -709,6 +709,10 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             qlos_imp=float(getattr(zd, "qlos_imp", 0.0)),
             v_p0=float(getattr(zd, "v_p0", float("nan"))),
             v_v00=float(getattr(zd, "v_v00", float("nan"))),
+            en01_filt=getattr(zd, "en01_filt", None),
+            en01_R=float(getattr(zd, "en01_R", float("nan"))),
+            en01_wide=bool(getattr(zd, "en01_wide", False)),
+            en01_half=float(getattr(zd, "en01_half", float("nan"))),
         )
     print(f"zerod {t_end_zd:.2f}s  Ip={zd.Ip/1e6:.3f} MA  Te={zd.Te:.1f} eV  ne={zd.ne:.3e}  "
           f"R={zd.R:.3f} a={zd.a:.3f} Z={zd.Z:.3f}  "
@@ -988,13 +992,22 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
                 pec_now = float(sc.waveforms["ech"].at(state.t_ms * 1.0e-3)) * 1.0e6
             kappa_zd = float(rec.kappa) if np.isfinite(rec.kappa) and rec.kappa > 0.2 else 1.0
             a_half = 0.5 * abs(float(rec.R_out) - float(rec.R_in))
+            R_geom = 0.5 * (float(rec.R_in) + float(rec.R_out))
+            t_now = float(state.t_ms) * 1.0e-3
+            R_en, a_en, filt, held_R, wide, half_lag = en01_geometry(
+                a_half, eu_m, R_geom, t_now, max(dt_phys, 1.0e-9),
+                filt=getattr(zd, "en01_filt", None),
+                held_R=float(getattr(zd, "en01_R", float("nan"))),
+                wide=bool(getattr(zd, "en01_wide", False)),
+                half_lag=float(getattr(zd, "en01_half", float("nan"))),
+            )
             zd = ZerodState(
                 t_before * 1.0e-3, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, float(state.ip),
-                0.5 * (float(rec.R_in) + float(rec.R_out)),
-                en01_minor_radius(a_half, eu_m), float(rec.Z_A),
+                R_en, a_en, float(rec.Z_A),
                 tau_e=float(getattr(zd, "tau_e", float("nan"))),
                 v_p0=float(getattr(zd, "v_p0", float("nan"))),
                 v_v00=float(getattr(zd, "v_v00", float("nan"))),
+                en01_filt=filt, en01_R=held_R, en01_wide=wide, en01_half=half_lag,
             )
             q_edge = float(rec.q95) if np.isfinite(rec.q95) and rec.q95 > 0.0 else None
             zd = _dina_transport(
