@@ -2021,10 +2021,14 @@ def _profiles_after_equilibrium(ctx, state, ev):
         # ptoke0 does not read ppx. pp_calc runs after the first ptoke1,
         # so a disk step must not hand its pair to that ptoke1.
         if (not runaway) and float(ctx.t_next) > 1200.0:
+            # en_01 writes Te on the uniform radial index. pp_calc divides by
+            # ψ(a) on that same index. geo.s is the traced surface label, which
+            # sits at 0.002 on the first knot while the temperature knot is at
+            # 1/64, so the lookup turned the core drop into pp[1] ≈ −0.25.
             pp, pff, poa = profiles_from_equilibrium(
                 np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
                 float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
-                np.asarray(pre["geo"].s), te_prof, ti_prof,
+                np.asarray(pre["geo"].rho), te_prof, ti_prof,
                 np.asarray(pre["kin"]["ne"]),
                 boundary_m=getattr(out, "report_line", None),
             )
