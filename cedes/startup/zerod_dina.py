@@ -42,6 +42,9 @@ class ZerodState:
     f_w: float = float("nan")
     n_prog: float = float("nan")
     qlos_imp: float = 0.0
+    # Previous en_01 volumes. time_step_00 copies V_p and V_v0 into these.
+    v_p0: float = float("nan")
+    v_v00: float = float("nan")
 
 
 def spitzer_eta(Te_eV, zeff: float = 2.0, lnL: float = 15.0) -> float:
@@ -514,20 +517,10 @@ _EN01_PSI_N = 0.99
 _EN01_G_GAIN = 50.0
 
 
-def en01_particles(n_d_m3, n0_m3, ne_m3, n_prog_m3, R_m, a_m, kappa, dt_s, tau_s, te_eV, t_a_s):
-    """Particle matrix in ``en_01_c`` when ``i_min = 0`` and ``k_dm0 = 1``.
-
-    ``n_dd_read`` sets the programme value, then ``n_d = n_d*0.1``. The CEDES
-    target is already in m^-3, so the 1e20 unit is ``n / 1e20``.
-    ``en_01_min_c`` returns before its body, so it does not change these values.
-    """
-    if dt_s <= 0.0:
-        return float(n_d_m3), float(n0_m3)
+def _en01_volumes(R_m, a_m, kappa, te_eV, ne_m3) -> tuple[float, float, float]:
+    """Current ``V_p``, ``V_n`` and ``V_v0`` from the geometry block in ``en_01_c``."""
     te = max(float(te_eV) / 1.0e3, 1.0e-8)
     ne = _n20(ne_m3)
-    nd0 = _n20(n_d_m3)
-    n00 = _n20(n0_m3)
-    prog = _n20(n_prog_m3)
     R = max(float(R_m), 1.0e-3)
     a = max(float(a_m), 1.0e-3)
     elong = max(float(kappa), 0.2)
@@ -538,17 +531,43 @@ def en01_particles(n_d_m3, n0_m3, ne_m3, n_prog_m3, R_m, a_m, kappa, dt_s, tau_s
     p_lambda = v0 / max(ne * siz * 1.0e7, 1.0e-30)
     x = 2.0 * p_lambda / a
     v_n = v_p * min(float(x), 1.0)
-    v_v0 = v_v + v_n - v_p
+    return float(v_p), float(v_n), float(v_v + v_n - v_p)
+
+
+def en01_particles(n_d_m3, n0_m3, ne_m3, n_prog_m3, R_m, a_m, kappa, dt_s, tau_s, te_eV, t_a_s,
+                   v_p0=None, v_v00=None):
+    """Particle matrix in ``en_01_c`` when ``i_min = 0``.
+
+    The 1.200 s print is ``k_dm0 = 0``, ``g_v = 0``. ``g_vx = g_gain*V_v`` is
+    used only when ``k_dm0 = 1``. With ``g_v = 0`` the gas-puff terms drop out
+    of ``a21`` and ``f2``. ``f1`` uses ``V_p0`` and ``f2`` uses ``V_v00``, the
+    volumes ``time_step_00`` saved. ``en_01_min_c`` returns before its body.
+    """
+    if dt_s <= 0.0:
+        return float(n_d_m3), float(n0_m3)
+    te = max(float(te_eV) / 1.0e3, 1.0e-8)
+    ne = _n20(ne_m3)
+    nd0 = _n20(n_d_m3)
+    n00 = _n20(n0_m3)
+    prog = _n20(n_prog_m3)
+    v_p, v_n, v_v0 = _en01_volumes(R_m, a_m, kappa, te_eV, ne_m3)
+    v_v = 2.0 * np.pi * _EN01_RVES * np.pi * _EN01_AVES ** 2 * _EN01_EVES
+    # time_step_00 saved these. The first call has not, so they are the current volumes.
+    v_p_old = float(v_p if v_p0 is None or not np.isfinite(v_p0) else v_p0)
+    v_v_old = float(v_v0 if v_v00 is None or not np.isfinite(v_v00) else v_v00)
     tay = max(float(dt_s), 1.0e-9)
     tay_p = max(float(tau_s), 1.0e-9)
     t_a = max(float(t_a_s), 0.0)
-    g_v = _EN01_G_GAIN * v_v
+    # Printed at 1.200 s: k_dm0 = 0, g_v = 0. g_vx = g_gain*V_v only if k_dm0 = 1.
+    k_dm0 = 0
+    g_v = _EN01_G_GAIN * v_v if k_dm0 == 1 else 0.0
+    siz = _en01_siz(te)
     a11 = v_p / tay + v_p / tay_p
     a12 = -ne * siz * 1.0e7 * v_n
     a21 = -_EN01_PSI_N * v_p / tay_p + g_v * (1.0 + t_a / tay)
     a22 = v_v0 / tay + ne * siz * 1.0e7 * v_n
-    f1 = v_p * nd0 / tay
-    f2 = v_v0 / tay * n00 + g_v * (prog + t_a / tay * nd0)
+    f1 = v_p_old * nd0 / tay
+    f2 = v_v_old / tay * n00 + g_v * (prog + t_a / tay * nd0)
     det = a11 * a22 - a12 * a21
     if not np.isfinite(det) or abs(det) < 1.0e-30:
         return float(n_d_m3), float(n0_m3)
@@ -593,8 +612,16 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
     zeff = 1.0
     p_line = 0.0
     qlos = 0.0
+    # time_step_00 writes n_d0, n00, V_p0 and V_v00 once, after the three calls.
+    n_d0 = n_d
+    n00 = n0
+    v_p0 = float(getattr(state, "v_p0", float("nan")))
+    v_v00 = float(getattr(state, "v_v00", float("nan")))
+    if not np.isfinite(v_p0) or not np.isfinite(v_v00):
+        v_p0, _, v_v00 = _en01_volumes(R, a, kappa, Te, ne)
+    v_p_now, v_v0_now = v_p0, v_v00
     for _ in range(3):
-        # sel is the value en_loss wrote on the previous pass, at the current Te and n_d.
+        # sel is the value en_loss wrote on the previous pass.
         qlos = en01_qlos_imp(Te, Ti, n_d, n0, f_be, f_w, imp_dir)
         comp = _impurity_0d(max(Te, 0.2), max(n_d, 1.0), f_be, f_w, imp_dir)
         ne = float(comp["ne"])
@@ -611,8 +638,10 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
         )
         tau = max(float(tau) * float(anom), 1.0e-6)
         if dt > 0.0:
+            v_p_now, _, v_v0_now = _en01_volumes(R, a, kappa, Te, ne)
             n_d, n0 = en01_particles(
-                n_d, n0, ne, prog, R, a, kappa, dt, tau, Te, t_a,
+                n_d0, n00, ne, prog, R, a, kappa, dt, tau, Te, t_a,
+                v_p0=v_p0, v_v00=v_v00,
             )
             te_new, ti_new = _en01_temperatures(
                 Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau, qlos,
@@ -633,5 +662,5 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
         float(Ip), R, a, state.Z,
         tau_e=float(tau), zeff=float(zeff), q_edge=float(q_used), tau_branch=str(branch),
         p_line=float(p_line), f_be=float(f_be), f_w=float(f_w), n_prog=float(prog),
-        qlos_imp=float(qlos),
+        qlos_imp=float(qlos), v_p0=float(v_p_now), v_v00=float(v_v0_now),
     )

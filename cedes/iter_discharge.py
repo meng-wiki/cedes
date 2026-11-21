@@ -635,9 +635,15 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
     # init.dat stores p, Te, Ti in DINA units (keV for temperature).
     Te0 = float(init_vals[1]) * 1.0e3 if len(init_vals) > 1 else 2.0
     if dina:
-        # n_d.dat column is in 10^19 m^-3. At 1.1 s that node is 0.16.
-        n_m3 = float(sc.waveforms["n_d"].at(t_vac)) * 1.0e19
-        n_e0, n_d0, n_neut = n_m3, n_m3, n_m3
+        # en_01's first call, before k_dm0 can turn the puff on: n0 = 4.8*p,
+        # n_e = gam*n0, n_d = n_e. p and gam are the init.dat values. The
+        # 1e20 unit is the one en_01 stores. n_d.dat is the programme used
+        # only when k_dm0 = 1.
+        p_fill = float(init_vals[0]) if len(init_vals) > 0 else 1.0e-3
+        gam = float(init_vals[3]) if len(init_vals) > 3 else 5.0e-2
+        n_neut = 4.8 * p_fill * 1.0e20
+        n_e0 = gam * n_neut
+        n_d0 = n_e0
     else:
         n0 = 1.0e17
         n_e0, n_d0, n_neut = n0 * 1e-3, n0 * 1e-3, n0
@@ -700,6 +706,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
             f_be=float(getattr(zd, "f_be", float("nan"))),
             f_w=float(getattr(zd, "f_w", float("nan"))),
             n_prog=float(getattr(zd, "n_prog", zd.n_d)),
+            qlos_imp=float(getattr(zd, "qlos_imp", 0.0)),
+            v_p0=float(getattr(zd, "v_p0", float("nan"))),
+            v_v00=float(getattr(zd, "v_v00", float("nan"))),
         )
     print(f"zerod {t_end_zd:.2f}s  Ip={zd.Ip/1e6:.3f} MA  Te={zd.Te:.1f} eV  ne={zd.ne:.3e}  "
           f"R={zd.R:.3f} a={zd.a:.3f} Z={zd.Z:.3f}  "
@@ -983,6 +992,9 @@ def run(cfg: Config, t_end_s: float, out_dir: Path, history_every: int = 1,
                 t_before * 1.0e-3, zd.ne, zd.Te, zd.Ti, zd.n_d, zd.n0, float(state.ip),
                 0.5 * (float(rec.R_in) + float(rec.R_out)),
                 en01_minor_radius(a_half, eu_m), float(rec.Z_A),
+                tau_e=float(getattr(zd, "tau_e", float("nan"))),
+                v_p0=float(getattr(zd, "v_p0", float("nan"))),
+                v_v00=float(getattr(zd, "v_v00", float("nan"))),
             )
             q_edge = float(rec.q95) if np.isfinite(rec.q95) and rec.q95 > 0.0 else None
             zd = _dina_transport(
