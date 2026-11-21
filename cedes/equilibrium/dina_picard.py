@@ -723,26 +723,97 @@ def follow_axis(psi, R, Z, seed_r, seed_z, eu):
     return r, z, psi_a
 
 
-def hold_axis(psi, R, Z, brad, bvert, rref, zref):
-    """``br_bz_rus_kav``: four passes of the local gradient, accumulated into ``brad`` and ``bvert``.
+def boxd_pdd(psi, R, Z, rr, zz):
+    """``boxd`` (``bispl.f``): bicubic Hermite value and derivatives at ``(rr, zz)``.
 
-    ``boxd`` supplies ``psi_r = pdd(2)`` and ``psi_z = pdd(3)``. Those derivatives
-    are the centred differences of ``ψ``, sampled at ``(rref, zref)``.
-    ``brad_p = -psi_z``, ``bvert_p = -psi_r``, and each pass adds
-    ``brad_p * (y - zref) + bvert_p * x² / (2 rref)``.
+    ``pdd[0]`` is ``ψ``, ``pdd[1]`` is ``dψ/dR`` (``pdd(2)``), ``pdd[2]`` is
+    ``dψ/dZ`` (``pdd(3)``). ``br_bz_rus_kav`` stores ``bvert_p = -pdd(2)``.
+    """
+    psi = np.asarray(psi, dtype=np.float64)
+    R = np.asarray(R, dtype=np.float64)
+    Z = np.asarray(Z, dtype=np.float64)
+    nr = int(R.size)
+    nz = int(Z.size)
+    dr = float(R[1] - R[0])
+    dz = float(Z[1] - Z[0])
+    errt = 1.0e-14
+    ival = int((1.0 + errt) * (1.0 + (float(rr) - float(R[0])) / dr))
+    jval = int((1.0 + errt) * (1.0 + (float(zz) - float(Z[0])) / dz))
+    if ival < 2 or ival > nr - 2 or jval < 2 or jval > nz - 2:
+        return np.full(6, np.nan)
+    i0 = ival - 1
+    j0 = jval - 1
+    xp = (float(rr) - float(R[i0])) / dr
+    zp = (float(zz) - float(Z[j0])) / dz
+    vat = np.zeros((4, 4))
+    corners = ((0, 0), (0, 1), (1, 0), (1, 1))
+    for col, (di, dj) in enumerate(corners):
+        i = i0 + di
+        j = j0 + dj
+        vat[0, col] = psi[i, j] - psi[i0, j0]
+        vat[1, col] = 0.5 * (psi[i + 1, j] - psi[i - 1, j])
+        vat[2, col] = 0.5 * (psi[i, j + 1] - psi[i, j - 1])
+        vat[3, col] = 0.25 * (
+            psi[i + 1, j + 1] - psi[i - 1, j + 1] - psi[i + 1, j - 1] + psi[i - 1, j - 1]
+        )
+    fmat = np.zeros((4, 4))
+    fmat[1, 0] = vat[1, 0]
+    fmat[0, 1] = vat[2, 0]
+    fmat[1, 1] = vat[3, 0]
+    fmat[0, 2] = 3.0 * vat[0, 1] - 2.0 * fmat[0, 1] - vat[2, 1]
+    fmat[0, 3] = vat[2, 1] + fmat[0, 1] - 2.0 * vat[0, 1]
+    fmat[1, 2] = 3.0 * vat[1, 1] - 3.0 * fmat[1, 0] - vat[3, 1] - 2.0 * fmat[1, 1]
+    fmat[1, 3] = vat[3, 1] + 2.0 * fmat[1, 0] - 2.0 * vat[1, 1] + fmat[1, 1]
+    fmat[2, 0] = 3.0 * vat[0, 2] - 2.0 * fmat[1, 0] - vat[1, 2]
+    fmat[3, 0] = vat[1, 2] + fmat[1, 0] - 2.0 * vat[0, 2]
+    fmat[2, 1] = 3.0 * vat[2, 2] - 3.0 * fmat[0, 1] - vat[3, 2] - 2.0 * fmat[1, 1]
+    fmat[3, 1] = vat[3, 2] + 2.0 * fmat[0, 1] - 2.0 * vat[2, 2] + fmat[1, 1]
+    rhs1 = vat[0, 3] - vat[0, 2] - vat[2, 2] - (fmat[0, 2] + fmat[1, 2] + fmat[0, 3] + fmat[1, 3])
+    rhs2 = vat[1, 3] - vat[1, 2] - vat[3, 2] - (fmat[1, 2] + fmat[1, 3])
+    rhs3 = vat[2, 3] - vat[2, 2] - 2.0 * (fmat[0, 2] + fmat[1, 2]) - 3.0 * (fmat[0, 3] + fmat[1, 3])
+    rhs4 = vat[3, 3] - vat[3, 2] - 2.0 * fmat[1, 2] - 3.0 * fmat[1, 3]
+    fmat[2, 2] = 9.0 * rhs1 - 3.0 * rhs2 - 3.0 * rhs3 + rhs4
+    fmat[3, 2] = -6.0 * rhs1 + 3.0 * rhs2 + 2.0 * rhs3 - rhs4
+    fmat[2, 3] = -6.0 * rhs1 + 2.0 * rhs2 + 3.0 * rhs3 - rhs4
+    fmat[3, 3] = 4.0 * rhs1 - 2.0 * rhs2 - 2.0 * rhs3 + rhs4
+    poly = np.empty((4, 4))
+    poly[0, 0] = 1.0
+    for k in range(1, 4):
+        poly[0, k] = zp ** k
+        poly[k, 0] = xp ** k
+    for k in range(1, 4):
+        for ell in range(1, 4):
+            poly[k, ell] = poly[k, 0] * poly[0, ell]
+    pdd = np.zeros(6)
+    pdd[0] = float(psi[i0, j0] + np.sum(poly * fmat))
+    acc = 0.0
+    for k in range(3):
+        for ell in range(4):
+            acc += poly[k, ell] * (k + 1) * fmat[k + 1, ell]
+    pdd[1] = acc / dr
+    acc = 0.0
+    for ell in range(3):
+        for k in range(4):
+            acc += poly[k, ell] * (ell + 1) * fmat[k, ell + 1]
+    pdd[2] = acc / dz
+    return pdd
+
+
+def hold_axis(psi, R, Z, brad, bvert, rref, zref):
+    """``br_bz_rus_kav``: four passes, sample ``boxd`` at ``(rref, zref)``.
+
+    ``urr = rref``, ``vrr = zref`` on every pass. ``bvert_p = -pdd(2)``,
+    ``brad_p = -pdd(3)``, and each pass adds that increment to the stored
+    field and to ``ψ``. The fifth ``boxd`` in the Fortran routine is only
+    printed; it is not added to ``brad`` or ``bvert``.
     """
     psi = np.array(psi, copy=True)
     brad = float(brad)
     bvert = float(bvert)
-    dR = float(R[1] - R[0])
-    dZ = float(Z[1] - Z[0])
     for _k in range(N_VIRTUAL):
-        dpsi_dR = np.gradient(psi, dR, axis=0)
-        dpsi_dZ = np.gradient(psi, dZ, axis=1)
-        psi_r = _sample(R, Z, dpsi_dR, rref, zref)
-        psi_z = _sample(R, Z, dpsi_dZ, rref, zref)
-        brad_p = -psi_z
-        bvert_p = -psi_r
+        pdd = boxd_pdd(psi, R, Z, rref, zref)
+        brad_p = -float(pdd[2])
+        bvert_p = -float(pdd[1])
         brad += brad_p
         bvert += bvert_p
         psi = virtual_field(psi, R, Z, brad_p, bvert_p, rref, zref)

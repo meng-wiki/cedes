@@ -87,9 +87,21 @@ def psep_from_separatrix(
     po = np.hypot(uk - float(um), vk - float(vm))
     p_min = -1.0e14
     best = None
-    i3 = int(np.argmin(np.where(valid, pom, np.inf)))
-    for k in range(n):
-        i = (i3 + k) % n
+    # psi_b: i1 = 2, i2 = m-1, i3 = shortest pom. Rays 1 and m are not walked.
+    # 0-based indices 1 .. n-2, wrapped by i = i0 + i3 - i1; if i > i2: i = i - i2 + 1.
+    i1 = 1
+    i2 = n - 2
+    i3 = i1
+    shortest = np.inf
+    for i in range(i1, i2 + 1):
+        if valid[i] and np.isfinite(pom[i]) and float(pom[i]) < shortest:
+            shortest = float(pom[i])
+            i3 = i
+    span = i2 - i1 + 1
+    for i0 in range(i1, i2 + 1):
+        i = i0 + i3 - i1
+        if i > i2:
+            i -= span
         if not valid[i] or not np.isfinite(pom[i]) or pom[i] <= dpo:
             continue
         poi0 = 0.9 * float(po[i])
@@ -133,14 +145,21 @@ def psep_from_separatrix(
             contact = True
             break
     if contact:
+        # psi_b replaces the bilinear value with boxd's pdd(1), then the wall max.
+        from cedes.equilibrium.dina_picard import boxd_pdd
+        pdd = boxd_pdd(psi, R, Z, rsep, zsep)
+        if np.isfinite(pdd[0]):
+            psep = float(pdd[0])
         psep, rsep, zsep = _wall_max(psi, R, Z, wall_r, wall_z, rsep, zsep, psep)
     return float(psep), float(rsep), float(zsep)
 
 
 def _wall_max(psi, R, Z, wall_r, wall_z, rsep, zsep, psep):
-    """The limiter branch of ``psi_b``: highest ψ on the nearby wall segments."""
-    from cedes.equilibrium.dina_picard import _sample_many
+    """The limiter branch of ``psi_b``: highest ψ on the nearby wall segments.
 
+    The value is ``boxd``'s ``pdd(1)``, the same replacement ``psi_b`` writes
+    after a limiter contact.
+    """
     wr = np.asarray(wall_r, dtype=np.float64).ravel()
     wz = np.asarray(wall_z, dtype=np.float64).ravel()
     if wr.size < 2:
@@ -155,7 +174,8 @@ def _wall_max(psi, R, Z, wall_r, wall_z, rsep, zsep, psep):
         dyy = (wz[i] - wz[i - 1]) / n_div
         xs = wr[i - 1] + dxx * np.arange(1, n_div + 1)
         zs = wz[i - 1] + dyy * np.arange(1, n_div + 1)
-        ps = np.asarray(_sample_many(R, Z, psi, xs, zs), dtype=np.float64)
+        from cedes.equilibrium.dina_picard import boxd_pdd
+        ps = np.array([boxd_pdd(psi, R, Z, float(xs[k]), float(zs[k]))[0] for k in range(xs.size)])
         if ps.size == 0 or not np.any(np.isfinite(ps)):
             continue
         k = int(np.nanargmax(ps))
