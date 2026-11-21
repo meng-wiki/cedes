@@ -132,6 +132,61 @@ def feet_in(psi, x, aval, xp):
 
 def feet_in_many(psi, x, avals, xp):
     """:func:`feet_in` for successive ``avals``; a call that finds nothing keeps the previous ``xp``."""
+    if _feet_many_nb is not None:
+        return _feet_many_nb(np.ascontiguousarray(psi, dtype=np.float64), np.ascontiguousarray(x, dtype=np.float64),
+                             np.ascontiguousarray(avals, dtype=np.float64), float(xp))
+    return feet_in_many_py(psi, x, avals, xp)
+
+
+def _feet_many_kernel(psi, x, avals, xp):
+    n = psi.shape[0]
+    n1 = n - 1
+    out = np.empty(avals.shape[0])
+    for k in range(avals.shape[0]):
+        av = avals[k]
+        near = False
+        for i in range(n1):
+            if abs(psi[i] - av) <= 1.0e-5 * abs(av):
+                near = True
+        nbr = 0
+        ib = -1
+        il = n1 - 1
+        has_lin = False
+        for i in range(n1):
+            if not ((av - psi[i + 1]) * (av - psi[i]) >= 0.0):
+                nbr += 1
+                if ib < 0:
+                    ib = i
+            if (psi[i + 1] - av) * (psi[i] - av) <= 0.0:
+                has_lin = True
+                il = i
+        if near or nbr > 1:
+            if has_lin:
+                u1 = psi[il] - av
+                u2 = psi[il + 1] - av
+                xp = (x[il + 1] * u1 - x[il] * u2) / (u1 - u2 + 1.0e-15)
+        elif nbr == 1:
+            i = ib + 1
+            if 1 < i < n1:
+                j = i - 2
+            elif i == 1:
+                j = 0
+            else:
+                j = i - 3
+            xp = geom._fit_nb(2, x[j], x[j + 1], x[j + 2], x[j + 3], psi[j], psi[j + 1], psi[j + 2], psi[j + 3], x[i - 1], av)[0]
+        out[k] = xp
+    return out
+
+
+try:
+    import numba
+
+    _feet_many_nb = numba.njit(cache=True)(_feet_many_kernel) if geom._fit_nb is not None else None
+except ImportError:  # pragma: no cover
+    _feet_many_nb = None
+
+
+def feet_in_many_py(psi, x, avals, xp):
     n = len(psi)
     n1 = n - 1
     av = avals[:, None]

@@ -139,6 +139,28 @@ def imp_time_step(S, st=None):
     dn0[:n_imp_tot, :n_rad] = dn[:n_imp_tot, :n_rad]
 
 
+def in_neut_0d(S, st=None):
+    """``in_neut_0d`` (break_new.f 1790): ``n_rad = 1``, ``den_neut = n0``, ``den = 10 n_i``."""
+    S.c_nrad.n_rad = 1
+    S.c_div30.den_neut[0] = S.c_break1.n0_s
+    S.c_div7.den[0] = S.c_break2.n_i_s * 10.0
+
+
+def in_imp_0d(S, st=None):
+    """``in_imp_0d`` (break_new.f 2109): two impurities, neutral densities from ``dens_imp_neut``."""
+    S.c_div34.n_imp_tot = 2
+    n_rad = int(S.c_nrad.n_rad)
+    dn = S.c_imp_out1.dens_imp_neut
+    v_v0 = float(S.c_break4.v_v0_s)
+    nip = S.c_div34.z_imp.size
+    for i in range(n_rad):
+        for j in range(2):
+            S.c_div30.den_imp_n[j, i] = dn[j]
+            S.c_div35.den_imp_tot[j] = dn[j] * v_v0
+            S.c_div34.z_imp[:nip] = np.arange(1, nip + 1, dtype=float)
+            S.c_div25.den_imp[j, :nip, i] = 0.0
+
+
 def neut_time_step(S, st=None):
     """``neut_time_step`` (break_new.f 2907): ``den0_neut = den_neut``."""
     if "c_div30" in S.blocks:

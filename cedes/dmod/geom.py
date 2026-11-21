@@ -30,6 +30,16 @@ def boxd(psi, r, z, dr, dz, xx, zz):
     """
     xx = np.asarray(xx, dtype=float)
     zz = np.asarray(zz, dtype=float)
+    if _boxd_nb is not None and xx.ndim == 1 and xx.size > 1:
+        i0, j0 = _cell(psi, r, z, dr, dz, xx, zz)
+        return _boxd_nb(np.asarray(psi, dtype=np.float64), np.asarray(r, dtype=np.float64), np.asarray(z, dtype=np.float64),
+                        float(dr), float(dz), xx, np.broadcast_to(zz, xx.shape).astype(np.float64), i0, j0)
+    return boxd_py(psi, r, z, dr, dz, xx, zz)
+
+
+def boxd_py(psi, r, z, dr, dz, xx, zz):
+    xx = np.asarray(xx, dtype=float)
+    zz = np.asarray(zz, dtype=float)
     scalar = xx.ndim == 0
     xx = np.atleast_1d(xx)
     zz = np.atleast_1d(zz)
@@ -193,8 +203,16 @@ def spoint(psi, r, z, dr, dz, rw, zw):
 def fit(k, x1, x2, x3, x4, y1, y2, y3, y4, x, y):
     """``fit`` (fit.f). ``k=1``: cubic value at ``x``; ``k=2``: root of ``f(x)=y``.
 
-    Returns ``(x, y)``.
+    Returns ``(x, y)``. Compiled with numba when available (:func:`fit_py` is
+    the same code in Python).
     """
+    if _fit_nb is not None:
+        return _fit_nb(int(k), float(x1), float(x2), float(x3), float(x4),
+                       float(y1), float(y2), float(y3), float(y4), float(x), float(y))
+    return fit_py(k, x1, x2, x3, x4, y1, y2, y3, y4, x, y)
+
+
+def fit_py(k, x1, x2, x3, x4, y1, y2, y3, y4, x, y):
     c1 = y1 / ((x1 - x2) * (x1 - x3) * (x1 - x4))
     c2 = y2 / ((x2 - x1) * (x2 - x3) * (x2 - x4))
     c3 = y3 / ((x3 - x1) * (x3 - x2) * (x3 - x4))
@@ -267,6 +285,13 @@ def fit(k, x1, x2, x3, x4, y1, y2, y3, y4, x, y):
 
 def feeti(psi, x, xp, aval=0.0):
     """``feeti`` (ndop1_new2_400.f): 4-point cubic value at ``xp``; ``aval`` is kept when no interval holds ``xp``."""
+    if _feeti_nb is not None:
+        return _feeti_nb(np.ascontiguousarray(psi, dtype=np.float64), np.ascontiguousarray(x, dtype=np.float64),
+                         float(xp), float(aval))
+    return feeti_py(psi, x, xp, aval)
+
+
+def feeti_py(psi, x, xp, aval=0.0):
     n = len(x)
     n1 = n - 1
     for i in range(1, n1 + 1):
@@ -283,6 +308,14 @@ def feeti(psi, x, xp, aval=0.0):
 
 def linear_many(psi, x, xp):
     """``linear`` (ndop1_new2_400.f) at many points; the last interval holding ``xp`` wins."""
+    if _linear_nb is not None:
+        xp = np.asarray(xp, float)
+        return _linear_nb(np.ascontiguousarray(psi, dtype=np.float64), np.ascontiguousarray(x, dtype=np.float64),
+                          np.ascontiguousarray(xp.ravel())).reshape(xp.shape)
+    return linear_many_py(psi, x, xp)
+
+
+def linear_many_py(psi, x, xp):
     psi = np.asarray(psi, float)
     x = np.asarray(x, float)
     xp = np.asarray(xp, float)
@@ -304,6 +337,17 @@ def _test_pr(pts, k_new):
 
 def fluxcont_points(psi, x, y, aval, dacur):
     """Contour crossings of ``fluxcont`` (ndop_4.f), in DINA's order, before ``sort``."""
+    if _fluxcont_nb is not None:
+        buf = np.empty((4000, 2))
+        k = _fluxcont_nb(np.asarray(psi, dtype=np.float64), np.ascontiguousarray(x, dtype=np.float64),
+                         np.ascontiguousarray(y, dtype=np.float64), float(aval), float(dacur), buf)
+        if k < 0:
+            raise FloatingPointError("fluxcont: more than 4000 points")
+        return buf[:k].copy()
+    return fluxcont_points_py(psi, x, y, aval, dacur)
+
+
+def fluxcont_points_py(psi, x, y, aval, dacur):
     n, m = psi.shape
     n1, m1 = n - 1, m - 1
     buf = np.empty((4000, 2))
@@ -369,6 +413,14 @@ def _last_argmin(d):
 
 def sort_first_curve(pts, r0, z0, delta0):
     """First curve of ``sort`` (ndop_4.f), closed when its ends are within ``delta0``."""
+    if _sort_nb is not None and len(pts):
+        out = np.empty((len(pts) + 1, 2))
+        k = _sort_nb(np.ascontiguousarray(pts, dtype=np.float64), float(r0), float(z0), float(delta0), out)
+        return out[:k].copy()
+    return sort_first_curve_py(pts, r0, z0, delta0)
+
+
+def sort_first_curve_py(pts, r0, z0, delta0):
     k = len(pts)
     used = np.zeros(k, bool)
     d = np.hypot(pts[:, 0] - r0, pts[:, 1] - z0)
@@ -581,3 +633,374 @@ def separatrix1(psi, r, z, dr, dz, i1, i2, i3, m, uk, vk, um, vm, pom, sinus, co
         if v >= p_min:
             p_min, rsep, zsep, isep, ksep, psep = v, re0, ze0, i, ks, v
     return psep, rsep, zsep, isep, ksep
+
+
+# ---------------------------------------------------------------- numba kernels
+def _fit_kernel(k, x1, x2, x3, x4, y1, y2, y3, y4, x, y):
+    c1 = y1 / ((x1 - x2) * (x1 - x3) * (x1 - x4))
+    c2 = y2 / ((x2 - x1) * (x2 - x3) * (x2 - x4))
+    c3 = y3 / ((x3 - x1) * (x3 - x2) * (x3 - x4))
+    c4 = y4 / ((x4 - x1) * (x4 - x2) * (x4 - x3))
+    if k == 1:
+        d1, d2, d3, d4 = x - x1, x - x2, x - x3, x - x4
+        d12, d13, d23 = d1 * d2, d1 * d3, d2 * d3
+        return x, (c1 * d23 + c2 * d13 + c3 * d12) * d4 + c4 * d12 * d3
+    ymin = min(min(y1, y2), min(y3, y4))
+    ymax = max(max(y1, y2), max(y3, y4))
+    if not (ymin <= y <= ymax):
+        return 0.0, y
+    crit = (abs(y1) + abs(y2) + abs(y3) + abs(y4)) * 1.0e-05
+    i = 0
+    iturn = 0
+    xa = xb = ya = yb = 0.0
+    found = False
+    if (x - x1) * (x - x2) < 0.0:
+        xa, xb, ya, yb, found = x1, x2, y1, y2, True
+    elif (x - x2) * (x - x3) < 0.0:
+        xa, xb, ya, yb, found = x2, x3, y2, y3, True
+    elif (x - x3) * (x - x4) < 0.0:
+        xa, xb, ya, yb, found = x3, x4, y3, y4, True
+    if not (found and (y - ya) * (y - yb) < 0.0):
+        ok = False
+        for q in range(3):
+            if q == 0:
+                xa, xb, ya, yb = x2, x3, y2, y3
+            elif q == 1:
+                xa, xb, ya, yb = x1, x2, y1, y2
+            else:
+                xa, xb, ya, yb = x3, x4, y3, y4
+            x = 0.5 * (xa + xb)
+            if (y - ya) * (y - yb) < 0.0:
+                ok = True
+                break
+        if not ok:
+            if y == y1:
+                x = x1
+            elif y == y2:
+                x = x2
+            elif y == y3:
+                x = x3
+            elif y == y4:
+                x = x4
+            else:
+                return 0.0, y
+    for _ in range(100000):
+        d1, d2, d3, d4 = x - x1, x - x2, x - x3, x - x4
+        d12, d13, d14, d23, d24, d34 = d1 * d2, d1 * d3, d1 * d4, d2 * d3, d2 * d4, d3 * d4
+        f = (c1 * d23 + c2 * d13 + c3 * d12) * d4 + c4 * d12 * d3
+        yp = c1 * (d23 + d24 + d34) + c2 * (d13 + d14 + d34) + c3 * (d12 + d14 + d24) + c4 * (d12 + d13 + d23)
+        if abs(f - y) < crit:
+            iturn = 1
+        if i != 1:
+            dydx = (yb - ya) / (xb - xa)
+            if not abs(yp - dydx) < 0.2 * abs(yp):
+                if (f - y) * (ya - y) < 0.0:
+                    xb, yb = x, f
+                else:
+                    xa, ya = x, f
+                x = 0.5 * (xa + xb)
+                i = 1
+                continue
+        if (f - y) * (ya - y) < 0.0:
+            xb, yb = x, f
+        else:
+            xa, ya = x, f
+        dydx = (yb - ya) / (xb - xa)
+        if abs(yp - dydx) < 0.2 * abs(yp):
+            dydx = yp
+        if abs(dydx) < 1.0e-8:
+            return x, y
+        x = x - (f - y) / dydx
+        if iturn == 1:
+            return x, y
+        i = 0
+    return x, y
+
+
+def _feeti_kernel(psi, x, xp, aval):
+    n = x.shape[0]
+    n1 = n - 1
+    for i in range(1, n1 + 1):
+        if (xp - x[i]) * (xp - x[i - 1]) > 0.0:
+            continue
+        if 1 < i < n1:
+            return _fit_nb(1, x[i - 2], x[i - 1], x[i], x[i + 1], psi[i - 2], psi[i - 1], psi[i], psi[i + 1], xp, 0.0)[1]
+        if i == 1:
+            return _fit_nb(1, x[0], x[1], x[2], x[3], psi[0], psi[1], psi[2], psi[3], xp, 0.0)[1]
+        if i == n1:
+            aval = _fit_nb(1, x[i - 3], x[i - 2], x[i - 1], x[i], psi[i - 3], psi[i - 2], psi[i - 1], psi[i], xp, 0.0)[1]
+    return aval
+
+
+def _boxd_kernel(psi, r, z, dr, dz, xx, zz, i0a, j0a):
+    npt = xx.shape[0]
+    pdd = np.zeros((6, npt))
+    vat = np.empty((4, 4))
+    f = np.zeros((4, 4))
+    px = np.empty(4)
+    pz = np.empty(4)
+    for n in range(npt):
+        i0 = i0a[n]
+        j0 = j0a[n]
+        xp = (xx[n] - r[i0]) / dr
+        zp = (zz[n] - z[j0]) / dz
+        sp = psi[i0, j0]
+        for ii in range(4):
+            i = i0 + ii // 2
+            j = j0 + ii % 2
+            vat[0, ii] = psi[i, j] - sp
+            vat[1, ii] = 0.5 * (psi[i + 1, j] - psi[i - 1, j])
+            vat[2, ii] = 0.5 * (psi[i, j + 1] - psi[i, j - 1])
+            vat[3, ii] = 0.25 * (psi[i + 1, j + 1] - psi[i - 1, j + 1] - psi[i + 1, j - 1] + psi[i - 1, j - 1])
+        f[0, 0] = 0.0
+        f[1, 0] = vat[1, 0]
+        f[0, 1] = vat[2, 0]
+        f[1, 1] = vat[3, 0]
+        f[0, 2] = 3.0 * vat[0, 1] - 2.0 * f[0, 1] - vat[2, 1]
+        f[0, 3] = vat[2, 1] + f[0, 1] - 2.0 * vat[0, 1]
+        f[1, 2] = 3.0 * vat[1, 1] - 3.0 * f[1, 0] - vat[3, 1] - 2.0 * f[1, 1]
+        f[1, 3] = vat[3, 1] + 2.0 * f[1, 0] - 2.0 * vat[1, 1] + f[1, 1]
+        f[2, 0] = 3.0 * vat[0, 2] - 2.0 * f[1, 0] - vat[1, 2]
+        f[3, 0] = vat[1, 2] + f[1, 0] - 2.0 * vat[0, 2]
+        f[2, 1] = 3.0 * vat[2, 2] - 3.0 * f[0, 1] - vat[3, 2] - 2.0 * f[1, 1]
+        f[3, 1] = vat[3, 2] + 2.0 * f[0, 1] - 2.0 * vat[2, 2] + f[1, 1]
+        r1 = vat[0, 3] - vat[0, 2] - vat[2, 2] - (f[0, 2] + f[1, 2] + f[0, 3] + f[1, 3])
+        r2 = vat[1, 3] - vat[1, 2] - vat[3, 2] - (f[1, 2] + f[1, 3])
+        r3 = vat[2, 3] - vat[2, 2] - 2.0 * (f[0, 2] + f[1, 2]) - 3.0 * (f[0, 3] + f[1, 3])
+        r4 = vat[3, 3] - vat[3, 2] - 2.0 * f[1, 2] - 3.0 * f[1, 3]
+        f[2, 2] = 9.0 * r1 - 3.0 * r2 - 3.0 * r3 + r4
+        f[3, 2] = -6.0 * r1 + 3.0 * r2 + 2.0 * r3 - r4
+        f[2, 3] = -6.0 * r1 + 2.0 * r2 + 3.0 * r3 - r4
+        f[3, 3] = 4.0 * r1 - 2.0 * r2 - 2.0 * r3 + r4
+        px[0] = 1.0
+        px[1] = xp
+        px[2] = xp * xp
+        px[3] = math.pow(xp, 3.0)
+        pz[0] = 1.0
+        pz[1] = zp
+        pz[2] = zp * zp
+        pz[3] = math.pow(zp, 3.0)
+        a0 = px[0] * pz[0] * f[0, 0]
+        first = True
+        for k in range(4):
+            for l in range(4):
+                if first:
+                    first = False
+                    continue
+                a0 += (px[k] * pz[l]) * f[k, l]
+        a1 = (px[0] * pz[0]) * (1.0 * f[1, 0])
+        first = True
+        for k in range(3):
+            for l in range(4):
+                if first:
+                    first = False
+                    continue
+                a1 += (px[k] * pz[l]) * ((k + 1.0) * f[k + 1, l])
+        a4 = (px[0] * pz[0]) * (2.0 * f[2, 0])
+        first = True
+        for k in range(2):
+            ck = (k + 1.0) * (k + 2.0)
+            for l in range(4):
+                if first:
+                    first = False
+                    continue
+                a4 += (px[k] * pz[l]) * (ck * f[k + 2, l])
+        a2 = (px[0] * pz[0]) * (1.0 * f[0, 1])
+        first = True
+        for k in range(4):
+            for l in range(3):
+                if first:
+                    first = False
+                    continue
+                a2 += (px[k] * pz[l]) * ((l + 1.0) * f[k, l + 1])
+        a5 = (px[0] * pz[0]) * (2.0 * f[0, 2])
+        first = True
+        for k in range(4):
+            for l in range(2):
+                if first:
+                    first = False
+                    continue
+                a5 += (px[k] * pz[l]) * (((l + 1.0) * (l + 2.0)) * f[k, l + 2])
+        a3 = (px[0] * pz[0]) * (1.0 * f[1, 1])
+        first = True
+        for k in range(3):
+            for l in range(3):
+                if first:
+                    first = False
+                    continue
+                a3 += (px[k] * pz[l]) * (((k + 1.0) * (l + 1.0)) * f[k + 1, l + 1])
+        pdd[0, n] = a0 + sp
+        pdd[1, n] = a1 / dr
+        pdd[4, n] = a4 / dr / dr
+        pdd[2, n] = a2 / dz
+        pdd[5, n] = a5 / dz / dz
+        pdd[3, n] = a3 / dr / dz
+    return pdd
+
+
+def _linear_kernel(psi, x, xp):
+    out = np.zeros(xp.shape[0])
+    for k in range(xp.shape[0]):
+        v = xp[k]
+        for i in range(x.shape[0] - 1):
+            if not ((v - x[i + 1]) * (v - x[i]) > 0.0):
+                out[k] = psi[i] + (v - x[i]) * (psi[i + 1] - psi[i]) / (x[i + 1] - x[i])
+    return out
+
+
+def _fc_add(buf, cnt, px, py):
+    dup = 0
+    for q in range(cnt):
+        if math.sqrt((buf[q, 0] - px) ** 2 + (buf[q, 1] - py) ** 2) <= 0.01:
+            dup += 1
+    buf[cnt, 0] = px
+    buf[cnt, 1] = py
+    return cnt + 1 - dup
+
+
+def _fluxcont_kernel(psi, x, y, aval, dacur, buf):
+    n, m = psi.shape
+    n1, m1 = n - 1, m - 1
+    cap = buf.shape[0] - 1
+    cnt = 0
+    for j in range(m):
+        for i in range(n):
+            if psi[i, j] == aval:
+                if cnt >= cap:
+                    return -1
+                cnt = _fc_add(buf, cnt, x[i], y[j])
+    tol = dacur * abs(aval)
+    for j in range(m):
+        for i in range(n - 1):
+            if not ((aval - psi[i + 1, j]) * (aval - psi[i, j]) < 0.0):
+                continue
+            if cnt >= cap:
+                return -1
+            i1 = i + 1
+            if abs(psi[i, j] - aval) <= tol:
+                cnt = _fc_add(buf, cnt, x[i], y[j])
+                continue
+            if abs(psi[i + 1, j] - aval) <= tol:
+                cnt = _fc_add(buf, cnt, x[i + 1], y[j])
+                continue
+            if 1 < i1 < n1:
+                xr = _fit_nb(2, x[i - 1], x[i], x[i + 1], x[i + 2], psi[i - 1, j], psi[i, j], psi[i + 1, j], psi[i + 2, j], x[i], aval)[0]
+                cnt = _fc_add(buf, cnt, xr, y[j])
+            if i1 == 1:
+                xr = _fit_nb(2, x[i], x[i + 1], x[i + 2], x[i + 3], psi[i, j], psi[i + 1, j], psi[i + 2, j], psi[i + 3, j], x[i], aval)[0]
+                cnt = _fc_add(buf, cnt, xr, y[j])
+            if i1 == n1:
+                xr = _fit_nb(2, x[i - 2], x[i - 1], x[i], x[i + 1], psi[i - 2, j], psi[i - 1, j], psi[i, j], psi[i + 1, j], x[i], aval)[0]
+                cnt = _fc_add(buf, cnt, xr, y[j])
+    for i in range(n):
+        for j in range(m - 1):
+            if not ((aval - psi[i, j + 1]) * (aval - psi[i, j]) < 0.0):
+                continue
+            if cnt >= cap:
+                return -1
+            j1 = j + 1
+            if abs(psi[i, j] - aval) <= tol:
+                cnt = _fc_add(buf, cnt, x[i], y[j])
+                continue
+            if abs(psi[i, j + 1] - aval) <= tol:
+                cnt = _fc_add(buf, cnt, x[i], y[j + 1])
+                continue
+            if 1 < j1 < m1:
+                yr = _fit_nb(2, y[j - 1], y[j], y[j + 1], y[j + 2], psi[i, j - 1], psi[i, j], psi[i, j + 1], psi[i, j + 2], y[j], aval)[0]
+                cnt = _fc_add(buf, cnt, x[i], yr)
+            if j1 == 1:
+                yr = _fit_nb(2, y[j], y[j + 1], y[j + 2], y[j + 3], psi[i, j], psi[i, j + 1], psi[i, j + 2], psi[i, j + 3], y[j], aval)[0]
+                cnt = _fc_add(buf, cnt, x[i], yr)
+            if j1 == m1:
+                yr = _fit_nb(2, y[j - 2], y[j - 1], y[j], y[j + 1], psi[i, j - 2], psi[i, j - 1], psi[i, j], psi[i, j + 1], y[j], aval)[0]
+                cnt = _fc_add(buf, cnt, x[i], yr)
+    return cnt
+
+
+def _nearest_last(pts, used, px, py):
+    best = np.inf
+    kb = -1
+    for q in range(pts.shape[0]):
+        if used[q]:
+            dq = np.inf
+        else:
+            dq = math.hypot(pts[q, 0] - px, pts[q, 1] - py)
+        if dq <= best:
+            best = dq
+            kb = q
+    return kb, best
+
+
+def _sort_kernel(pts, r0, z0, delta0, out):
+    k = pts.shape[0]
+    used = np.zeros(k, np.bool_)
+    best = np.inf
+    kj = 0
+    for q in range(k):
+        dq = math.hypot(pts[q, 0] - r0, pts[q, 1] - z0)
+        if dq <= best:
+            best = dq
+            kj = q
+    cur = np.empty((k, 2))
+    head = k
+    tail = k
+    buf = np.empty((2 * k + 1, 2))
+    buf[tail, 0] = pts[kj, 0]
+    buf[tail, 1] = pts[kj, 1]
+    tail += 1
+    used[kj] = True
+    nused = 1
+    while nused < k:
+        kj, dmin = _nearest_last(pts, used, buf[tail - 1, 0], buf[tail - 1, 1])
+        if not dmin <= delta0:
+            break
+        buf[tail, 0] = pts[kj, 0]
+        buf[tail, 1] = pts[kj, 1]
+        tail += 1
+        used[kj] = True
+        nused += 1
+    while nused < k:
+        kj, dmin = _nearest_last(pts, used, buf[head, 0], buf[head, 1])
+        if not dmin <= delta0:
+            break
+        head -= 1
+        buf[head, 0] = pts[kj, 0]
+        buf[head, 1] = pts[kj, 1]
+        used[kj] = True
+        nused += 1
+    nc = tail - head
+    for q in range(nc):
+        cur[q, 0] = buf[head + q, 0]
+        cur[q, 1] = buf[head + q, 1]
+    for i in range(1, nc - 1):
+        v00 = cur[i, 0] - cur[i - 1, 0]
+        v01 = cur[i, 1] - cur[i - 1, 1]
+        v10 = cur[i + 1, 0] - cur[i, 0]
+        v11 = cur[i + 1, 1] - cur[i, 1]
+        if v10 * v00 + v11 * v01 < 0.0:
+            a0, a1 = cur[i - 1, 0], cur[i - 1, 1]
+            cur[i - 1, 0], cur[i - 1, 1] = cur[i, 0], cur[i, 1]
+            cur[i, 0], cur[i, 1] = a0, a1
+    for q in range(nc):
+        out[q, 0] = cur[q, 0]
+        out[q, 1] = cur[q, 1]
+    if math.hypot(cur[0, 0] - cur[nc - 1, 0], cur[0, 1] - cur[nc - 1, 1]) <= delta0:
+        out[nc, 0] = cur[0, 0]
+        out[nc, 1] = cur[0, 1]
+        nc += 1
+    return nc
+
+
+try:
+    import numba
+
+    _fit_nb = numba.njit(cache=True)(_fit_kernel)
+    _feeti_nb = numba.njit(cache=True)(_feeti_kernel)
+    _linear_nb = numba.njit(cache=True)(_linear_kernel)
+    _boxd_nb = numba.njit(cache=True)(_boxd_kernel)
+    _fc_add = numba.njit(cache=True)(_fc_add)
+    _fluxcont_nb = numba.njit(cache=True)(_fluxcont_kernel)
+    _nearest_last = numba.njit(cache=True)(_nearest_last)
+    _sort_nb = numba.njit(cache=True)(_sort_kernel)
+except ImportError:  # pragma: no cover
+    _fit_nb = _feeti_nb = _linear_nb = _fluxcont_nb = _sort_nb = _boxd_nb = None

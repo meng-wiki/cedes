@@ -49,6 +49,8 @@ class DState:
             self.blocks[sym[:-1]] = Block(decode(sym, b))
 
     def __getattr__(self, name):
+        if name in ("blocks", "raw"):
+            raise AttributeError(name)
         try:
             return self.blocks[name]
         except KeyError as e:
@@ -80,6 +82,8 @@ SCALE_FLOOR = {
     "vic_rz_cur.z_cur": 1.0, "vic_rz_cur.z_cur0": 1.0, "eq15.zsep": 1.0, "ge7.zout": 1.0,
     "eq14e.zsep_pf": 1.0, "con1.zref": 1.0,
     # triangularities pass through zero; compare on the O(1) shape scale
+    "c_eq_phasec_r.zmag_in": 1.0, "c_eq_phasec_r.vm_help": 1.0,
+    "cont13.delzmag": 1.0, "cont13.delrmag": 1.0, "cont13.zvel": 1.0, "cont13e.rvel": 1.0,
     "graf1.tri": 1.0, "graf1.tri_up": 1.0, "graf1.tri_dw": 1.0,
 }
 

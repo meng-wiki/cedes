@@ -25,9 +25,9 @@ class Timer:
         self.n = {}
 
     def wrap(self, name, fn):
-        def run(S, st):
+        def run(S, st, *a):
             t0 = time.perf_counter()
-            out = fn(S, st)
+            out = fn(S, st, *a)
             self.t[name] = self.t.get(name, 0.0) + time.perf_counter() - t0
             self.n[name] = self.n.get(name, 0) + 1
             return out
@@ -71,6 +71,7 @@ def free_step(S, st, R):
 
     while True:  # label 2000
         S.c_avr1.int_2000 = int(S.c_avr1.int_2000) + 1
+        S.c_eq_phasec_i.ntay1 = int(S.ge2.ntay) + 1
         R["ppx_pffx"](S, st)
         R["ppx_pffx_corr2"](S, st)
         zvel_0 = float(S.cont13.zvel)
@@ -130,9 +131,9 @@ def free_step(S, st, R):
     R["bta"](S, st)
     n = int(S.n_m.n)
     if int(S.keys5.next) not in (9998, 9997):
-        R["pre_energy"](S, st)
-        tpl_help = float(S.ge1e.tpl)
-        if int(S.keys4.k_ener) == 1:
+        go = R["pre_energy"](S, st)
+        tpl_help = float(memo["equil_c.tpl_help"])
+        if go:
             for _ in range(3):
                 for name in ("en_01", "en_01_min", "into_impu", "den_imp_bal", "den_imp_0d", "to_0d", "en_loss"):
                     R[name](S, st)
@@ -173,32 +174,42 @@ def free_step(S, st, R):
 
 def equil(S, st, R):
     """``equil_c`` dispatch on the phase."""
-    S.c_eq_state.i_en2 = int(S.c_eq_state.i_en2) + 1
+    from cedes.dmod import m0_init as m0
+    from cedes.dmod import m3a_ptoke0 as m3a
+    m0.equil_head(S)
     i_en2 = int(S.c_eq_state.i_en2)
-    key_equil = int(S.c_eq_state.key_equil)
-    if i_en2 == 1 and key_equil == 0:
-        return R["crossing_step"](S, st)
-    if i_en2 > 1 and key_equil not in (2, 3):
-        if float(S.ge2.tt) > float(S.c_eq_block1.time_end):
-            raise NotImplementedError("tt > time_end (label 3323)")
-        return free_step(S, st, R)
-    return R["early_equil"](S, st)
+    if int(S.c_eq_state.key_equil) in (2, 3):
+        if i_en2 == 1:
+            return m0.init_block(S, st, R)
+        if m3a.ptoke0_step(S, st, R):
+            m3a.crossing_step(S, st, R)
+        return
+    if float(S.ge2.tt) > float(S.c_eq_block1.time_end):
+        raise NotImplementedError("tt > time_end (label 3323)")
+    if i_en2 == 1:
+        return m3a.crossing_step(S, st, R)
+    return free_step(S, st, R)
 
 
-def dina2(S, st, R, tpl_target=0.0, tt_dw=0.0, pf_voltages=None):
-    """One ``dina2`` call: controller input, ``equil``, clock advance, outputs."""
+def dina2(S, st, R, pf_voltages=None, tpl_target=0.0, tt_dw=0.0):
+    """One ``dina2`` call (a_dina_standalone.f); returns ``put_dina_signals``."""
+    from cedes.dmod import m0_init as m0
     c = S.c_ien_dina2
     c.i_en = int(c.i_en) + 1
+    if int(c.i_init_done) == 0:
+        m0.dina2_first_call(S, st)
     R["apply_pf_turns"](S, st)
     if int(c.i_en) > 2:
         R["get_contr_signals"](S, st, pf_voltages, tpl_target, tt_dw)
-    tt, tay = float(S.ge2.tt), float(S.ge2.tay)
-    if tt <= float(S.c_tt_kavin.tt_kavin_c):
-        S.eq12.omega = 1.0
-        equil(S, st, R)
-    else:
+        S.c_curr_drive.k_cd = 0
+        S.c_curr_drive.m_cd[: int(S.pf1.npf)] = 0
+        S.c_force_vctrl.k_force_vctrl = 0
+        S.c_force_vctrl.zref_force = 0.0
+    if float(S.ge2.tt) > float(S.c_tt_kavin.tt_kavin_c):
         raise NotImplementedError("equil2 phase (tt > tt_kavin)")
-    if tt > float(S.ge2e.t_end) + tay:
+    S.eq12.omega = 1.0
+    equil(S, st, R)
+    if float(S.ge2.tt) > float(S.ge2e.t_end) + float(S.ge2.tay):
         R["separ_coor"](S, st)
         R["separ_coor2"](S, st)
         R["get_gaps"](S, st)
@@ -207,3 +218,78 @@ def dina2(S, st, R, tpl_target=0.0, tt_dw=0.0, pf_voltages=None):
     S.ge2.tt = float(S.ge2.tt) + float(S.ge2.tay)
     R["apply_pf_turns"](S, st)
     return R["put_dina_signals"](S, st)
+
+
+def registry(st, timer=None):
+    """``{fortran_name: fn(S, st)}`` over every ported module."""
+    from cedes.dmod import m0_init as m0
+    from cedes.dmod import m1_diag as m1
+    from cedes.dmod import m2_circuit as m2
+    from cedes.dmod import m3_ptoke1 as m3
+    from cedes.dmod import m3a_ptoke0 as m3a
+    from cedes.dmod import m5_profiles as m5
+    from cedes.dmod import m6_tpl_cal as m6
+    from cedes.dmod import m7_dopp as m7d
+    from cedes.dmod import m7_enit as m7e
+    from cedes.dmod import m7_inputs as m7i
+    from cedes.dmod import m7_zerod as m7z
+    from cedes.dmod import m8_time_step as m8
+    from cedes.dmod import m9_gaps as m9g
+
+    memo = st.memo
+    R = m0.registry({"v_sec": m1.v_sec})
+    R.update({
+        "shape_pfres": lambda S, st_: m2.shape_pfres(S, st_, memo.setdefault("shape_pfres", {})),
+        "ptoke1": lambda S, st_: m3.ptoke1(S, st_, S.c_tab1.pptab, S.c_tab1.fptab),
+        "ppx_pffx": lambda S, st_: m5.ppx_pffx(S),
+        "ppx_pffx_corr2": lambda S, st_: m5.ppx_pffx_corr2(S),
+        "ppx_pffx_save0": lambda S, st_: m5.ppx_pffx_save(S, 0, memo),
+        "ppx_pffx_save1": lambda S, st_: m5.ppx_pffx_save(S, 1, memo),
+        "map_ps": lambda S, st_: m5.map_ps(S, memo),
+        "transf_b_tor": lambda S, st_: m5.transf_b_tor(S),
+        "tpl_cal": m6.tpl_cal,
+        "pp_calc": lambda S, st_: m5.pp_calc(S),
+        "pff_calc": lambda S, st_: m5.pff_calc(S),
+        "trian": lambda S, st_: m5.trian(S),
+        "dfmax_calc": lambda S, st_: m5.dfmax_calc(S),
+        "index_calc": lambda S, st_: m5.index_calc(S),
+        "bta": lambda S, st_: m5.bta(S),
+        "q_calc": lambda S, st_: m5.q_calc(S, memo),
+        "pre_energy": m7i.pre_energy,
+        "en_01": lambda S, st_: m7z.en_01(S, memo),
+        "en_01_min": lambda S, st_: m7z.en_01_min(S),
+        "into_impu": lambda S, st_: m7z.into_impu(S),
+        "den_imp_bal": lambda S, st_: m7z.den_imp_bal(S),
+        "den_imp_0d": lambda S, st_: m7z.den_imp_0d(S),
+        "to_0d": lambda S, st_: m7z.to_0d(S),
+        "en_loss": lambda S, st_: m7z.en_loss(S),
+        "into_imp_kav": lambda S, st_: m7z.into_imp_kav(S),
+        "dopp_00": lambda S, st_: m7z.dopp_00(S),
+        "time_step_00": lambda S, st_: m7z.time_step_00(S),
+        "imp_time_step": lambda S, st_: m7z.imp_time_step(S),
+        "neut_time_step": lambda S, st_: m7z.neut_time_step(S),
+        "enit_kav": m7e.enit_kav,
+        "dopp_kav": m7d.dopp_kav,
+                "kpl_out": m1.kpl_out,
+        "time_out": m7i.time_out,
+        "time_out_kav": m7i.time_out_kav,
+        "pet_tab_wr": m7i.pet_tab_wr,
+        "separ_coor": m9g.separ_coor,
+        "separ_coor2": m9g.separ_coor2,
+        "get_gaps": m9g.get_gaps,
+        "time_gen": lambda S, st_: m2.time_gen(S),
+        "time_step": lambda S, st_: m8.time_step(S),
+        "gen": lambda S, st_: m2.gen(S),
+    })
+    for name in ("imp_neut_calc", "imp_neut_calc2", "ech_calc", "n_dd_read", "gamma_z_read",
+                 "gamma_z2_read", "anom_e_read", "pow_emo", "zyb"):
+        R[name] = getattr(m7i, name)
+    R["dopp_in"] = lambda S, st_: m0.dopp_in(S, st_, R)
+    for name in ("in_neut_0d", "in_imp_0d", "ptoke0", "ppx_pffx_tab", "lim_mesh", "ves_pind", "bc_state_dump", "eq_res_ps", "map_tor"):
+        if hasattr(m3a, name):
+            R.setdefault(name, getattr(m3a, name))
+    # add.f write_data_in_time_kav_c returns on entry
+    R["write_data_in_time_kav"] = getattr(m1, "write_data_in_time_kav", lambda S, st_=None: None)
+    if timer is not None:
+        R = {k: timer.wrap(k, v) for k, v in R.items()}
+    return R

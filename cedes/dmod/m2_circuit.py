@@ -28,6 +28,13 @@ except Exception:  # pragma: no cover
     jax = None
 
 
+def _seq_matvec(m, v):
+    y = np.zeros(m.shape[0])
+    for j in range(m.shape[1]):
+        y = y + m[:, j] * v[j]
+    return y
+
+
 def gen(S, use_jax=False):
     ncam = int(S.ves2.ncam)
     npf = int(S.pf1.npf)
@@ -51,10 +58,13 @@ def gen(S, use_jax=False):
     if use_jax and jax is not None:
         t = np.asarray(_solve_jax(a1, a, t0, dpsp, u))
     else:
-        t = a1 @ (a @ t0 - dpsp + u)
+        # gen.f's j-ascending sums: loopflux's vloop differences two nearly
+        # equal fluxes built from tcam, so BLAS reordering shows at 1e-9 there
+        fu = _seq_matvec(a, t0) - dpsp + u
+        t = _seq_matvec(a1, fu)
     S.gen5.t_gen[:n] = t
     S.ves1.tcam[:ncam] = t[:ncam]
-    S.ves9.tokc = float(np.sum(t[:ncam]))
+    S.ves9.tokc = float(np.cumsum(t[:ncam])[-1])
     S.pf1.pf[:npf] = t[ncam:ncam + npf]
 
 
