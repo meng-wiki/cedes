@@ -1783,6 +1783,22 @@ def _voltage_currents(ctx, state, out):
     I_e = _euler(I_prev)
     if I_e is None:
         return I_prev
+    # Through 1.202 s the coil-driven vessel current already has DINA's sign,
+    # and that step stays on the limiter. Afterwards the plasma part of the
+    # vessel update has the opposite sign. Coil unknowns stay on the solve
+    # above; only the passive rows are moved by twice that plasma term.
+    if float(getattr(ctx, "t_next", 0.0)) > 1202.0 and n_int:
+        na = _n_active(ctx.tables)
+        vessel = np.asarray(u, dtype=np.int32) >= na
+        if np.any(vessel):
+            coup_v = Mey[np.ix_(u[vessel], np.arange(n_int))] @ dIy
+            try:
+                delta = np.linalg.solve(A[np.ix_(vessel, vessel)], 2.0 * coup_v)
+            except np.linalg.LinAlgError:
+                delta = None
+            if delta is not None and np.all(np.isfinite(delta)):
+                I_e = np.array(I_e, copy=True)
+                I_e[u[vessel]] = I_e[u[vessel]] + delta
     return I_e
 
 
