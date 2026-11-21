@@ -183,9 +183,15 @@ def pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0, ha=None):
     """``PFF`` assigned in ``TOKK`` (``diter_1.f``).
 
     ``DKOF = 10/(4π)``. ``c20(1) = 0`` and ``c20(i+1) = -c2(i+1) * psi(i+1)``.
-    The axis bin is ``tok1(2) = dkof*c20(2)/(0.5*s(2)*ha(2))``, then
-    ``tok1(1) = tok1(2)``. That assignment does not use the ``c20`` increment.
-    From the next surface the increment stays
+    The line that writes ``tok1(2)`` is the live derivative
+
+    ``tok1(i) = dkof*(2*aak(i)*ai(i)+bbk(i))/s(i)``,
+
+    then ``tok1(1) = tok1(2)``. ``ONE2`` keeps the cell width in ``ha`` and
+    the midpoint in ``ai``, with ``ai(2) = 0.5*ha(2)``. The commented
+    product ``0.5*s(2)*ha(2)`` is therefore ``s(2)*ai(2)``. Dividing
+    ``c20(2)`` by that product is half the derivative this line writes, so
+    the axis bin does not use it. From the next surface the increment stays
 
     ``(c20(i)-c20(i-1))*2 / (ha(i)*s(i)+ha(i-1)*s(i-1))``
 
@@ -214,11 +220,10 @@ def pff_tokk(pp, psi_1d, c2, c3, s, vi, ai, rs0, ha=None):
         tok1[0] = tok1[1]
     if ha is not None and n > 1:
         ha = np.asarray(ha, dtype=np.float64)
-        # Axis bin only. tok1(2)=dkof*c20(2)/(0.5*s(2)*ha(2)); tok1(1)=tok1(2).
-        den_axis = 0.5 * s[1] * ha[1]
-        if abs(den_axis) >= 1.0e-30:
-            tok1[1] = dkof * c20[1] / den_axis
-            tok1[0] = tok1[1]
+        # Axis bin stays tok1(2)=dkof*(2*aak(2)*ai(2)+bbk(2))/s(2).
+        # ha(2) is the ONE2 cell width, not the midpoint. ai(2)=0.5*ha(2),
+        # so 0.5*s(2)*ha(2) = s(2)*ai(2) and c20/(that product) is half the
+        # derivative the live line already stored in tok1(2).
         # Outward of that bin: the c20 increment, not the pp slope.
         # tok1(i)=(c20(i)-c20(i-1))*2/(ha(i)*s(i)+ha(i-1)*s(i-1))
         for i in range(2, n):
@@ -287,8 +292,8 @@ def profiles_from_surfaces(te, ti, ne, psval_dina, ha, c2, c3, s, vi, ai=None, r
             ai[0] = 0.0
     psi_1d = psi_1d_of(psval_dina, ha)
     pp = pp_calc(te, ti, ne, ha, psi_1d, rs0)
-    # The pressure term keeps VI/(rs0*S). The axis tok1 is the one-sided
-    # c20/(0.5*s*ha) bin. The outward tok1 stays the c20 increment.
+    # The pressure term keeps VI/(rs0*S). The axis tok1 is the live
+    # derivative dkof*(2*aak*ai+bbk)/s. The outward tok1 stays the c20 increment.
     pff = pff_tokk(pp, psi_1d, c2, c3, s, vi, _tokk_ai(ai), rs0, ha)
     return pp, pff, np.asarray(ai, dtype=np.float64)
 

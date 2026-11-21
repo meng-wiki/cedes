@@ -82,6 +82,35 @@ def test_pff_matches_the_tokk_line():
     assert pff[0] == pytest.approx(pff[1])
 
 
+def test_axis_tok1_keeps_the_live_derivative():
+    # ha is the ONE2 cell width. ai(2)=0.5*ha(2) is the midpoint.
+    # c20=ai**2 has derivative 2*ai, twice c20/(0.5*ha).
+    knot = np.linspace(0.0, 1.0, 5)
+    ha = np.zeros(5)
+    ha[1:] = np.diff(knot)
+    ai = np.zeros(5)
+    ai[1:] = 0.5 * (knot[1:] + knot[:-1])
+    c2 = np.ones(5)
+    psi = -(ai ** 2)
+    pp = np.full(5, 0.2)
+    s = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    vi = np.array([0.0, 3.0, 4.0, 5.0, 6.0])
+    c3 = np.full(5, 0.5)
+    rs0 = 620.0
+    pff = pff_tokk(pp, psi, c2, c3, s, vi, ai, rs0, ha)
+    c20 = -c2 * psi
+    aak, bbk, _ = interp_quadratic(c20, ai)
+    dkof = COEF
+    live = dkof * (2.0 * aak[1] * ai[1] + bbk[1]) / s[1]
+    halved = dkof * c20[1] / (0.5 * s[1] * ha[1])
+    tok1 = (
+        -pff[1] * (c3[1] * 2.0 * np.pi * rs0) / (2.0 * s[1])
+        - pp[1] * vi[1] / (rs0 * s[1])
+    ) * dkof
+    assert tok1 == pytest.approx(live)
+    assert live == pytest.approx(2.0 * halved)
+
+
 def test_five_point_solve_recovers_a_manufactured_flux():
     R = np.linspace(300.0, 800.0, 9)
     Z = np.linspace(-400.0, 400.0, 11)
