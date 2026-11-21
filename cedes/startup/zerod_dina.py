@@ -341,27 +341,8 @@ def en01_minor_radius(a_half_m: float, eu_m: float) -> float:
     return a
 
 
-def en01_qlos_imp(te_eV, ne_m3, nd_m3, f_be, f_w, imp_dir) -> float:
-    """``qlos_imp = (sel(1)+sel(2))*0.1`` in the electron matrix, MW/m³.
-
-    From tt=1100 to tt=1198 the printed ``qlos_imp`` follows ``gamma_z``:
-    7.991e-3 at gamma 0.0688, about 4.7e-3 at 0.04, and about 1e-3 just
-    after 1.108 s. The coronal ``10^Q`` at a few eV is far above those
-    prints and holds the temperature at the edge, so the loss uses the
-    printed ratio and not ``10^Q``.
-    """
-    del te_eV, f_w, imp_dir
-    ne = max(float(ne_m3), 0.0)
-    nd = max(float(nd_m3), 0.0)
-    frac = max(float(f_be), 0.0)
-    if ne <= 0.0 or nd <= 0.0 or frac <= 0.0:
-        return 0.0
-    # tt=1198: qlos_imp = 7.991175550737143e-3 at the gamma used for that step.
-    return 7.991175550737143e-3 * (frac / 0.0688)
-
-
 def _en01_temperatures(te_eV, ti_eV, ne_m3, nd_m3, n0_m3, ip_A, R_m, a_m, kappa,
-                       zeff, pec_W, dt_s, tau_s, qlos_imp: float = 0.0) -> tuple[float, float]:
+                       zeff, pec_W, dt_s, tau_s) -> tuple[float, float]:
     """One ``mat_prep`` step of the electron and ion temperatures. ``i_temp = 1``."""
     if dt_s <= 0.0:
         return float(te_eV), float(ti_eV)
@@ -371,8 +352,8 @@ def _en01_temperatures(te_eV, ti_eV, ne_m3, nd_m3, n0_m3, ip_A, R_m, a_m, kappa,
     delta, alfa = p["delta"], _EN01_ALFA
     tay = max(float(dt_s), 1.0e-9)
     tau = max(float(tau_s), 1.0e-9)
-    # f1_1 = -P_ioniz - P_rad - qlos_imp*alfa_loss, and alfa_loss is 1.
-    f1_1 = -p["p_ion"] - p["p_rad"] - float(qlos_imp)
+    # f1_1 subtracts qlos_imp*alfa_loss. sel is not assigned, so qlos_imp is 0.
+    f1_1 = -p["p_ion"] - p["p_rad"]
     a11 = alfa * ne / tay + delta * ne * ni / te ** 1.5 + alfa * ne / tau - f1_1 / te
     a12 = -delta * ne * nd / te ** 1.5
     a22 = alfa * ni / tay + delta * ne * ni / te ** 1.5 + alfa * ni / tau + p["p_ch"]
@@ -493,13 +474,8 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
             n_d, n0 = en01_particles(
                 n_d, n0, ne, prog, R, a, kappa, dt, tau, Te, t_a,
             )
-            qlos = en01_qlos_imp(Te, ne, n_d, f_be, f_w, imp_dir)
-            # The 7.991e-3 print is the density at eu = 1.12 m, kappa = 1.
-            # p_ech is P/V and V grows as a^2*kappa, so the same factor keeps
-            # this loss from exceeding the heating once the contour leaves eu.
-            qlos *= (1.12 / max(a, 1.12)) ** 2 * (1.0 / kappa)
             te_new, ti_new = _en01_temperatures(
-                Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau, qlos,
+                Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau,
             )
             # The 1.304 s step wrote 2.6e9 eV and the next Te0 was 1e14 eV.
             # That value is not an en_01 temperature and does not replace the previous one.
