@@ -2025,11 +2025,30 @@ def _profiles_after_equilibrium(ctx, state, ev):
             # ψ(a) on that same index. geo.s is the traced surface label, which
             # sits at 0.002 on the first knot while the temperature knot is at
             # 1/64, so the lookup turned the core drop into pp[1] ≈ −0.25.
+            # The same routine then writes te(a)=1+(1-a^2)*(te_a-1) with te_a
+            # the zero-dimensional temperature, ti the same way, and a flat
+            # pne. The kinetic mesh instead volume-scales that temperature, so
+            # its axis is about twice te_a, and multiplies by a peaked density.
+            # On the a^2 well that product is pp≈-0.011 at the mid radius,
+            # while en_01 on the same well is about -0.0026.
+            rho = np.asarray(pre["geo"].rho, dtype=np.float64)
+            te_a = float(getattr(state, "zd_te", np.nan))
+            ti_a = float(getattr(state, "zd_ti", np.nan))
+            ne_0 = float(getattr(state, "zd_ne", np.nan))
+            if np.isfinite(te_a) and np.isfinite(ti_a) and np.isfinite(ne_0) and ne_0 > 0.0:
+                te_b, ti_b = 1.0, 1.0
+                te_a = max(te_a, te_b)
+                ti_a = max(ti_a, ti_b)
+                shape = 1.0 - np.clip(rho, 0.0, 1.0) ** 2.0
+                te_prof = te_b + shape * (te_a - te_b)
+                ti_prof = ti_b + shape * (ti_a - ti_b)
+                ne_prof = np.full(rho.shape, ne_0)
+            else:
+                ne_prof = np.asarray(pre["kin"]["ne"], dtype=np.float64)
             pp, pff, poa = profiles_from_equilibrium(
                 np.asarray(out.psi), np.asarray(ctx.tables.R), np.asarray(ctx.tables.Z),
                 float(out.R_A), float(out.Z_A), float(out.psi_A), float(out.psi_B), bool(out.diverted),
-                np.asarray(pre["geo"].rho), te_prof, ti_prof,
-                np.asarray(pre["kin"]["ne"]),
+                rho, te_prof, ti_prof, ne_prof,
                 boundary_m=getattr(out, "report_line", None),
             )
             # pp_calc is for the next time step. This step's later ptoke1
