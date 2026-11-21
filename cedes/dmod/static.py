@@ -1,7 +1,8 @@
 """Blocks that DINA fills once at start-up and keeps (M0 reference output).
 
-``static.npz`` is written by ``tools/dina_static_dump.py``: COMMON blocks of
-1 MB or more (Green's matrices, coil resistance table) after the warm-up steps.
+``data/static_used.npz`` holds the COMMON blocks of 1 MB or more that the
+modules read (Green's matrices after the warm-up steps, ``init:ves3_``), copied
+from DINA's ``static.npz`` by ``tools/dmod_pack_start.py``.
 """
 from __future__ import annotations
 
@@ -13,15 +14,7 @@ import numpy as np
 from cedes.dmod.commons import decode
 from cedes.dmod.state import Block
 
-STATIC_NPZ = os.path.join(
-    "/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/python/runs",
-    "d15ma_flattop660_vsg025_zhold_vs1_ipint_dump1p5",
-    "static.npz",
-)
-
-
-STATIC_LATE_NPZ = "/tmp/dina-big/static_late.npz"
-LATE_ONLY = {"c_bound2"}
+STATIC_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "static_used.npz")
 
 
 @lru_cache(maxsize=None)
@@ -31,11 +24,7 @@ def _npz(path=STATIC_NPZ):
 
 @lru_cache(maxsize=None)
 def block(name, tag="warm"):
-    if name in LATE_ONLY:
-        raw = _npz(STATIC_LATE_NPZ)[f"late:{name}_"]
-    else:
-        raw = _npz()[f"{tag}:{name}_"]
-    return Block(decode(name + "_", raw))
+    return Block(decode(name + "_", _npz()[f"{tag}:{name}_"]))
 
 
 class Static(dict):

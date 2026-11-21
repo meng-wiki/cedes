@@ -4,6 +4,8 @@
 对照对象是 DINA 运行 `d15ma_flattop660_vsg025_zhold_vs1_ipint`（逐次调用转储 `dump1p5/`，`/tmp/dina-bvert-1204.log` 已复制进该运行目录）。
 DINA Fortran、EXL yaml、3.5 s 之后的 ENERGY 都没有改。
 
+闭环（`tools/dmod_run.py`）只读仓库里的文件，不打开 DINA 目录，也不加载 `libdina`（strace 核对过，见下文「起点与仓库数据」）。
+
 ## 结论
 
 - 从 DINA 第一次 `dina2` 的输入状态起步，闭环跑到 1.500 s，没有早停（门限 Ip 相对误差 > 50 %）。
@@ -37,12 +39,38 @@ DINA Fortran、EXL yaml、3.5 s 之后的 ENERGY 都没有改。
 - **第一层，逐次调用对照**：用 DINA 转储中某次调用的入口状态喂给模块，再把出口状态和 DINA 的出口逐个变量比对。
   - 门限：相对误差 1e-9。对接近 0 的量按变量设下限尺度（`SCALE_FLOOR`）。
 - **第二层，闭环**：从 t=0 的 DINA 输入状态起步，只用本模块代码推进，逐步对照 DINA 的 `evolution_history.json` 和整套 COMMON 状态。
-- **控制器**：KMC 控制器沿用 DINA 的 `kav_contr`（Simulink 生成的 C，`libdina.so`，通过 ctypes 调用）。它只把磁测信号变成 PF 电压，不参与等离子体物理。
+- **控制器**：`cedes/dmod/m1_kmc.py`，DINA KMC 控制器 `kav_contr` / `t15_2` 的 Python 版（见下文「控制器」）。它只把磁测信号变成 PF 电压，不参与等离子体物理。
 - **加速**：数值上不改算法，热点用 numba 编译。
   - 编译的函数：`fit`、`feeti`、`boxd`、等值线交点和排序、`linear`、`feet_in_many`。
   - 只用加、减、乘、除，求和顺序与 numpy 一致，对 Python 版逐位相同：随机 2.3 万组，加上真实调用样本 242 组 `boxd`、450 次 `feet_in_many`、48 个等值面。
   - `gen` 的矩阵向量积改成按列顺序累加，与 DINA 求和顺序一致。
   - 加速前后闭环结果逐位相同。
+
+## 控制器
+
+- **对照的版本**：参考运行用的是 DINA HEAD 的 `src/controllers/kmc/t15_2.c`（模型 1.1161，Simulink Coder 8.5 R2013b），编译在 `libdina.base.so` 里。该库里没有 `kmc_lim_kappa_gain` 符号，所以 DINA 工作区里未提交的 v8 改动（κ 增益、vsg 0.25、VS3 z 增益 1300、Ip 积分、按 In1[14] 切换）这次没有用到，也没有移植。
+- **移植方法**：`tools/kmc_c2py.py` 从 `git show HEAD:` 读 C 源，逐条语句翻译成 `cedes/dmod/kmc_t15_2.py`（自动生成，不要手改）；参数表 `t15_2_P` 存成 `cedes/dmod/data/kmc/t15_2_params.npz`。
+  - 语句顺序、double 运算和 uint32 随机数发生器（`rt_urand`）都保持原样。C 用默认 `-O0` 编译、没有 fast-math，所以逐条翻译后结果逐位相同。
+  - 17 个 S-function（读 `control_init_1.dat`、`scr_data.dat`、`volt.dat`）按 C 的读文件顺序重写在 `m1_kmc.py`；`scr_data` 的 `%f` 按 float32 舍入。
+- **接口**：`KavContr(c_input1, c_input2)` 与 `kav_contr` 一样：第一次调用时初始化，`a_in = c_input1[0:15] + c_input2[0:123]`，返回 `to_DINA[0:38]`。`KMCController` 的打包、回路映射、X 点标志、NaN 保护和 ±100 V 限幅与独立工作流的 `controller.py` 相同。没有引入新的量。
+- **验证**：`tools/dmod_tests/test_kmc.py`。用 DINA 0–5 s 的历史（2499 次调用）分别喂给 `libdina.base.so` 和 Python 版，输入输出存为 `tools/dmod_tests/data/kmc_io_5s.npz`。比对结果：2499 次全部逐位相同，每次 14 ms。把 `VScontr_D` 扰动 1e-12，有 750 次调用的输出变了，说明这个比对确实能发现差异。闭环里不再调用 libdina；只有 `--record` 录制对照数据时才用到它。
+
+## 起点与仓库数据
+
+`tools/dmod_pack_start.py` 只运行一次，把下面的数据从 DINA 运行复制进 `cedes/dmod/data/`。以后的闭环只读这些文件：
+
+| 文件 | 内容 |
+|---|---|
+| `start_t2ms.npz` | 早期 tap `calls_t000002.0.npz` 第 0 个事件（第一次 `equil_` 入口）之后的整套 COMMON（677 块），加上 `static.npz` 的 `init:fluxc1_` |
+| `static_used.npz` | 模块经 `Static` 读取的大块：`warm:` 的 `eq3`、`eq10`、`loop5`、`probe4`、`c_pfres`、`ves3`，以及 `init:ves3_` |
+| `imp/sp*.dat` | `m7_zerod` 用的原子数据（DINA `machines/imp`） |
+| `kmc/{control_init_1,scr_data,volt}.dat` | 控制器的输入文件（取自 dump1p5） |
+| `dina_ref_5s.json` | 参考运行 0–5 s 的历史（2499 点），用于早停判断和作图 |
+| `ref/{g1..g6,elong_ref}.dat` | 图中参考虚线 |
+
+顺序没有变：先空跑两次 `dina2`，之后每一步用上一拍的输出算控制器电压，再调用 `dina2`。
+用 strace 跟踪 0–1.5 s 的运行：没有打开任何 DINA、`runs` 或 `libdina` 路径。运行得到的 750 点历史与改动前（DINA 起点加 libdina 控制器）逐位相同，诊断图的 md5 也相同。
+`cedes/dmod/commons.py`（布局缓存 `dina_commons.json` 缺失时才会扫描 DINA 源码）和 `cedes/dmod/fixtures.py`（逐次调用测试读取 DINA 转储）里仍写着 DINA 路径，但闭环不会用到它们。
 
 ## 模块、精度、速度
 
@@ -86,7 +114,12 @@ DINA Fortran、EXL yaml、3.5 s 之后的 ENERGY 都没有改。
 - 复现命令：
 
 ```bash
-PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_run.py --t-end 1500 --out /tmp/dmod_run3
-PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_report.py --run /tmp/dmod_run3 \
-    --png docs/cedes-iter-dina-align-3s/dina-modular-1p5.png --json /tmp/dmod_run3/report.json
+PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_run.py --t-end 1500 --out /tmp/dmod_py1p5
+PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_report.py --run /tmp/dmod_py1p5 \
+    --png docs/cedes-iter-dina-align-3s/dina-modular-1p5-pykmc.png --json /tmp/dmod_py1p5/report.json
+PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_tests/test_kmc.py   # 控制器对照
 ```
+
+`--dina-dumps` 会另外做整套状态对照，并和 DINA 比较耗时。这两项要读 DINA 的转储和 `timing.json`，所以默认不做。
+
+Python 控制器版的 1.5 s 诊断图：`docs/cedes-iter-dina-align-3s/dina-modular-1p5-pykmc.png`，md5 `2bfeebd73181100b7df36d17dd29fb94`，与上面 libdina 版的图逐字节相同。

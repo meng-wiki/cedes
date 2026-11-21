@@ -35,7 +35,7 @@ import numpy as np
 
 from cedes.dmod.commons import layouts
 
-IMP_DIR = "/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/machines/imp"
+IMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "imp")
 NIMP = 100
 NPO = 310
 

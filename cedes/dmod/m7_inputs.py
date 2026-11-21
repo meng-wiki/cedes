@@ -27,8 +27,8 @@ import numpy as np
 
 from cedes.dmod import geom
 
-RUN_DIR = ("/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/python/runs/"
-           "d15ma_flattop660_vsg025_zhold_vs1_ipint_dump1p5")
+# p_e1.dat / p_e2.dat (key_ech == 1 only; the ITER case has neither)
+RUN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 NPO = 310
 PNOR = 6.25e8
 VMAX = 1.e5

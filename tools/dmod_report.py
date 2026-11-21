@@ -1,6 +1,11 @@
-"""Errors, figure, whole-state check and timing of a ``tools/dmod_run.py`` run against DINA.
+"""Errors and figure of a ``tools/dmod_run.py`` run against DINA (repo data), plus
+optional whole-state check and timing against DINA's own dumps.
 
     python tools/dmod_report.py --run /tmp/dmod_run1 --png docs/cedes-iter-dina-align-3s/x.png
+    python tools/dmod_report.py --run ... --png ... --dina-dumps   # also whole state + timing
+
+DINA's history: ``cedes/dmod/data/dina_ref_5s.json``. Reference tables (dashed):
+``data/kmc/scr_data.dat`` (Ip) and ``data/ref/{g1..g6,elong_ref}.dat``.
 """
 from __future__ import annotations
 
@@ -18,32 +23,48 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from cedes.dmod.state import DState, compare  # noqa: E402
-from cedes.dmod.fixtures import DUMP_DIR, RUNS  # noqa: E402
 
-REF_RUN = os.path.join(RUNS, "d15ma_flattop660_vsg025_zhold_vs1_ipint_dump1p5")
-TIMING = os.path.join(RUNS, "d15ma_flattop660_vsg025_zhold_vs1_ipint_timing", "timing.json")
-DAT = "/tmp/iter_15MA_40ka/dat"
-FLOOR = {"ip_A": 1.0, "xleft_m": 1.0e-6, "xright_m": 1.0e-6, "elong": 1.0e-6}
-NAMES = {"ip_A": "Ip", "xleft_m": "Rmin", "xright_m": "Rmax", "elong": "kappa"}
+DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cedes", "dmod", "data")
+REF = os.path.join(DATA, "dina_ref_5s.json")
+SCR = os.path.join(DATA, "kmc", "scr_data.dat")
+TABS = os.path.join(DATA, "ref")
+# relative-error denominators: max(|DINA|, floor)
+FLOOR = {"ip_A": 1.0, "xleft_m": 1.0e-6, "xright_m": 1.0e-6, "elong": 1.0e-6, "zmag_m": 1.0e-2,
+         **{f"g{i + 1}": 1.0e-2 for i in range(6)}}
+NAMES = {"ip_A": "Ip", "xleft_m": "Rmin", "xright_m": "Rmax", "elong": "kappa", "zmag_m": "Zmag",
+         **{f"g{i + 1}": f"g{i + 1}" for i in range(6)}}
 # scratch overwritten before every read
 SKIP = ("fluxc3.work", "fluxc3.u", "fluxc3.sib", "c_ptoke1_trace")
 
 
+def _dina_runs():
+    from cedes.dmod.fixtures import DUMP_DIR, RUNS
+    return DUMP_DIR, os.path.join(RUNS, "d15ma_flattop660_vsg025_zhold_vs1_ipint_timing", "timing.json")
+
+
 def load_ref():
-    with open(os.path.join(REF_RUN, "output", "evolution_history.json")) as fh:
-        h = json.load(fh)
-    ref = {k: np.array([float(r[k]) for r in h]) for k in ("time_ms", "ip_A", "xleft_m", "xright_m", "elong", "zmag_m")}
-    ref["gaps_m"] = np.array([np.asarray(r["gaps_m"], float)[:6] for r in h])
+    with open(REF) as fh:
+        cols = json.load(fh)
+    ref = {k: np.asarray(cols[k], float) for k in ("time_ms", "ip_A", "xleft_m", "xright_m", "elong", "zmag_m")}
+    ref["gaps_m"] = np.asarray(cols["gaps_m"], float)[:, :6]
+    for i in range(6):
+        ref[f"g{i + 1}"] = ref["gaps_m"][:, i]
     return ref
 
 
+def series(h, k):
+    if k.startswith("g") and k[1:].isdigit():
+        return np.array([r["gaps_m"][int(k[1:]) - 1] for r in h])
+    return np.array([r[k] for r in h])
+
+
 def tab(name):
-    a = np.loadtxt(os.path.join(DAT, name), ndmin=2)
+    a = np.loadtxt(os.path.join(TABS, name), ndmin=2)
     return a[:, 0], a[:, 1]
 
 
 def scr_ip():
-    a = np.loadtxt(os.path.join(DAT, "scr_data.dat"), skiprows=1)
+    a = np.loadtxt(SCR, skiprows=1)
     return a[:, 0], a[:, 1] * 1.0e6
 
 
@@ -60,8 +81,10 @@ def errors(h, ref):
     t = np.array([r["time_ms"] for r in h])
     out = {}
     for k in NAMES:
-        y = np.array([r[k] for r in h])
-        out[k] = {"full": mean_rel(t, y, ref["time_ms"], ref[k], FLOOR[k], 0.0, t[-1]),
+        y = series(h, k)
+        yr_end = float(np.interp(t[-1], ref["time_ms"], ref[k]))
+        out[k] = {"end": abs(y[-1] - yr_end) / max(abs(yr_end), FLOOR[k]),
+                  "full": mean_rel(t, y, ref["time_ms"], ref[k], FLOOR[k], 0.0, t[-1]),
                   "post1202": mean_rel(t, y, ref["time_ms"], ref[k], FLOOR[k], 1202.0, t[-1]),
                   "max_post1202": float(np.max(np.abs(y[t >= 1202] - np.interp(t[t >= 1202], ref["time_ms"], ref[k]))
                                         / np.maximum(np.abs(np.interp(t[t >= 1202], ref["time_ms"], ref[k])), FLOOR[k])))
@@ -71,7 +94,9 @@ def errors(h, ref):
 
 def figure(h, ref, png, t_end_s):
     t = np.array([r["time_ms"] for r in h]) / 1e3
-    tr = ref["time_ms"] / 1e3
+    win = ref["time_ms"] / 1e3 <= t_end_s + 1e-9
+    tr = ref["time_ms"][win] / 1e3
+    ref = {k: (v[win] if k != "gaps_m" else v[win, :]) for k, v in ref.items()}
     fig, axs = plt.subplots(3, 4, figsize=(17, 10.5), facecolor="white")
     axs = axs.ravel()
     panels = [("Ip (MA)", "ip_A", 1e-6), ("Rmin (m)", "xleft_m", 1.0), ("Rmax (m)", "xright_m", 1.0),
@@ -115,6 +140,7 @@ def figure(h, ref, png, t_end_s):
 
 
 def whole_state(run):
+    DUMP_DIR, _ = _dina_runs()
     rows = []
     for p in sorted(glob.glob(os.path.join(run, "ckpt_t*.pkl"))):
         t = float(os.path.basename(p)[6:-4])
@@ -135,6 +161,7 @@ def whole_state(run):
 
 
 def timing(hist_timer):
+    _, TIMING = _dina_runs()
     with open(TIMING) as fh:
         T = json.load(fh)
     dina = {}
@@ -155,6 +182,7 @@ def main():
     ap.add_argument("--run", required=True)
     ap.add_argument("--png", required=True)
     ap.add_argument("--json", default="")
+    ap.add_argument("--dina-dumps", action="store_true", help="whole-state check and timing from DINA's run dirs")
     args = ap.parse_args()
     with open(os.path.join(args.run, "history.json")) as fh:
         H = json.load(fh)
@@ -163,10 +191,13 @@ def main():
     t_end = h[-1]["time_ms"]
     err = errors(h, ref)
     md5 = figure(h, ref, args.png, t_end / 1e3)
-    ws = whole_state(args.run)
-    tm, dina = timing(H["timer"])
+    ws, tm, dina_steps = [], [], []
+    if args.dina_dumps:
+        ws = whole_state(args.run)
+        tm, _ = timing(H["timer"])
+        dina_steps = [v["step"][1] * 1e-9 for k, v in json.load(open(_dina_runs()[1])).items()
+                      if 1204 < float(k) <= t_end]
     steps = [r["step_s"] for r in h if r["time_ms"] > 1204]
-    dina_steps = [v["step"][1] * 1e-9 for k, v in json.load(open(TIMING)).items() if 1204 < float(k) <= t_end]
     rep = {"t_end_ms": t_end, "stop": H["stop"], "errors": err, "png": args.png, "md5": md5,
            "whole_state": [(t, w, [(n, d, r) for n, d, r in top]) for t, w, top in ws],
            "timing": tm, "step_mean_s": float(np.mean(steps)) if steps else None,
