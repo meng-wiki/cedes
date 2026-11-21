@@ -1471,6 +1471,7 @@ def picard(
     brad, bvert, rref, zref, virtual,
     max_iter=MAX_ITER,
     eu_cm=None, elong=None,
+    physical_separatrix=False,
 ):
     """Repeated ``ptoke1`` calls: each one finds the boundary, then one solve.
 
@@ -1516,7 +1517,8 @@ def picard(
     wall_z = np.asarray(tables_m.limiter_Z) * CM_PER_M
     for n_iter in range(1, int(max_iter) + 1):
         pspl_temp = np.array(pspl, copy=True)
-        psi = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+        psi_bare = float(omega) * (pspl + psext) + (1.0 - float(omega)) * psi_g
+        psi = psi_bare
         if virtual:
             # psi_tot adds the stored field at (rref, zref), then br_bz_rus_kav
             # samples the gradient there four times. The next spoint starts at
@@ -1538,6 +1540,19 @@ def picard(
         if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
             seed_r, seed_z = float(ax[0]), float(ax[1])
         line = getattr(plasma_boundary, "last_line", None)
+        # After 1.202 s the stored bvert is negative and its R² term stops
+        # the virtual contour at 7.378 m. DINA's column is 7.653 m. The
+        # published separatrix is the conductor-plus-plasma flux. The current
+        # mask stays on the virtual contour: moving that current onto the
+        # bare flux collapses the column.
+        if physical_separatrix:
+            _bm, _bn, col_b, rb, zb, _dv = plasma_boundary(
+                psi_bare, R, Z, tables_m.inside_limiter, wall_r, wall_z,
+                seed_r, seed_z, sign, eu=eu_in, elong=elong_in,
+            )
+            phys_line = getattr(plasma_boundary, "last_line", None)
+            if phys_line is not None and np.asarray(phys_line[0]).size >= 4:
+                line = phys_line
         column = (col_mask, col_psi_n, col_b, rb, zb, line)
         # index_calc writes eu after the equilibrium. This search keeps eu_in.
         region = {"mask": col_mask, "psiN": col_psi_n}
@@ -1722,6 +1737,7 @@ def equilibrium_si(
             max_iter=min(int(max_iter), 20),
             eu_cm=None if eu_cm is None else float(eu_cm),
             elong=None if elong is None else float(elong),
+            physical_separatrix=float(t_s) > 1.203,
         )
         f_scaled = np.zeros_like(psi_pl)
     total_si = state.psi_total * PSI_TO_SI
