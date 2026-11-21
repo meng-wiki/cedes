@@ -9,7 +9,10 @@ from the field null and the first wall and is held during a step.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -38,6 +41,7 @@ class ZerodState:
     f_be: float = float("nan")
     f_w: float = float("nan")
     n_prog: float = float("nan")
+    qlos_imp: float = 0.0
 
 
 def spitzer_eta(Te_eV, zeff: float = 2.0, lnL: float = 15.0) -> float:
@@ -275,9 +279,9 @@ def en01_powers(te_eV: float, ti_eV: float, ne_m3: float, nd_m3: float, n0_m3: f
                 pec_W: float) -> dict:
     """Ohmic, charge exchange, ionisation, radiation and ECH as ``en_01_c`` writes them.
 
-    ``P_rad_z`` is set to 0 before these lines. ``qlos_imp`` uses ``sel``, which this
-    step does not have, so that term stays 0. Loop voltage is assigned in the source
-    (``vloop = u``) and is not a separate heating term: the electron equation uses ``P_oh``.
+    ``P_rad_z`` is set to 0 before these lines. ``qlos_imp`` is not one of these
+    powers: ``en_01_c`` subtracts ``sel*0.1`` in ``f1_1``. Loop voltage is assigned
+    in the source (``vloop = u``) and is not a separate heating term.
     """
     te = max(float(te_eV) / 1.0e3, 1.0e-8)
     ti = max(float(ti_eV) / 1.0e3, 1.0e-8)
@@ -341,8 +345,141 @@ def en01_minor_radius(a_half_m: float, eu_m: float) -> float:
     return a
 
 
+# ``en_01`` initialises these and the 15MA log keeps them. ``alf_n`` scales the
+# hydrogen neutral density inside ``kin_imp``. ``tay_lo`` is the impurity loss
+# time in the same unit as ``rates_zog`` (the printed value is 2e5).
+_EN01_ALF_N = 0.84
+_EN01_TAY_LO = 2.0e5
+# ``rates_zog``: coef_o = 1/(1e-13*1e6*1e8). ``en_loss_zog``: 16 times that.
+_EN01_COEF_RATE = 0.1
+_EN01_COEF_QLOS = 1.6
+
+
+def _zsvcx(charge: float, ti_keV: float, am_imp: float) -> float:
+    """``ZSVCX`` in ``atsv_kav.f``. Charge-exchange rate in 10^-19 m^3/s."""
+    q = abs(float(charge))
+    if q == 0.0:
+        return 0.0
+    ti = max(float(ti_keV), 1.0e-6)
+    y = math.log10(max((ti / am_imp + ti / 2.0) * q ** (-0.464), 1.0e-30))
+    z = 10.0 ** (
+        5.51802 + y * (0.43210 + y * (-0.04889 + y * (-0.09448 + y * (
+            -0.05491 + y * (-0.0013 + y * (0.00627 + y * 0.0012))))))
+    )
+    return z * q ** 1.302
+
+
+@lru_cache(maxsize=8)
+def _en01_sp(path: str):
+    from cedes.transport.atomic import _read_sp
+    return _read_sp(Path(path))
+
+
+def _en01_species_sel(path: str, te_eV: float, ti_eV: float, den_e: float, den_n: float,
+                      gamma: float) -> tuple[float, float]:
+    """One impurity's ``sel`` and its electron contribution, in the ``den`` unit.
+
+    ``en_loss_c`` sets ``sel = qlos_e`` from ``en_loss_zog``. ``kin_imp`` builds
+    the charge states and scales their sum to ``gamma_z * den_e``. The steady
+    balance drops the ``1/tay`` terms, which cancel once the states stop moving.
+    ``Qlos`` is the radiation column of ``sp{Z}.dat`` (``10^Sq``), times
+    ``coef_o = 1.6``, times ``denz * den_e``.
+    """
+    from cedes.transport.atomic import _hermite
+
+    raw = _en01_sp(path)
+    z = int(raw["Z"])
+    if z < 1 or den_e <= 0.0 or gamma <= 0.0:
+        return 0.0, 0.0
+    t10 = math.log10(max(float(te_eV), 1.05))
+    logt = raw["logt"]
+    data = raw["data"]
+
+    def rate(state, column):
+        log_r = _hermite(t10, logt, data[state, column, :], data[state, column + 1, :])
+        return 10.0 ** float(np.clip(log_r, -40.0, 20.0))
+
+    sion = np.array([rate(i, 0) for i in range(z + 1)])
+    srec = np.array([rate(i, 2) for i in range(z + 1)])
+    qlos = np.array([rate(i, 4) for i in range(z + 1)])
+    rin = _EN01_COEF_RATE * sion
+    rre = _EN01_COEF_RATE * srec
+    ti_keV = max(float(ti_eV), 0.2) / 1.0e3
+    amz = 2.0 * z
+    rcx = np.zeros(z + 1)
+    for charge in range(1, z + 1):
+        rcx[charge] = 1.0e-5 * _zsvcx(charge, ti_keV, amz) * _EN01_COEF_RATE
+    matrix = np.zeros((z, z))
+    source = np.zeros(z)
+    loss = 1.0 / _EN01_TAY_LO
+    for charge in range(1, z + 1):
+        row = charge - 1
+        matrix[row, row] = loss + rcx[charge] * den_n
+        if charge < z:
+            matrix[row, row] += (rin[charge] + rre[charge]) * den_e
+        else:
+            matrix[row, row] += rre[charge] * den_e
+        if charge > 1:
+            matrix[row, row - 1] -= rin[charge - 1] * den_e
+        if charge < z:
+            matrix[row, row + 1] -= rre[charge + 1] * den_e + rcx[charge + 1] * den_n
+    source[0] = rin[0] * den_e
+    try:
+        per_neutral = np.linalg.solve(matrix, source)
+    except np.linalg.LinAlgError:
+        return 0.0, 0.0
+    scale = 1.0 + float(np.sum(per_neutral))
+    if not np.isfinite(scale) or scale <= 0.0:
+        return 0.0, 0.0
+    den_neut = gamma * den_e / scale
+    denz = np.concatenate([[den_neut], per_neutral * den_neut])
+    if not np.all(np.isfinite(denz)):
+        return 0.0, 0.0
+    # sel = qlos_e. The 0.1 that converts it to MW/m^3 is applied by en_01_c.
+    sel = _EN01_COEF_QLOS * den_e * float(np.dot(qlos, denz))
+    electrons = float(np.dot(np.arange(z + 1, dtype=np.float64), denz))
+    if not np.isfinite(sel) or sel < 0.0:
+        return 0.0, max(electrons, 0.0)
+    return float(sel), max(electrons, 0.0)
+
+
+def en01_qlos_imp(te_eV, ti_eV, n_d_m3, n0_m3, f_be, f_w, imp_dir) -> float:
+    """``qlos_imp = (sel(1) + sel(2)) * 0.1`` in ``en_01_c``, MW/m^3.
+
+    ``n_imp_tot = 2``. Species 1 is ``gamma_z`` (beryllium, ``sp4.dat``) and
+    species 2 is ``gamma_z2`` (tungsten, ``sp74.dat``). ``den = n / 1e19``
+    because ``into_impu`` writes ``den = n_d*10`` with ``n_d`` in 10^20 m^-3.
+    A missing table leaves that ``sel`` at 0. No separate volume factor.
+    """
+    root = str(imp_dir or "")
+    if not root:
+        return 0.0
+    species = ((4, float(f_be), "sp4.dat"), (74, float(f_w), "sp74.dat"))
+    den_i = max(float(n_d_m3), 0.0) / 1.0e19
+    den_n = max(float(n0_m3), 0.0) / 1.0e19 * _EN01_ALF_N
+    if den_i <= 0.0:
+        return 0.0
+    den_e = den_i
+    sel_sum = 0.0
+    for _ in range(4):
+        sel_sum = 0.0
+        electrons = 0.0
+        for _z, frac, name in species:
+            if frac <= 0.0:
+                continue
+            path = str(Path(root) / name)
+            if not Path(path).is_file():
+                continue
+            sel, extra = _en01_species_sel(path, te_eV, ti_eV, den_e, den_n, frac)
+            sel_sum += sel
+            electrons += extra
+        den_e = den_i + electrons
+    # en_01_c: qlos_imp = qlos_imp + sel(i)*1e-1, alfa_loss = 1.
+    return 0.1 * sel_sum
+
+
 def _en01_temperatures(te_eV, ti_eV, ne_m3, nd_m3, n0_m3, ip_A, R_m, a_m, kappa,
-                       zeff, pec_W, dt_s, tau_s) -> tuple[float, float]:
+                       zeff, pec_W, dt_s, tau_s, qlos_imp: float = 0.0) -> tuple[float, float]:
     """One ``mat_prep`` step of the electron and ion temperatures. ``i_temp = 1``."""
     if dt_s <= 0.0:
         return float(te_eV), float(ti_eV)
@@ -352,8 +489,8 @@ def _en01_temperatures(te_eV, ti_eV, ne_m3, nd_m3, n0_m3, ip_A, R_m, a_m, kappa,
     delta, alfa = p["delta"], _EN01_ALFA
     tay = max(float(dt_s), 1.0e-9)
     tau = max(float(tau_s), 1.0e-9)
-    # f1_1 subtracts qlos_imp*alfa_loss. sel is not assigned, so qlos_imp is 0.
-    f1_1 = -p["p_ion"] - p["p_rad"]
+    # f1_1 = -P_ioniz - P_rad - qlos_imp*alfa_loss, and alfa_loss is 1.
+    f1_1 = -p["p_ion"] - p["p_rad"] - float(qlos_imp)
     a11 = alfa * ne / tay + delta * ne * ni / te ** 1.5 + alfa * ne / tau - f1_1 / te
     a12 = -delta * ne * nd / te ** 1.5
     a22 = alfa * ni / tay + delta * ne * ni / te ** 1.5 + alfa * ni / tau + p["p_ch"]
@@ -455,7 +592,10 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
     ne = max(float(state.ne), 1.0e12)
     zeff = 1.0
     p_line = 0.0
+    qlos = 0.0
     for _ in range(3):
+        # sel is the value en_loss wrote on the previous pass, at the current Te and n_d.
+        qlos = en01_qlos_imp(Te, Ti, n_d, n0, f_be, f_w, imp_dir)
         comp = _impurity_0d(max(Te, 0.2), max(n_d, 1.0), f_be, f_w, imp_dir)
         ne = float(comp["ne"])
         zeff = float(comp["zeff"])
@@ -475,7 +615,7 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
                 n_d, n0, ne, prog, R, a, kappa, dt, tau, Te, t_a,
             )
             te_new, ti_new = _en01_temperatures(
-                Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau,
+                Te, Ti, ne, n_d, n0, Ip, R, a, kappa, zeff, pec_W, dt, tau, qlos,
             )
             # The 1.304 s step wrote 2.6e9 eV and the next Te0 was 1e14 eV.
             # That value is not an en_01 temperature and does not replace the previous one.
@@ -493,4 +633,5 @@ def step_zerod_dina(state: ZerodState, dt: float, pec_W: float, *, n_d_target: f
         float(Ip), R, a, state.Z,
         tau_e=float(tau), zeff=float(zeff), q_edge=float(q_used), tau_branch=str(branch),
         p_line=float(p_line), f_be=float(f_be), f_w=float(f_w), n_prog=float(prog),
+        qlos_imp=float(qlos),
     )

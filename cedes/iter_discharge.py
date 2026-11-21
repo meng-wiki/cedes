@@ -175,6 +175,7 @@ def _stamp_zd(state, zd) -> None:
     state.zd_fbe = float(getattr(zd, "f_be", float("nan")))
     state.zd_fw = float(getattr(zd, "f_w", float("nan")))
     state.zd_pline = float(getattr(zd, "p_line", float("nan")))
+    state.zd_qlos = float(getattr(zd, "qlos_imp", float("nan")))
     state.zd_nprog = float(getattr(zd, "n_prog", float("nan")))
 
 
@@ -1446,6 +1447,7 @@ def _row(state, rec, sc):
         "zd_fbe": float(getattr(state, "zd_fbe", float("nan"))),
         "zd_fw": float(getattr(state, "zd_fw", float("nan"))),
         "zd_pline": float(getattr(state, "zd_pline", float("nan"))),
+        "zd_qlos": float(getattr(state, "zd_qlos", float("nan"))),
         "phase_c": int(getattr(state, "phase_c_flag", 0)),
         "outer_res": rec.outer_res,
         "outer_conv": int(bool(rec.outer_conv)),
