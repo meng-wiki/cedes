@@ -1,0 +1,596 @@
+"""M3b: one ``ptoke1`` call (neq0_sep_lim_32.f 10-245) and its subroutines.
+
+Every function reads and writes the DINA COMMON blocks in ``S`` the way the
+Fortran routine of the same name does. ``st`` is ``cedes.dmod.static.Static``
+(start-up Green's matrices and DINA's ``save`` counters).
+
+Algorithm changes against DINA, all with the same inputs and outputs:
+* ``buneto`` (Buneman cyclic reduction) is a pre-factored sparse LU solve
+  of the same five-point system;
+* point loops of ``boxd``, ``pl_integ``, ``psi_plb``, ``cur_dens``,
+  ``pl_out`` and the Green's sums are vectorized.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from cedes.dmod import geom
+from cedes.equilibrium.dina_picard import fp, solve_dirichlet
+
+PI = math.pi
+
+
+def _grid(S):
+    e = S.eq1
+    return e.x, e.y, float(e.dx), float(e.dy)
+
+
+def _pspl2(S):
+    return S.eq1.pspl.reshape(S.eq1.x.size, S.eq1.y.size)
+
+
+def _boxd_psi(S, xx, zz):
+    x, y, dx, dy = _grid(S)
+    if np.ndim(xx) == 0:
+        return geom.boxd1(S.eq1.psi, x, y, dx, dy, float(xx), float(zz))
+    return geom.boxd(S.eq1.psi, x, y, dx, dy, xx, zz)
+
+
+def _spoint(S, rw, zw):
+    x, y, dx, dy = _grid(S)
+    return geom.spoint(S.eq1.psi, x, y, dx, dy, rw, zw)
+
+
+# ---------------------------------------------------------------- psi_tot
+def br_bz_rus_kav(S):
+    """Pin the magnetic axis at ``(rref, zref)`` with four ``brad``/``bvert`` corrections."""
+    x, y, dx, dy = _grid(S)
+    c13, c13e, con1, con2, c9 = S.cont13, S.cont13e, S.con1, S.con2, S.cont9
+    r, z, p, _ = _spoint(S, c13e.rmag, c13.zmag)
+    c13e.rmag, c13.zmag, S.fluxc6.pmag = r, z, p
+    c13e.zmag0 = c13.zmag
+    c13e.rmag0 = c13e.rmag
+    rref, zref = float(con2.rref), float(con1.zref)
+    xx2 = (x * x / (2.0 * rref))[:, None]
+    yz = (y - zref)[None, :]
+    for _ in range(4):
+        pdd = _boxd_psi(S, rref, zref)
+        brad_p = -pdd[2]
+        bvert_p = -pdd[1]
+        c9.brad = c9.brad + brad_p
+        con2.bvert = con2.bvert + bvert_p
+        S.eq1.psi[...] = S.eq1.psi + brad_p * yz + bvert_p * xx2
+        r, z, p, _ = _spoint(S, rref, zref)
+        c13e.rmag, c13.zmag, S.fluxc6.pmag = r, z, p
+    S.pol4.um = c13e.rmag
+    S.pol4.vm = c13.zmag
+
+
+def psi_tot(S, st):
+    x, y, dx, dy = _grid(S)
+    nr, nz = S.eq1.psi.shape
+    npf = int(S.pf1.npf)
+    ncam = int(S.ves2.ncam)
+    api = float(S.fluxc7.api)
+    coef = float(S.fluxc7.coef)
+    fl = st["eq3"].fluxarr[:, :npf]
+    ves = st["eq10"].vesarr[:, :ncam]
+    ps_pf = fl @ S.pf1.pf[:npf]
+    ps0 = ps_pf + ves @ S.ves1.tcam[:ncam]
+    psext = ps0 * api
+    S.eq1e.psext[:] = psext
+    fj = S.v_jp.f_jp
+    tok_test = float(np.sum(fj)) * coef * dx * dy
+    den = tok_test + 1.0e-8
+    S.vic_003.psi_pf = float(np.sum(ps_pf * fj)) * coef * dx * dy * 1.0e-5 / den
+    S.vic_psi_av.psipl_av = float(np.sum(S.eq1.pspl * fj / api)) * coef * dx * dy * 1.0e-5 / den
+    S.vic_psi_av.psiext_av = float(np.sum(psext * fj / api)) * coef * dx * dy * 1.0e-5 / den
+    S.ves9.tokc = float(np.sum(S.ves1.tcam[:ncam]))
+    om = float(S.eq12.omega)
+    psi0 = (S.eq1.pspl + psext).reshape(nr, nz)
+    S.eq1.psi[...] = om * psi0 + (1.0 - om) * S.eq1g.psi_g
+    S.cont13e.rmag = S.pol4.um
+    S.cont13.zmag = S.pol4.vm
+    r, z, p, _ = _spoint(S, S.cont13e.rmag, S.cont13.zmag)
+    S.cont13e.rmag, S.cont13.zmag, S.fluxc6.pmag = r, z, p
+    dist = math.hypot(r - S.pol4.um, z - S.pol4.vm)
+    if dist > float(S.ge7.eu):
+        raise NotImplementedError("mag_ax: axis jumped further than eu")
+    S.pol4.um = S.cont13e.rmag
+    S.pol4.vm = S.cont13.zmag
+    kz, kr = int(S.con1.kzref), int(S.con2.krref)
+    if kz == 1 and kr == 1:
+        rref, zref = float(S.con2.rref), float(S.con1.zref)
+        S.eq1.psi[...] = (S.eq1.psi + S.cont9.brad * (y - zref)[None, :]
+                          + S.con2.bvert * (x * x / (2.0 * rref))[:, None])
+        br_bz_rus_kav(S)
+        return
+    raise NotImplementedError(f"psi_tot branch kzref={kz} krref={kr}")
+
+
+# ---------------------------------------------------------------- limiter / separatrix
+def pom_lim(S):
+    x, y = S.eq1.x, S.eq1.y
+    nr, nz = x.size, y.size
+    e = S.eq2e
+    e.xue[:5] = [x[nr - 3], x[2], x[2], x[nr - 3], x[nr - 3]]
+    e.yue[:5] = [y[nz - 3], y[nz - 3], y[2], y[2], y[nz - 3]]
+    e.kex = 5
+    m = int(S.n_m.m)
+    ke = int(S.eq2.ke)
+    pom, tet = geom.pomin_m(S.eq7.tetq[:m], S.pol4.um, S.pol4.vm, S.eq2.xu[:ke], S.eq2.yu[:ke], float(S.ge7.eu))
+    S.fluxc2.pom[:m] = pom
+    S.eq7.tetq[:m] = tet
+    if int(S.keys7.i_c) == 1:
+        raise NotImplementedError("pom_lim with i_c=1")
+
+
+def psi_b(S):
+    """Separatrix / limiter flux. Writes ``psep``, ``rsep``, ``zsep``, ``ksepa``."""
+    x, y, dx, dy = _grid(S)
+    psi = S.eq1.psi
+    m = int(S.n_m.m)
+    um, vm = float(S.pol4.um), float(S.pol4.vm)
+    eu, elong = float(S.ge7.eu), float(S.ge7.elong)
+    sinus, cosin = S.eq6.sinus[:m], S.eq6.cosin[:m]
+    pom = S.fluxc2.pom[:m]
+    abeg = 0.5 * eu
+    ukref = um + abeg * cosin
+    vkref = vm + elong * abeg * sinus
+    i3 = 2
+    pom_m = pom[1]
+    for i in range(3, m):
+        if pom[i - 1] < pom_m:
+            i3 = i
+    pocoef = 0.1 * float(S.fluxc2.delta0)
+    psepa, rsepa, zsepa, _isep, _ks = geom.separatrix1(
+        psi, x, y, dx, dy, 2, m - 1, i3, m, ukref, vkref, um, vm, pom, sinus, cosin, pocoef, -1.0e14)
+    if rsepa is None:
+        raise FloatingPointError("separatrix1 found nothing")
+    posepa = math.hypot(rsepa - um, zsepa - vm)
+    ksepa = 1
+    for i in range(2, m):
+        if abs(posepa - pom[i - 1]) < 1.0e-4:
+            ksepa = 0
+            S.eq14e.rsep_pf = rsepa
+            S.eq14e.zsep_pf = zsepa
+            psepa = float(_boxd_psi(S, rsepa, zsepa)[0])
+    psep = -1.0e12
+    rsep = zsep = 0.0
+    if ksepa != 0:
+        rs, zs, ps, ok = _spoint(S, rsepa, zsepa)
+        rsep, zsep, psep = rs, zs, ps
+        if ok and math.hypot(rsep, zsep) <= 1.25 * math.hypot(dx, dy):
+            psep = -1.0e12
+    if psepa > psep and ksepa == 0:
+        psep, rsep, zsep = psepa, rsepa, zsepa
+    if abs(psep) > 1.0e10:
+        psep, rsep, zsep = psepa, rsepa, zsepa
+    if ksepa == 0:
+        ke = int(S.eq2.ke)
+        xu, yu = S.eq2.xu[:ke], S.eq2.yu[:ke]
+        d = np.hypot(xu - rsep, yu - zsep)
+        i_min = ke - int(np.argmin(d[::-1]))
+        i1 = max(i_min - 1, 2)
+        i2 = min(i_min + 1, ke)
+        ok = True
+        for i in range(i1 - 1, i2 + 1):
+            xx, zz = xu[i - 1], yu[i - 1]
+            jv = int((1.0 + geom.ERRT) * (1.0 + (zz - y[0]) / dy))
+            iv = int((1.0 + geom.ERRT) * (1.0 + (xx - x[0]) / dx))
+            if iv < 1 or iv >= x.size or jv < 1 or jv >= y.size:
+                ok = False
+                break
+        if ok:
+            n_div = 500
+            us, vs = [], []
+            for i in range(i1, i2 + 1):
+                dxx = (xu[i - 1] - xu[i - 2]) / n_div
+                dyy = (yu[i - 1] - yu[i - 2]) / n_div
+                jj = np.arange(1, n_div + 1, dtype=float)
+                us.append(xu[i - 2] + dxx * jj)
+                vs.append(yu[i - 2] + dyy * jj)
+            us = np.concatenate(us)
+            vs = np.concatenate(vs)
+            pl = _boxd_psi(S, us, vs)[0]
+            k = int(np.argmax(pl))
+            if pl[k] > psep:
+                psep, rsep, zsep = float(pl[k]), float(us[k]), float(vs[k])
+        else:
+            S.fluxc6.psep, S.eq15.rsep, S.eq15.zsep, S.c_ge5.ksepa = psep, rsep, zsep, ksepa
+            return
+    S.fluxc6.psep = psep
+    S.eq15.rsep = rsep
+    S.eq15.zsep = zsep
+    S.c_ge5.ksepa = ksepa
+
+
+def second_sep(S):
+    if int(S.c_ge5.ksepa) == 0:
+        return
+    raise NotImplementedError("second_sep for a diverted plasma")
+
+
+# ---------------------------------------------------------------- boundary
+def bound_coor(S):
+    x, y, dx, dy = _grid(S)
+    psi = S.eq1.psi
+    f6 = S.fluxc6
+    delta0 = float(S.fluxc2.delta0)
+    aval = float(f6.pbound)
+    m = int(S.n_m.m)
+    mp = int(S.n_m.mp)
+    um, vm = float(S.pol4.um), float(S.pol4.vm)
+    cur = None
+    for inte in range(1, 12):
+        if inte > 10:
+            break
+        dcur = 1.0e-11 * (abs(aval) + 1.0)
+        pts = geom.fluxcont_points(psi, x, y, aval, dcur)
+        cur = geom.sort_first_curve(pts, float(S.point1.r0), float(S.point1.z0), delta0)
+        if math.hypot(*(cur[0] - cur[-1])) > delta0:
+            aval = aval + 1.0e-2 * float(f6.delaval)
+            continue
+        break
+    pom, rxb, zxb = geom.pomin_pet_r(S.eq7.tetq[:m], um, vm, cur[:, 0], cur[:, 1], S.fluxc2.pom[:m])
+    mc = len(rxb)
+    S.fluxc4.mcurve = mc
+    S.fluxc4.x11[:mc] = rxb
+    S.fluxc4.y11[:mc] = zxb
+    S.fluxc2.pom[:m] = pom
+    e8 = S.eq8
+    j = np.arange(1, m - 1)
+    e8.xbound[j] = um + S.eq6.cosin[j] * pom[j]
+    e8.ybound[j] = vm + S.eq6.sinus[j] * pom[j]
+    jb = m - 1
+    e8.jbound = jb
+    e8.xbound[0] = e8.xbound[jb - 1]
+    e8.ybound[0] = e8.ybound[jb - 1]
+    jj = np.arange(1, mp - 1)
+    S.pol4.uk[jj] = e8.xbound[jj]
+    S.pol4.vk[jj] = e8.ybound[jj]
+    S.pol4.uk[mp - 1] = S.pol4.uk[1]
+    S.pol4.vk[mp - 1] = S.pol4.vk[1]
+    S.pol4.uk[0] = S.pol4.uk[mp - 2]
+    S.pol4.vk[0] = S.pol4.vk[mp - 2]
+
+
+def pl_integ(S):
+    x, y, dx, dy = _grid(S)
+    nr, nz = x.size, y.size
+    jb = int(S.eq8.jbound)
+    xb = S.eq8.xbound[1:jb]
+    yb = S.eq8.ybound[1:jb]
+    k = jb - 1
+    pspl2 = _pspl2(S)
+    fpl = float(np.sum(geom.boxd(pspl2, x, y, dx, dy, xb, yb)[0])) / k
+    pdd = _boxd_psi(S, xb, yb)
+    grad = np.sqrt(pdd[1] ** 2 + pdd[2] ** 2)
+    S.fluxc6.dr_h = float(np.sum(grad)) / k
+    bpol = np.empty(jb)
+    bpol[1:] = grad / xb
+    bpol[0] = bpol[jb - 1]
+    dl = np.hypot(np.diff(S.eq8.xbound[:jb]), np.diff(S.eq8.ybound[:jb]))
+    tok_p = float(np.sum(0.5 * (bpol[1:] + bpol[:-1]) * dl))
+    S.eq13.bpbound = tok_p / float(np.sum(dl))
+    tok_p *= float(S.fluxc7.coef)
+    S.dfm5.pt01 = tok_p
+    S.eq15.pll = fpl * 2.0 * PI / float(S.ge1e.tpl)
+    psext2 = S.eq1e.psext.reshape(nr, nz)
+    S.fluxc3.work[:] = psext2.ravel(order="F")
+    fpl = float(np.sum(geom.boxd(psext2, x, y, dx, dy, xb, yb)[0])) / k
+    S.fluxc9.fdd = 2.0 * PI * fpl
+
+
+def psi_plb(S):
+    jb = int(S.eq8.jbound)
+    xb = S.eq8.xbound[:jb]
+    yb = S.eq8.ybound[:jb]
+    pdd = _boxd_psi(S, xb[1:], yb[1:])
+    bpol = np.empty(jb)
+    bpol[1:] = np.sqrt(pdd[1] ** 2 + pdd[2] ** 2) / xb[1:]
+    bpol[0] = bpol[jb - 1]
+    dlb = np.hypot(np.diff(xb), np.diff(yb))
+    tokb = 0.5 * (bpol[1:] + bpol[:-1]) * dlb * float(S.fluxc7.coef)
+    um_ = 0.5 * (xb[1:] + xb[:-1])
+    vm_ = 0.5 * (yb[1:] + yb[:-1])
+    g = fp(xb[1:, None], um_[None, :], yb[1:, None], vm_[None, :])
+    fpl = float(np.sum(g @ tokb)) / (jb - 1)
+    S.c_dave1.ps_plb = fpl * 1.0e-5
+
+
+def bunem_coef(S):
+    b = S.bunemn
+    b.m = S.eq1.x.size - 1
+    b.n = S.eq1.y.size - 1
+    b.shift = S.eq1.x[0]
+    b.dr = S.eq1.dx
+    b.dz = S.eq1.dy
+    b.s = (float(S.eq1.dx) / float(S.eq1.dy)) ** 2
+
+
+# ---------------------------------------------------------------- current
+def pp_pff_mat(S):
+    n = int(S.n_m.n)
+    psix = (np.arange(1, 503, dtype=float) - 1.0) / 500.0
+    poa = S.ge3.a[:n]
+    S.c_pp_pff.ppm[:] = geom.linear_many(S.pol6.ppx[:n], poa, psix)
+    S.c_pp_pff.pffm[:] = geom.linear_many(S.pol6.pffx[:n], poa, psix)
+
+
+def cur_dens(S):
+    """Returns ``(al1, f)``; ``f`` is written into ``v_jp.f_jp`` as the caller passes it."""
+    x, y, dx, dy = _grid(S)
+    nr, nz = x.size, y.size
+    mc = int(S.fluxc4.mcurve)
+    xp, yp = S.fluxc4.x11[:mc], S.fluxc4.y11[:mc]
+    jb = int(S.eq8.jbound)
+    xb, yb = S.eq8.xbound[:jb], S.eq8.ybound[:jb]
+    zmax = -1.0e8
+    zmin = 1.0e8
+    rmax = rmin = 0.0
+    for j in range(jb):
+        if yb[j] >= zmax:
+            zmax, rmax = yb[j], xb[j]
+        if yb[j] <= zmin:
+            zmin, rmin = yb[j], xb[j]
+    xleft = float(np.min(xp))
+    xright = float(np.max(xp))
+    S.eq23.xleft = xleft
+    S.eq23.xright = xright
+    eu = 0.5 * (xright - xleft)
+    bheight = 0.5 * (zmax - zmin)
+    g7 = S.ge7
+    g7.eu = eu
+    g7.zout = 0.5 * (zmax + zmin)
+    g7.rout = 0.5 * (xleft + xright)
+    g7.elong = bheight / eu
+    zmag = float(S.cont13.zmag)
+    gr = S.graf1
+    gr.el_up = (zmax - zmag) / eu
+    gr.el_dw = (zmag - zmin) / eu
+    gr.tri_up = (g7.rout - rmax) / eu
+    gr.tri_dw = (g7.rout - rmin) / eu
+    gr.tri = 0.5 * (gr.tri_up + gr.tri_dw)
+    e15 = S.eq15
+    if int(S.c_ge5.ksepa) == 1:
+        S.vic_elong.elong_sep = 0.5 * (zmax - e15.zsep) / eu
+    e15.zsepdw = e15.zsep
+    if zmin <= e15.zsepdw:
+        e15.zsepdw = zmin
+        e15.rsepdw = rmin
+    e15.zsepup = e15.zsep
+    if zmax >= e15.zsepup:
+        e15.zsepup = zmax
+        e15.rsepup = rmax
+    pp_pff_mat(S)
+    f6 = S.fluxc6
+    pmag, pbound, psep = float(f6.pmag), float(f6.pbound), float(f6.psep)
+    psi = S.eq1.psi
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    out_z = (Y - (zmin - 0.5 * dy)) * (Y - (zmax + 0.5 * dy)) > 0.0
+    out_r = (X - (xleft - 0.5 * dx)) * (X - (xright + 0.5 * dx)) > 0.0
+    skip = (psi > psep) & (out_z | out_r)
+    inside = ~skip & ((psi - pbound) * (psi - pmag) <= 0.0)
+    inside[0, :] = inside[-1, :] = False
+    inside[:, 0] = inside[:, -1] = False
+    unor = np.zeros((nr, nz))
+    u = (psi - pmag) / (pbound - pmag)
+    unor[inside] = u[inside]
+    S.c_grib1.u_nor[1:-1, 1:-1] = unor[1:-1, 1:-1]
+    ps = np.sqrt(unor[inside])
+    yy = 1.0 + ps * 500.0
+    ie = yy.astype(int)
+    ppm, pffm = S.c_pp_pff.ppm, S.c_pp_pff.pffm
+    pprime = (yy - ie) * (ppm[ie] - ppm[ie - 1]) + ppm[ie - 1]
+    fprime = (yy - ie) * (pffm[ie] - pffm[ie - 1]) + pffm[ie - 1]
+    rs0 = float(S.ge1e.rs0)
+    Xi = X[inside]
+    f00 = -pprime * Xi / rs0 + (-0.5 * fprime * rs0 / Xi)
+    f = np.zeros((nr, nz))
+    f[inside] = f00
+    tok = float(np.sum(f00))
+    S.vic_rz_cur.r_cur = float(np.sum(f00 * Xi)) / tok
+    S.vic_rz_cur.z_cur = float(np.sum(f00 * Y[inside])) / tok
+    tok = tok * float(S.fluxc7.coef) * dx * dy
+    al1 = float(S.ge1e.tpl) / tok
+    S.eq8.xbound[jb] = S.eq8.xbound[1]
+    S.eq8.ybound[jb] = S.eq8.ybound[1]
+    fj = S.v_jp.f_jp.reshape(nr, nz)
+    fj[1:-1, 1:-1] = f[1:-1, 1:-1]
+    return al1, S.v_jp.f_jp
+
+
+def pl_out(S, st, f):
+    x, y, dx, dy = _grid(S)
+    nr, nz = x.size, y.size
+    coef1 = float(S.fluxc7.coef1)
+    coef = float(S.fluxc7.coef)
+    f2 = f.reshape(nr, nz)
+    fi = np.zeros_like(f2)
+    fi[1:-1, 1:-1] = f2[1:-1, 1:-1]
+    fv = fi.ravel()
+    kl = int(S.loop1.kloop)
+    if kl > 0:
+        S.loop6.psloopp[:kl] = (fv @ st["loop5"].pslgreen[:, :kl]) * coef1
+    kp = int(S.probe1.kprobe)
+    if kp > 0:
+        S.probe5.bprobep[:kp] = (fv @ st["probe4"].bprgreen[:, :kp]) * coef1
+    npf = int(S.pf1.npf)
+    S.pf7.plasma[:npf] = (fv @ st["eq3"].fluxarr[:, :npf]) * coef1
+    ncam = int(S.ves2.ncam)
+    S.ves1.psp[:ncam] = (fv @ st["eq10"].vesarr[:, :ncam]) * coef1
+    S.c_imas_curr_d.curr_d[...] = f2 * coef
+    m = np.abs(f) > 1.0e-5
+    npl = int(np.count_nonzero(m))
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    S.fluxc11.npl = npl
+    S.fluxc11.pl_cur[:npl] = f[m] * coef1
+    S.fluxc11.x_cur[:npl] = X.ravel()[m]
+    S.fluxc11.y_cur[:npl] = Y.ravel()[m]
+
+
+# ---------------------------------------------------------------- free-boundary Poisson
+def _buneto(S, sib2):
+    """Interior of ``buneto``: solve the five-point system with the edge of ``sib2`` as ``-psi``."""
+    x, y = S.eq1.x, S.eq1.y
+    bnd = -sib2
+    sol = solve_dirichlet(x, y, sib2, bnd)
+    out = sib2.copy()
+    out[1:-1, 1:-1] = -sol[1:-1, 1:-1]
+    return out
+
+
+def g_calc(S, al1, f):
+    x = S.eq1.x
+    nr, nz = x.size, S.eq1.y.size
+    dz = float(S.bunemn.dz)
+    work = (-f.reshape(nr, nz) * al1 * x[:, None])
+    sib = np.zeros((nr, nz))
+    sib[1:-1, 1:-1] = 0.5 * work[1:-1, 1:-1] * dz ** 2
+    out = _buneto(S, sib)
+    S.fluxc3.sib[:] = out.ravel()
+    S.c_bound3.g[...] = -out
+
+
+def bound_pet(S, st):
+    x = S.eq1.x
+    dr, dz = float(S.eq1.dx), float(S.eq1.dy)
+    g = S.c_bound3.g
+    ni, nj = g.shape
+    gb = st["c_bound2"].green_b
+    nbnd = gb.shape[0]
+    d = np.zeros(nbnd + 1)
+    ib = 0
+    d[ib] = 0.0
+    g[0, 0] = 0.0
+    for i in range(1, ni - 1):
+        ib += 1
+        d[ib] = g[i, 1] / (dz * x[i])
+        g[i, 0] = 0.0
+    ib += 1
+    d[ib] = 0.0
+    g[ni - 1, 0] = 0.0
+    r12 = 0.5 * (x[ni - 1] + x[ni - 2])
+    for j in range(1, nj - 1):
+        ib += 1
+        d[ib] = g[ni - 2, j] / (dr * r12)
+        g[ni - 1, j] = 0.0
+    ib += 1
+    d[ib] = 0.0
+    g[ni - 1, nj - 1] = 0.0
+    for i in range(ni - 2, 0, -1):
+        ib += 1
+        d[ib] = g[i, nj - 2] / (dz * x[i])
+        g[i, nj - 1] = 0.0
+    ib += 1
+    d[ib] = 0.0
+    g[0, nj - 1] = 0.0
+    r12 = 0.5 * (x[0] + x[1])
+    for j in range(nj - 2, 0, -1):
+        ib += 1
+        d[ib] = g[1, j] / (dr * r12)
+        g[0, j] = 0.0
+    ib += 1
+    d[ib] = 0.0
+    S.c_bound3.dgdn[:ib + 1] = d[:ib + 1]
+    dg = (d[:nbnd] + d[1:nbnd + 1]) * 0.5
+    S.c_bound3.dgdn[:nbnd] = dg
+    psib = dg @ gb
+    S.c_bound3.psi_bound[:nbnd] = psib
+    ui = S.c_pet2.ui
+    k = 0
+    ui[:, 0] = psib[k:k + ni]
+    k += ni
+    ui[ni - 1, 1:] = psib[k:k + nj - 1]
+    k += nj - 1
+    ui[ni - 2::-1, nj - 1] = psib[k:k + ni - 1]
+    k += ni - 1
+    ui[0, nj - 2:0:-1] = psib[k:k + nj - 2]
+
+
+def b_temp(S):
+    nr, nz = S.eq1.x.size, S.eq1.y.size
+    p2 = _pspl2(S)
+    ui = S.c_pet2.ui
+    p2[:, 0] = ui[:, 0]
+    p2[:, nz - 1] = ui[:, nz - 1]
+    p2[0, :] = ui[0, :]
+    p2[nr - 1, :] = ui[nr - 1, :]
+
+
+def psi_pl(S, al1, f):
+    x = S.eq1.x
+    nr, nz = x.size, S.eq1.y.size
+    dz = float(S.eq1.dy)
+    p2 = _pspl2(S)
+    work = -f.reshape(nr, nz) * al1 * x[:, None]
+    sib = np.zeros((nr, nz))
+    sib[:, 0] = -p2[:, 0]
+    sib[:, -1] = -p2[:, -1]
+    sib[0, :] = -p2[0, :]
+    sib[-1, :] = -p2[-1, :]
+    sib[1:-1, 1:-1] = 0.5 * work[1:-1, 1:-1] * dz ** 2
+    out = _buneto(S, sib)
+    u = -out
+    S.fluxc3.sib[:] = out.ravel()
+    S.fluxc3.u[:] = u.ravel()
+    inner = (slice(1, -1), slice(1, -1))
+    err = np.abs(u[inner] - p2[inner]) / (np.abs(p2[inner]) + 1.0e-3)
+    errm = float(np.max(err))
+    p2[inner] = u[inner]
+    S.eq1.psi[inner] = p2[inner] + S.eq1e.psext.reshape(nr, nz)[inner]
+    return errm
+
+
+# ---------------------------------------------------------------- driver
+def ptoke1(S, st, pptab, fptab):
+    """One ``ptoke1_c`` call. ``pptab``/``fptab`` are the caller's arrays (scaled in place)."""
+    x, y, dx, dy = _grid(S)
+    S.fluxc2.delta0 = 1.2 * math.sqrt(dx * dx + dy * dy)
+    S.fluxc7.coef = 10.0 / (4.0 * PI)
+    S.fluxc7.api = 1.0 / (2.0 * PI)
+    S.c_bound4.i_bound = int(S.c_bound4.i_bound) + 1
+    pspl_temp = S.eq1.pspl.copy()
+    psi_tot(S, st)
+    S.eq1g.psi_g[...] = S.eq1.psi
+    S.pol4.um = S.cont13e.rmag
+    S.pol4.vm = S.cont13.zmag
+    pom_lim(S)
+    psi_b(S)
+    second_sep(S)
+    S.point1.r0 = S.pol4.um
+    S.point1.z0 = S.pol4.vm
+    f6 = S.fluxc6
+    f6.delaval = f6.pmag - f6.psep
+    f6.pbound = f6.psep + float(S.halo15.e_sep) * f6.delaval
+    bound_coor(S)
+    pl_integ(S)
+    psi_plb(S)
+    bunem_coef(S)
+    n = int(S.n_m.n)
+    poa = S.ge3.a[:n]
+    S.eq11.psval[0] = f6.pmag
+    S.eq11.psval[1:n] = f6.pmag + poa[1:n] ** 2 * (f6.pbound - f6.pmag)
+    S.pol5.psend = (S.eq11.psval[n - 1] - S.eq11.psval[0]) * 2.0 * PI * 2.0 * S.ge3.ai[n - 1]
+    S.eq11.psval[n] = f6.pbound
+    al1, f = cur_dens(S)
+    S.fluxc7.coef1 = al1 * dx * dy * float(S.fluxc7.coef)
+    pl_out(S, st, f)
+    if int(S.keys2.key_b) == 1:
+        raise NotImplementedError("pspl_b1")
+    g_calc(S, al1, f)
+    bound_pet(S, st)
+    b_temp(S)
+    errm = psi_pl(S, al1, f)
+    S.efit5.it1 = 1 if errm > float(S.ge4.eps2) else 0
+    S.eq8.alfa0 = S.eq8.alfa0 * al1
+    S.pol6.ppx[:n] *= al1
+    S.pol6.pffx[:n] *= al1
+    pptab[:n] *= al1
+    fptab[:n] *= al1
+    S.eq1.pspl[:] = 0.5 * (pspl_temp + S.eq1.pspl)
+    S.eq1.psi[...] = S.eq1g.psi_g
+    return errm, al1

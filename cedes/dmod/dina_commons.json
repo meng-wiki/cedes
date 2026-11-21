@@ -1,0 +1,15386 @@
+{
+"n_m_": {
+"vars": [
+[
+"n",
+"i4",
+[],
+0
+],
+[
+"m",
+"i4",
+[],
+4
+],
+[
+"mp",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"igr_": {
+"vars": [
+[
+"ygr",
+"f8",
+[
+300,
+100
+],
+0
+],
+[
+"tgr",
+"f8",
+[
+100
+],
+240000
+],
+[
+"igr",
+"i4",
+[],
+240800
+]
+],
+"size": 240808,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge1_": {
+"vars": [
+[
+"pi",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge1e_": {
+"vars": [
+[
+"rs0",
+"f8",
+[],
+0
+],
+[
+"tpl",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge2_": {
+"vars": [
+[
+"ntay",
+"i4",
+[],
+0
+],
+[
+"tay",
+"f8",
+[],
+8
+],
+[
+"tt",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge2e_": {
+"vars": [
+[
+"t_end",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge3_": {
+"vars": [
+[
+"ai",
+"f8",
+[
+310
+],
+0
+],
+[
+"a0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"ha2",
+"f8",
+[
+310
+],
+4960
+],
+[
+"a",
+"f8",
+[
+310
+],
+7440
+],
+[
+"ha",
+"f8",
+[
+310
+],
+9920
+]
+],
+"size": 12400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge4_": {
+"vars": [
+[
+"eps1",
+"f8",
+[],
+0
+],
+[
+"eps2",
+"f8",
+[],
+8
+],
+[
+"eps0",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge5_": {
+"vars": [
+[
+"kpr",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge6_": {
+"vars": [
+[
+"zeff",
+"f8",
+[
+310
+],
+0
+],
+[
+"qpr",
+"f8",
+[
+310
+],
+2480
+],
+[
+"ppr",
+"f8",
+[
+310
+],
+4960
+],
+[
+"pr0",
+"f8",
+[],
+7440
+],
+[
+"prg",
+"f8",
+[],
+7448
+],
+[
+"zar",
+"f8",
+[],
+7456
+]
+],
+"size": 7464,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge6e_": {
+"vars": [
+[
+"zeff_a",
+"f8",
+[],
+0
+],
+[
+"zeff_b",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge7_": {
+"vars": [
+[
+"eu",
+"f8",
+[],
+0
+],
+[
+"rout",
+"f8",
+[],
+8
+],
+[
+"zout",
+"f8",
+[],
+16
+],
+[
+"elong",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge7e_": {
+"vars": [
+[
+"eu_u",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge8_": {
+"vars": [
+[
+"pcch",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge8e_": {
+"vars": [
+[
+"pcchp",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ge12e_": {
+"vars": [
+[
+"indpf",
+"i4",
+[
+30
+],
+0
+],
+[
+"seps1",
+"f8",
+[],
+120
+],
+[
+"seps2",
+"f8",
+[],
+128
+],
+[
+"seps3",
+"f8",
+[],
+136
+]
+],
+"size": 144,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq1_": {
+"vars": [
+[
+"psi",
+"f8",
+[
+65,
+129
+],
+0
+],
+[
+"pspl",
+"f8",
+[
+8385
+],
+67080
+],
+[
+"x",
+"f8",
+[
+65
+],
+134160
+],
+[
+"y",
+"f8",
+[
+129
+],
+134680
+],
+[
+"dx",
+"f8",
+[],
+135712
+],
+[
+"dy",
+"f8",
+[],
+135720
+]
+],
+"size": 135728,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq1g_": {
+"vars": [
+[
+"psi_g",
+"f8",
+[
+65,
+129
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq1e_": {
+"vars": [
+[
+"psext",
+"f8",
+[
+8385
+],
+0
+],
+[
+"re",
+"f8",
+[
+65
+],
+67080
+],
+[
+"ze",
+"f8",
+[
+129
+],
+67600
+],
+[
+"dr",
+"f8",
+[],
+68632
+],
+[
+"dz",
+"f8",
+[],
+68640
+]
+],
+"size": 68648,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq2_": {
+"vars": [
+[
+"ke",
+"i4",
+[],
+0
+],
+[
+"xu",
+"f8",
+[
+250
+],
+8
+],
+[
+"yu",
+"f8",
+[
+250
+],
+2008
+]
+],
+"size": 4008,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq2e_": {
+"vars": [
+[
+"kex",
+"i4",
+[],
+0
+],
+[
+"xue",
+"f8",
+[
+301
+],
+8
+],
+[
+"yue",
+"f8",
+[
+301
+],
+2416
+]
+],
+"size": 4824,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq4_": {
+"vars": [
+[
+"xpl",
+"f8",
+[
+310,
+134
+],
+0
+],
+[
+"ypl",
+"f8",
+[
+310,
+134
+],
+332320
+]
+],
+"size": 664640,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq6_": {
+"vars": [
+[
+"sinus",
+"f8",
+[
+134
+],
+0
+],
+[
+"cosin",
+"f8",
+[
+134
+],
+1072
+]
+],
+"size": 2144,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq8_": {
+"vars": [
+[
+"jbound",
+"i4",
+[],
+0
+],
+[
+"xbound",
+"f8",
+[
+134
+],
+8
+],
+[
+"ybound",
+"f8",
+[
+134
+],
+1080
+],
+[
+"alfa0",
+"f8",
+[],
+2152
+]
+],
+"size": 2160,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq11_": {
+"vars": [
+[
+"psval",
+"f8",
+[
+310
+],
+0
+],
+[
+"psval0",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq3_": {
+"vars": [
+[
+"fluxarr",
+"f8",
+[
+8385,
+30
+],
+0
+]
+],
+"size": 2012400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq3e_": {
+"vars": [
+[
+"fluxarre",
+"f8",
+[
+8385,
+30
+],
+0
+]
+],
+"size": 2012400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq10_": {
+"vars": [
+[
+"vesarr",
+"f8",
+[
+8385,
+301
+],
+0
+]
+],
+"size": 20191080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq10e_": {
+"vars": [
+[
+"vesarre",
+"f8",
+[
+8385,
+301
+],
+0
+]
+],
+"size": 20191080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq12_": {
+"vars": [
+[
+"omega",
+"f8",
+[],
+0
+],
+[
+"pspl0",
+"f8",
+[
+8385
+],
+8
+]
+],
+"size": 67088,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq15_": {
+"vars": [
+[
+"pll",
+"f8",
+[],
+0
+],
+[
+"zsep",
+"f8",
+[],
+8
+],
+[
+"rsep",
+"f8",
+[],
+16
+],
+[
+"zsepup",
+"f8",
+[],
+24
+],
+[
+"rsepup",
+"f8",
+[],
+32
+],
+[
+"zsepdw",
+"f8",
+[],
+40
+],
+[
+"rsepdw",
+"f8",
+[],
+48
+]
+],
+"size": 56,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq15e_": {
+"vars": [
+[
+"pll0",
+"f8",
+[],
+0
+],
+[
+"tpl0",
+"f8",
+[],
+8
+],
+[
+"udd",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"eq23_": {
+"vars": [
+[
+"xleft",
+"f8",
+[],
+0
+],
+[
+"xright",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm2_": {
+"vars": [
+[
+"psi8",
+"f8",
+[
+310
+],
+0
+],
+[
+"pfi",
+"f8",
+[
+310
+],
+2480
+],
+[
+"dm0",
+"f8",
+[
+310
+],
+4960
+],
+[
+"dmn",
+"f8",
+[
+310
+],
+7440
+]
+],
+"size": 9920,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm3e_": {
+"vars": [
+[
+"dfmaxc",
+"f8",
+[
+310
+],
+0
+],
+[
+"dfmaxh",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm3_": {
+"vars": [
+[
+"dfmax",
+"f8",
+[
+310
+],
+0
+],
+[
+"dfmax0",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm4_": {
+"vars": [
+[
+"q",
+"f8",
+[
+310
+],
+0
+],
+[
+"anu",
+"f8",
+[
+310
+],
+2480
+],
+[
+"p",
+"f8",
+[
+310
+],
+4960
+],
+[
+"f",
+"f8",
+[
+310
+],
+7440
+],
+[
+"pp",
+"f8",
+[
+310
+],
+9920
+],
+[
+"pff",
+"f8",
+[
+310
+],
+12400
+]
+],
+"size": 14880,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm5_": {
+"vars": [
+[
+"pt01",
+"f8",
+[],
+0
+],
+[
+"pt02",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm7_": {
+"vars": [
+[
+"bt0",
+"f8",
+[],
+0
+],
+[
+"uind",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm8_": {
+"vars": [
+[
+"ajb",
+"f8",
+[
+310
+],
+0
+],
+[
+"sigk",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm9_": {
+"vars": [
+[
+"aj0",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm11_": {
+"vars": [
+[
+"c20",
+"f8",
+[
+310
+],
+0
+],
+[
+"tok1",
+"f8",
+[
+310
+],
+2480
+],
+[
+"tok2",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm12_": {
+"vars": [
+[
+"betj",
+"f8",
+[],
+0
+],
+[
+"dlint",
+"f8",
+[],
+8
+],
+[
+"bett",
+"f8",
+[],
+16
+],
+[
+"bet2",
+"f8",
+[],
+24
+],
+[
+"betpc",
+"f8",
+[],
+32
+],
+[
+"tk",
+"f8",
+[],
+40
+],
+[
+"tkp",
+"f8",
+[],
+48
+],
+[
+"tkf",
+"f8",
+[],
+56
+]
+],
+"size": 64,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm13_": {
+"vars": [
+[
+"tokel",
+"f8",
+[],
+0
+],
+[
+"tokfi",
+"f8",
+[],
+8
+],
+[
+"tokbut",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm13e_": {
+"vars": [
+[
+"tokuv",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm14_": {
+"vars": [
+[
+"tokae",
+"f8",
+[],
+0
+],
+[
+"ajae",
+"f8",
+[
+310
+],
+8
+],
+[
+"ajae0",
+"f8",
+[
+310
+],
+2488
+],
+[
+"enae",
+"f8",
+[],
+4968
+]
+],
+"size": 4976,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"dfm15_": {
+"vars": [
+[
+"uli",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol1_": {
+"vars": [
+[
+"ro",
+"f8",
+[
+310,
+134
+],
+0
+],
+[
+"aj",
+"f8",
+[
+310,
+134
+],
+332320
+]
+],
+"size": 664640,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol2_": {
+"vars": [
+[
+"qx",
+"f8",
+[
+310
+],
+0
+],
+[
+"anux",
+"f8",
+[
+310
+],
+2480
+],
+[
+"px",
+"f8",
+[
+310
+],
+4960
+],
+[
+"fx",
+"f8",
+[
+310
+],
+7440
+],
+[
+"ppxx",
+"f8",
+[
+310
+],
+9920
+],
+[
+"pffxx",
+"f8",
+[
+310
+],
+12400
+]
+],
+"size": 14880,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol4_": {
+"vars": [
+[
+"um",
+"f8",
+[],
+0
+],
+[
+"vm",
+"f8",
+[],
+8
+],
+[
+"uk",
+"f8",
+[
+134
+],
+16
+],
+[
+"vk",
+"f8",
+[
+134
+],
+1088
+]
+],
+"size": 2160,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol5_": {
+"vars": [
+[
+"psend",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol6_": {
+"vars": [
+[
+"ppx",
+"f8",
+[
+310
+],
+0
+],
+[
+"pffx",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol6d_": {
+"vars": [
+[
+"ppxd",
+"f8",
+[
+310
+],
+0
+],
+[
+"pffxd",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efit4_": {
+"vars": [
+[
+"coef_efit",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efit5_": {
+"vars": [
+[
+"it1",
+"i4",
+[],
+0
+],
+[
+"it2",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en1_": {
+"vars": [
+[
+"pne",
+"f8",
+[
+310
+],
+0
+],
+[
+"pd0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"pt0",
+"f8",
+[
+310
+],
+4960
+],
+[
+"ph0",
+"f8",
+[
+310
+],
+7440
+],
+[
+"pdn",
+"f8",
+[
+310
+],
+9920
+],
+[
+"ptn",
+"f8",
+[
+310
+],
+12400
+],
+[
+"phn",
+"f8",
+[
+310
+],
+14880
+]
+],
+"size": 17360,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en1e_": {
+"vars": [
+[
+"te_a",
+"f8",
+[],
+0
+],
+[
+"ti_a",
+"f8",
+[],
+8
+],
+[
+"te_b",
+"f8",
+[],
+16
+],
+[
+"ti_b",
+"f8",
+[],
+24
+],
+[
+"pw_e",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en1d_": {
+"vars": [
+[
+"te_a0",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en2_": {
+"vars": [
+[
+"te0",
+"f8",
+[
+310
+],
+0
+],
+[
+"tq0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"ten",
+"f8",
+[
+310
+],
+4960
+],
+[
+"tqn",
+"f8",
+[
+310
+],
+7440
+],
+[
+"we0",
+"f8",
+[
+310
+],
+9920
+],
+[
+"wq0",
+"f8",
+[
+310
+],
+12400
+]
+],
+"size": 14880,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en2e_": {
+"vars": [
+[
+"pd0_a",
+"f8",
+[],
+0
+],
+[
+"pt0_a",
+"f8",
+[],
+8
+],
+[
+"pd0_b",
+"f8",
+[],
+16
+],
+[
+"pt0_b",
+"f8",
+[],
+24
+],
+[
+"pw_p",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en5_": {
+"vars": [
+[
+"sd0",
+"f8",
+[
+310
+],
+0
+],
+[
+"st0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"sh0",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en6_": {
+"vars": [
+[
+"vn",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en9_": {
+"vars": [
+[
+"qe0",
+"f8",
+[
+310
+],
+0
+],
+[
+"qq0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"qdg",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en12_": {
+"vars": [
+[
+"pnal",
+"f8",
+[
+310
+],
+0
+],
+[
+"pnaln",
+"f8",
+[
+310
+],
+2480
+],
+[
+"zalfa",
+"f8",
+[],
+4960
+],
+[
+"talfa",
+"f8",
+[],
+4968
+]
+],
+"size": 4976,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en14e_": {
+"vars": [
+[
+"t_dop",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en14_": {
+"vars": [
+[
+"emoe",
+"f8",
+[],
+0
+],
+[
+"emoq",
+"f8",
+[],
+8
+],
+[
+"ndop",
+"i4",
+[],
+16
+],
+[
+"qde0",
+"f8",
+[
+310
+],
+24
+],
+[
+"qdq0",
+"f8",
+[
+310
+],
+2504
+]
+],
+"size": 4984,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en25_": {
+"vars": [
+[
+"zhib",
+"f8",
+[],
+0
+],
+[
+"tego",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en28_": {
+"vars": [
+[
+"wen1",
+"f8",
+[],
+0
+],
+[
+"wen2",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en33_": {
+"vars": [
+[
+"anom_e",
+"f8",
+[],
+0
+],
+[
+"anom_i",
+"f8",
+[],
+8
+],
+[
+"key_t11",
+"i4",
+[],
+16
+],
+[
+"kcchp",
+"i4",
+[],
+20
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont1_": {
+"vars": [
+[
+"vchopper",
+"f8",
+[
+30
+],
+0
+],
+[
+"veps",
+"f8",
+[],
+240
+]
+],
+"size": 248,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont5_": {
+"vars": [
+[
+"fcom",
+"f8",
+[
+26
+],
+0
+]
+],
+"size": 208,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont6_": {
+"vars": [
+[
+"cip1",
+"f8",
+[],
+0
+],
+[
+"cip2",
+"f8",
+[],
+8
+],
+[
+"time1",
+"f8",
+[],
+16
+],
+[
+"time2",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont9_": {
+"vars": [
+[
+"brad",
+"f8",
+[],
+0
+],
+[
+"kefit",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont13_": {
+"vars": [
+[
+"zmag",
+"f8",
+[],
+0
+],
+[
+"zvel",
+"f8",
+[],
+8
+],
+[
+"delrmag",
+"f8",
+[],
+16
+],
+[
+"delzmag",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont13e_": {
+"vars": [
+[
+"zmag0",
+"f8",
+[],
+0
+],
+[
+"rmag",
+"f8",
+[],
+8
+],
+[
+"rmag0",
+"f8",
+[],
+16
+],
+[
+"rvel",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont18_": {
+"vars": [
+[
+"t_vde",
+"f8",
+[],
+0
+],
+[
+"time_disr",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont20_": {
+"vars": [
+[
+"x_gaps",
+"f8",
+[
+200
+],
+0
+],
+[
+"y_gaps",
+"f8",
+[
+200
+],
+1600
+],
+[
+"gaps",
+"f8",
+[
+200
+],
+3200
+],
+[
+"n_gaps",
+"i4",
+[],
+4800
+]
+],
+"size": 4808,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont21_": {
+"vars": [
+[
+"n_ga",
+"i4",
+[],
+0
+],
+[
+"n_int",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"cont23_": {
+"vars": [
+[
+"v_gaps",
+"f8",
+[
+200
+],
+0
+],
+[
+"d_gaps0",
+"f8",
+[
+200
+],
+1600
+]
+],
+"size": 3200,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"point1_": {
+"vars": [
+[
+"r0",
+"f8",
+[],
+0
+],
+[
+"z0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys1_": {
+"vars": [
+[
+"i_graph",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys2_": {
+"vars": [
+[
+"key_b",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys3_": {
+"vars": [
+[
+"kzero",
+"i4",
+[],
+0
+],
+[
+"iread",
+"i4",
+[],
+4
+],
+[
+"iwrite",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys4_": {
+"vars": [
+[
+"k_ener",
+"i4",
+[],
+0
+],
+[
+"k_uv",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys5_": {
+"vars": [
+[
+"next",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys6_": {
+"vars": [
+[
+"i_svd",
+"i4",
+[],
+0
+],
+[
+"i_cal",
+"i4",
+[],
+4
+],
+[
+"kpf",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys7_": {
+"vars": [
+[
+"i_c",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys10_": {
+"vars": [
+[
+"ngra",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"keys12_": {
+"vars": [
+[
+"i_v",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo2_": {
+"vars": [
+[
+"kmaj",
+"i4",
+[],
+0
+],
+[
+"k_q",
+"i4",
+[],
+4
+],
+[
+"k_d",
+"i4",
+[],
+8
+],
+[
+"kaxis",
+"i4",
+[],
+12
+],
+[
+"ndisrup",
+"i4",
+[],
+16
+]
+],
+"size": 20,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo2e_": {
+"vars": [
+[
+"next0",
+"i4",
+[],
+0
+],
+[
+"li_drop",
+"i4",
+[],
+4
+],
+[
+"n_li",
+"i4",
+[],
+8
+],
+[
+"n_dif",
+"i4",
+[],
+12
+],
+[
+"nmix",
+"i4",
+[],
+16
+]
+],
+"size": 20,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo3_": {
+"vars": [
+[
+"tay_00",
+"f8",
+[],
+0
+],
+[
+"tay_th",
+"f8",
+[],
+8
+],
+[
+"t_disr",
+"f8",
+[],
+16
+],
+[
+"d_tpl",
+"f8",
+[],
+24
+],
+[
+"tpl_end",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo4_": {
+"vars": [
+[
+"expfg",
+"f8",
+[],
+0
+],
+[
+"avalb",
+"f8",
+[],
+8
+],
+[
+"w_h",
+"f8",
+[],
+16
+],
+[
+"del_r",
+"f8",
+[],
+24
+],
+[
+"al0",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo5_": {
+"vars": [
+[
+"q_vde",
+"f8",
+[],
+0
+],
+[
+"q_95",
+"f8",
+[],
+8
+],
+[
+"del_f",
+"f8",
+[],
+16
+],
+[
+"i_halo",
+"i4",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo10_": {
+"vars": [
+[
+"fves",
+"f8",
+[],
+0
+],
+[
+"fves0",
+"f8",
+[],
+8
+],
+[
+"self_v",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"halo14_": {
+"vars": [
+[
+"hpart",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"con1_": {
+"vars": [
+[
+"gain",
+"f8",
+[],
+0
+],
+[
+"ta",
+"f8",
+[],
+8
+],
+[
+"zref",
+"f8",
+[],
+16
+],
+[
+"kzref",
+"i4",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"con2_": {
+"vars": [
+[
+"rref",
+"f8",
+[],
+0
+],
+[
+"krref",
+"i4",
+[],
+8
+],
+[
+"bvert",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pf1_": {
+"vars": [
+[
+"npf",
+"i4",
+[],
+0
+],
+[
+"pf",
+"f8",
+[
+30
+],
+8
+],
+[
+"pf0",
+"f8",
+[
+30
+],
+248
+]
+],
+"size": 488,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pf7_": {
+"vars": [
+[
+"plasma",
+"f8",
+[
+30
+],
+0
+],
+[
+"plasma0",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pf8_": {
+"vars": [
+[
+"pfind",
+"f8",
+[
+30,
+30
+],
+0
+],
+[
+"pfres",
+"f8",
+[
+30
+],
+7200
+],
+[
+"a1",
+"f8",
+[
+30,
+30
+],
+7440
+],
+[
+"e1",
+"f8",
+[
+30
+],
+14640
+],
+[
+"e2",
+"f8",
+[
+30
+],
+14880
+]
+],
+"size": 15120,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh1_": {
+"vars": [
+[
+"dind",
+"f8",
+[
+30,
+10
+],
+0
+]
+],
+"size": 2400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh2_": {
+"vars": [
+[
+"ps",
+"f8",
+[
+10
+],
+0
+],
+[
+"n_ps",
+"i4",
+[],
+80
+]
+],
+"size": 88,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh2e_": {
+"vars": [
+[
+"ps0",
+"f8",
+[
+10
+],
+0
+]
+],
+"size": 80,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh3_": {
+"vars": [
+[
+"k_feed",
+"i4",
+[],
+0
+],
+[
+"time_vde",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh4_": {
+"vars": [
+[
+"s_int",
+"f8",
+[],
+0
+],
+[
+"s_int0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh5_": {
+"vars": [
+[
+"dis",
+"f8",
+[
+10
+],
+0
+],
+[
+"dis0",
+"f8",
+[
+10
+],
+80
+],
+[
+"vel",
+"f8",
+[
+10
+],
+160
+],
+[
+"sint",
+"f8",
+[
+10
+],
+240
+],
+[
+"sint0",
+"f8",
+[
+10
+],
+320
+]
+],
+"size": 400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sh6_": {
+"vars": [
+[
+"rref_p",
+"f8",
+[],
+0
+],
+[
+"zref_p",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"point_brz_": {
+"vars": [
+[
+"r_point",
+"f8",
+[],
+0
+],
+[
+"z_point",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc0_": {
+"vars": [
+[
+"ind1",
+"i4",
+[
+50
+],
+0
+]
+],
+"size": 200,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc1_": {
+"vars": [
+[
+"xp1",
+"f8",
+[
+50,
+1500
+],
+0
+],
+[
+"yp1",
+"f8",
+[
+50,
+1500
+],
+600000
+]
+],
+"size": 1200000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc2_": {
+"vars": [
+[
+"delta0",
+"f8",
+[],
+0
+],
+[
+"pom",
+"f8",
+[
+134
+],
+8
+]
+],
+"size": 1080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc3_": {
+"vars": [
+[
+"u",
+"f8",
+[
+8385
+],
+0
+],
+[
+"work",
+"f8",
+[
+8385
+],
+67080
+],
+[
+"sib",
+"f8",
+[
+8385
+],
+134160
+]
+],
+"size": 201240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc4_": {
+"vars": [
+[
+"mcurve",
+"i4",
+[],
+0
+],
+[
+"x11",
+"f8",
+[
+1500
+],
+8
+],
+[
+"y11",
+"f8",
+[
+1500
+],
+12008
+]
+],
+"size": 24008,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc5_": {
+"vars": [
+[
+"nhalo",
+"i4",
+[],
+0
+],
+[
+"xtest",
+"f8",
+[
+8385
+],
+8
+],
+[
+"ytest",
+"f8",
+[
+8385
+],
+67088
+]
+],
+"size": 134168,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc6_": {
+"vars": [
+[
+"pmag",
+"f8",
+[],
+0
+],
+[
+"pbound",
+"f8",
+[],
+8
+],
+[
+"psep",
+"f8",
+[],
+16
+],
+[
+"p_s",
+"f8",
+[],
+24
+],
+[
+"delaval",
+"f8",
+[],
+32
+],
+[
+"dr_h",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc7_": {
+"vars": [
+[
+"coef",
+"f8",
+[],
+0
+],
+[
+"coef1",
+"f8",
+[],
+8
+],
+[
+"api",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc11_": {
+"vars": [
+[
+"npl",
+"i4",
+[],
+0
+],
+[
+"pl_cur",
+"f8",
+[
+8385
+],
+8
+],
+[
+"x_cur",
+"f8",
+[
+8385
+],
+67088
+],
+[
+"y_cur",
+"f8",
+[
+8385
+],
+134168
+]
+],
+"size": 201248,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc9_": {
+"vars": [
+[
+"fdd",
+"f8",
+[],
+0
+],
+[
+"fdd0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc10_": {
+"vars": [
+[
+"x1",
+"f8",
+[],
+0
+],
+[
+"y1",
+"f8",
+[],
+8
+],
+[
+"dx1",
+"f8",
+[],
+16
+],
+[
+"dy1",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc13_": {
+"vars": [
+[
+"volt_sec",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc14_": {
+"vars": [
+[
+"vs_pf",
+"f8",
+[],
+0
+],
+[
+"vs_pl",
+"f8",
+[],
+8
+],
+[
+"vs_tot",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc16_": {
+"vars": [
+[
+"tor_flh",
+"f8",
+[],
+0
+],
+[
+"tor_flp",
+"f8",
+[],
+8
+],
+[
+"tor_fl",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc17_": {
+"vars": [
+[
+"f_index",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fluxc18_": {
+"vars": [
+[
+"alf_tok",
+"f8",
+[],
+0
+],
+[
+"int_tok",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves1_": {
+"vars": [
+[
+"psp",
+"f8",
+[
+301
+],
+0
+],
+[
+"psp0",
+"f8",
+[
+301
+],
+2408
+],
+[
+"tcam",
+"f8",
+[
+301
+],
+4816
+],
+[
+"tcam0",
+"f8",
+[
+301
+],
+7224
+]
+],
+"size": 9632,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves2_": {
+"vars": [
+[
+"ncam",
+"i4",
+[],
+0
+],
+[
+"rc",
+"f8",
+[
+301
+],
+8
+],
+[
+"zc",
+"f8",
+[
+301
+],
+2416
+]
+],
+"size": 4824,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves3_": {
+"vars": [
+[
+"b",
+"f8",
+[
+301,
+301
+],
+0
+],
+[
+"pmj",
+"f8",
+[
+301,
+301
+],
+724808
+]
+],
+"size": 1449616,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves4_": {
+"vars": [
+[
+"rcam",
+"f8",
+[
+301
+],
+0
+]
+],
+"size": 2408,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves5_": {
+"vars": [
+[
+"pfc",
+"f8",
+[
+301,
+30
+],
+0
+]
+],
+"size": 72240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves6_": {
+"vars": [
+[
+"pind",
+"f8",
+[
+301
+],
+0
+],
+[
+"pind0",
+"f8",
+[
+301
+],
+2408
+],
+[
+"pindn",
+"f8",
+[
+301
+],
+4816
+]
+],
+"size": 7224,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves9_": {
+"vars": [
+[
+"tokc",
+"f8",
+[],
+0
+],
+[
+"tokc0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"loop1_": {
+"vars": [
+[
+"kloop",
+"i4",
+[],
+0
+],
+[
+"rl",
+"f8",
+[
+50
+],
+8
+],
+[
+"zl",
+"f8",
+[
+50
+],
+408
+],
+[
+"psloop",
+"f8",
+[
+50
+],
+808
+]
+],
+"size": 1208,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"loop2_": {
+"vars": [
+[
+"pfgreen",
+"f8",
+[
+50,
+30
+],
+0
+],
+[
+"vesgreen",
+"f8",
+[
+50,
+301
+],
+12000
+]
+],
+"size": 132400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"loop5e_": {
+"vars": [
+[
+"pslgreene",
+"f8",
+[
+8385,
+50
+],
+0
+]
+],
+"size": 3354000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"loop3_": {
+"vars": [
+[
+"vloop",
+"f8",
+[],
+0
+],
+[
+"psf1a",
+"f8",
+[],
+8
+],
+[
+"psf1a0",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"loop6_": {
+"vars": [
+[
+"psloopp",
+"f8",
+[
+50
+],
+0
+]
+],
+"size": 400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"probe1_": {
+"vars": [
+[
+"kprobe",
+"i4",
+[],
+0
+],
+[
+"bprobe",
+"f8",
+[
+100
+],
+8
+]
+],
+"size": 808,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"probe2_": {
+"vars": [
+[
+"pfprobe",
+"f8",
+[
+100,
+30
+],
+0
+],
+[
+"vesprobe",
+"f8",
+[
+100,
+301
+],
+24000
+]
+],
+"size": 264800,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"probe4e_": {
+"vars": [
+[
+"bprgreene",
+"f8",
+[
+8385,
+100
+],
+0
+]
+],
+"size": 6708000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"probe5_": {
+"vars": [
+[
+"bprobep",
+"f8",
+[
+100
+],
+0
+]
+],
+"size": 800,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ge1_": {
+"vars": [
+[
+"b_tor",
+"f8",
+[
+65,
+129
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ge2_": {
+"vars": [
+[
+"kp",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ge3_": {
+"vars": [
+[
+"dmo",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ge4_": {
+"vars": [
+[
+"rmag_in",
+"f8",
+[],
+0
+],
+[
+"zmag_in",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ge5_": {
+"vars": [
+[
+"ksepa",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_keys1_": {
+"vars": [
+[
+"i_comp",
+"i4",
+[],
+0
+],
+[
+"i_ma",
+"i4",
+[],
+4
+],
+[
+"k_sh",
+"i4",
+[],
+8
+],
+[
+"k_force",
+"i4",
+[],
+12
+],
+[
+"k_magn",
+"i4",
+[],
+16
+]
+],
+"size": 20,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_keys2_": {
+"vars": [
+[
+"i_st",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_keys1_": {
+"vars": [
+[
+"time_svd",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"con_keys1_": {
+"vars": [
+[
+"k_dm0",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_avr1_": {
+"vars": [
+[
+"int_2000",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen1_": {
+"vars": [
+[
+"n_gen",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen2_": {
+"vars": [
+[
+"a1_gen",
+"f8",
+[
+301,
+301
+],
+0
+]
+],
+"size": 724808,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen3_": {
+"vars": [
+[
+"a_gen",
+"f8",
+[
+301,
+301
+],
+0
+]
+],
+"size": 724808,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen6_": {
+"vars": [
+[
+"d0",
+"f8",
+[
+301
+],
+0
+],
+[
+"d1",
+"f8",
+[
+301
+],
+2408
+],
+[
+"d2",
+"f8",
+[
+301
+],
+4816
+]
+],
+"size": 7224,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen7_": {
+"vars": [
+[
+"n_gen2",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen8_": {
+"vars": [
+[
+"b1_gen",
+"f8",
+[
+301,
+301
+],
+0
+]
+],
+"size": 724808,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"gen9_": {
+"vars": [
+[
+"index",
+"i4",
+[
+30
+],
+0
+]
+],
+"size": 120,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_con4_": {
+"vars": [
+[
+"vps",
+"f8",
+[
+26
+],
+0
+],
+[
+"kvert",
+"i4",
+[
+26
+],
+208
+]
+],
+"size": 312,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_con7_": {
+"vars": [
+[
+"volt_c",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"en9e_": {
+"vars": [
+[
+"volt",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont1_": {
+"vars": [
+[
+"r_r",
+"f8",
+[],
+0
+],
+[
+"r_l1",
+"f8",
+[],
+8
+],
+[
+"r_l2",
+"f8",
+[],
+16
+],
+[
+"r_3",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont2_": {
+"vars": [
+[
+"v_e",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont3_": {
+"vars": [
+[
+"tau_p",
+"f8",
+[],
+0
+],
+[
+"tau_i",
+"f8",
+[],
+8
+],
+[
+"tau_d",
+"f8",
+[],
+16
+],
+[
+"ecoil_gp",
+"f8",
+[],
+24
+],
+[
+"ecoil_gd",
+"f8",
+[],
+32
+],
+[
+"ecoil_gi",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont4_": {
+"vars": [
+[
+"e_inp",
+"f8",
+[],
+0
+],
+[
+"p_out",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont5_": {
+"vars": [
+[
+"v_out",
+"f8",
+[],
+0
+],
+[
+"vecoil",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont6_": {
+"vars": [
+[
+"key_time",
+"i4",
+[],
+0
+],
+[
+"int_read",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont7_": {
+"vars": [
+[
+"tt_ext",
+"f8",
+[],
+0
+],
+[
+"tay_ext",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont8_": {
+"vars": [
+[
+"key_con_ext",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont9_": {
+"vars": [
+[
+"g_r_p",
+"f8",
+[
+2
+],
+0
+],
+[
+"g_r_d",
+"f8",
+[
+2
+],
+16
+],
+[
+"g_r_i",
+"f8",
+[
+2
+],
+32
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont10_": {
+"vars": [
+[
+"g_z_p",
+"f8",
+[
+2
+],
+0
+],
+[
+"g_z_d",
+"f8",
+[
+2
+],
+16
+],
+[
+"g_z_i",
+"f8",
+[
+2
+],
+32
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont11_": {
+"vars": [
+[
+"z_vel",
+"f8",
+[],
+0
+],
+[
+"t_zvel",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont12_": {
+"vars": [
+[
+"r_vel",
+"f8",
+[],
+0
+],
+[
+"t_rvel",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont13_": {
+"vars": [
+[
+"ps_com",
+"f8",
+[
+30
+],
+0
+],
+[
+"ps_out",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont14_": {
+"vars": [
+[
+"volt_chop",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont15_": {
+"vars": [
+[
+"eps_com",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont16_": {
+"vars": [
+[
+"n_pcs",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_cont17_": {
+"vars": [
+[
+"fcom_pcs",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_new_halo1_": {
+"vars": [
+[
+"volt_tor",
+"f8",
+[
+310
+],
+0
+],
+[
+"volt_pol",
+"f8",
+[
+310
+],
+2480
+],
+[
+"q_eq",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_new_halo6_": {
+"vars": [
+[
+"u_h",
+"f8",
+[
+8385
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_new_halo8_": {
+"vars": [
+[
+"fsol",
+"f8",
+[],
+0
+],
+[
+"fsol0",
+"f8",
+[],
+8
+],
+[
+"alf_dis",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_new_halo10_": {
+"vars": [
+[
+"dpsi_ax",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_new_halo19_": {
+"vars": [
+[
+"cur_tor",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_d3d_1_": {
+"vars": [
+[
+"tpl_exp",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_d3d_2_": {
+"vars": [
+[
+"taup",
+"f8",
+[],
+0
+],
+[
+"v_offset",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_1_": {
+"vars": [
+[
+"bz_tot",
+"f8",
+[],
+0
+],
+[
+"bz_pf",
+"f8",
+[],
+8
+],
+[
+"bz_ves",
+"f8",
+[],
+16
+],
+[
+"bz_pl",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_2_": {
+"vars": [
+[
+"dbz_tot",
+"f8",
+[],
+0
+],
+[
+"dbz_pf",
+"f8",
+[],
+8
+],
+[
+"dbz_ves",
+"f8",
+[],
+16
+],
+[
+"dbz_pl",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_3_": {
+"vars": [
+[
+"f_index_br",
+"f8",
+[],
+0
+],
+[
+"f_index_pf",
+"f8",
+[],
+8
+],
+[
+"f_index_ves",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_4_": {
+"vars": [
+[
+"pf_volts",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_5_": {
+"vars": [
+[
+"c_pf_res",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_6_": {
+"vars": [
+[
+"key_volt6",
+"i4",
+[],
+0
+],
+[
+"key_volt7",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_smal_7_": {
+"vars": [
+[
+"bzz_pl",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_d3d_mike1_": {
+"vars": [
+[
+"pr",
+"f8",
+[
+45,
+44
+],
+0
+],
+[
+"pvm",
+"f8",
+[
+44,
+44
+],
+15840
+],
+[
+"pvr",
+"f8",
+[
+44,
+44
+],
+31328
+],
+[
+"pvv",
+"f8",
+[
+44,
+19
+],
+46816
+]
+],
+"size": 53504,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_d3d_mike2_": {
+"vars": [
+[
+"a1_mat",
+"f8",
+[
+44,
+44
+],
+0
+]
+],
+"size": 15488,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_d3d_mike3_": {
+"vars": [
+[
+"volt_mat",
+"f8",
+[
+19
+],
+0
+],
+[
+"t_cur",
+"f8",
+[
+45
+],
+152
+]
+],
+"size": 512,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_d3d_mike4_": {
+"vars": [
+[
+"t_vec",
+"f8",
+[
+44
+],
+0
+],
+[
+"t_vec0",
+"f8",
+[
+44
+],
+352
+]
+],
+"size": 704,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_verta1_": {
+"vars": [
+[
+"verta",
+"f8",
+[],
+0
+],
+[
+"vertb",
+"f8",
+[],
+8
+],
+[
+"delta",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ves1_": {
+"vars": [
+[
+"res_coef",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_polar1_": {
+"vars": [
+[
+"n_polar",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_jp_": {
+"vars": [
+[
+"f_jp",
+"f8",
+[
+8385
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_t_edge_": {
+"vars": [
+[
+"tec",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_turn_": {
+"vars": [
+[
+"pf_turns",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_wr_": {
+"vars": [
+[
+"i_wr",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_surface_": {
+"vars": [
+[
+"surface",
+"f8",
+[],
+0
+],
+[
+"volume",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_ffw_": {
+"vars": [
+[
+"u_ffw",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_delta_time_": {
+"vars": [
+[
+"delta_time",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_r_lh_": {
+"vars": [
+[
+"r_lh",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_rz_cur_": {
+"vars": [
+[
+"r_cur",
+"f8",
+[],
+0
+],
+[
+"z_cur",
+"f8",
+[],
+8
+],
+[
+"z_cur0",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_kavin_": {
+"vars": [
+[
+"u_1",
+"f8",
+[
+30
+],
+0
+],
+[
+"u_kd",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_tay_simul_": {
+"vars": [
+[
+"tay_simul",
+"f8",
+[],
+0
+],
+[
+"tt_1",
+"f8",
+[],
+8
+],
+[
+"tt_2",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_elong_ref_": {
+"vars": [
+[
+"elong_ref",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_pf_p_": {
+"vars": [
+[
+"pf_p",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_mario_filt_": {
+"vars": [
+[
+"state",
+"f8",
+[
+200
+],
+0
+],
+[
+"state_old",
+"f8",
+[
+200
+],
+1600
+]
+],
+"size": 3200,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_mario_filt1_": {
+"vars": [
+[
+"state_vert",
+"f8",
+[
+200
+],
+0
+],
+[
+"state_old_vert",
+"f8",
+[
+200
+],
+1600
+]
+],
+"size": 3200,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_int_2005_": {
+"vars": [
+[
+"int_2005",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_satur_": {
+"vars": [
+[
+"zvconverter",
+"f8",
+[
+30
+],
+0
+],
+[
+"zvresist",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_mario_ksepa_": {
+"vars": [
+[
+"ksepa_0",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_elong_": {
+"vars": [
+[
+"elong_sep",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_rref_": {
+"vars": [
+[
+"rref_0",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_b_": {
+"vars": [
+[
+"b_cs",
+"f8",
+[
+3
+],
+0
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_uli_": {
+"vars": [
+[
+"del_li",
+"f8",
+[],
+0
+],
+[
+"uli_p",
+"f8",
+[],
+8
+],
+[
+"ch_k",
+"f8",
+[],
+16
+],
+[
+"ulivel",
+"f8",
+[],
+24
+],
+[
+"pcchp0",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_pf_lim_": {
+"vars": [
+[
+"pf_lim",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_imp_": {
+"vars": [
+[
+"coef_imp",
+"f8",
+[],
+0
+],
+[
+"nz_imp",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_imp1_": {
+"vars": [
+[
+"coef_imp1",
+"f8",
+[],
+0
+],
+[
+"nz_imp1",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_imp2_": {
+"vars": [
+[
+"coef_imp2",
+"f8",
+[],
+0
+],
+[
+"nz_imp2",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_imp3_": {
+"vars": [
+[
+"coef_imp3",
+"f8",
+[],
+0
+],
+[
+"nz_imp3",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_imp4_": {
+"vars": [
+[
+"coef_imp4",
+"f8",
+[],
+0
+],
+[
+"nz_imp4",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_em_data_": {
+"vars": [
+[
+"force_r",
+"f8",
+[
+30
+],
+0
+],
+[
+"force_z",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_psi_av_": {
+"vars": [
+[
+"psipl_av",
+"f8",
+[],
+0
+],
+[
+"psiext_av",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_scen_data_": {
+"vars": [
+[
+"tt_h",
+"f8",
+[],
+0
+],
+[
+"betp_flat",
+"f8",
+[],
+8
+],
+[
+"coef_kessel_1",
+"f8",
+[],
+16
+],
+[
+"vs_start",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_001_": {
+"vars": [
+[
+"bpmax",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_002_": {
+"vars": [
+[
+"elong_p",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_003_": {
+"vars": [
+[
+"psi_pf",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_004_": {
+"vars": [
+[
+"key_lh",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_005_": {
+"vars": [
+[
+"tt_dw",
+"f8",
+[],
+0
+],
+[
+"s_plasma",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_006_": {
+"vars": [
+[
+"key_h_to_l",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_007_": {
+"vars": [
+[
+"tt_emo",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_008_": {
+"vars": [
+[
+"rsep2_gr",
+"f8",
+[],
+0
+],
+[
+"zsep2_gr",
+"f8",
+[],
+8
+],
+[
+"rsep2_l",
+"f8",
+[],
+16
+],
+[
+"zsep2_l",
+"f8",
+[],
+24
+],
+[
+"rsep2_r",
+"f8",
+[],
+32
+],
+[
+"zsep2_r",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_009_": {
+"vars": [
+[
+"p_sep_tot",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_010_": {
+"vars": [
+[
+"tt_errip",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_011_": {
+"vars": [
+[
+"n_pasc",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_012_": {
+"vars": [
+[
+"pion",
+"f8",
+[],
+0
+],
+[
+"palf",
+"f8",
+[],
+8
+],
+[
+"w_imp2",
+"f8",
+[],
+16
+],
+[
+"w_imp3",
+"f8",
+[],
+24
+],
+[
+"w_imp4",
+"f8",
+[],
+32
+],
+[
+"w_imp5",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_013_": {
+"vars": [
+[
+"w_imp",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_014_": {
+"vars": [
+[
+"dt_term_h",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_015_": {
+"vars": [
+[
+"dt_end",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_016_": {
+"vars": [
+[
+"tt_rampup",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_017_": {
+"vars": [
+[
+"w_fusion",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_018_": {
+"vars": [
+[
+"r_lh_new",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_019_": {
+"vars": [
+[
+"cip_min",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_015_imas_": {
+"vars": [
+[
+"sigma_jetto",
+"f8",
+[
+310
+],
+0
+],
+[
+"sigma_dina",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_016_imas_": {
+"vars": [
+[
+"xu_dist",
+"f8",
+[
+250
+],
+0
+],
+[
+"yu_dist",
+"f8",
+[
+250
+],
+2000
+]
+],
+"size": 4000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_vec1_": {
+"vars": [
+[
+"vec_br",
+"f8",
+[
+30
+],
+0
+],
+[
+"vec_bz",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_vec2_": {
+"vars": [
+[
+"ves_br",
+"f8",
+[
+301
+],
+0
+],
+[
+"ves_bz",
+"f8",
+[
+301
+],
+2408
+]
+],
+"size": 4816,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"abcdx_": {
+"vars": [
+[
+"x_c",
+"f8",
+[
+200
+],
+0
+],
+[
+"x0_c",
+"f8",
+[
+200
+],
+1600
+],
+[
+"gaps0",
+"f8",
+[
+200
+],
+3200
+],
+[
+"d_gaps",
+"f8",
+[
+200
+],
+4800
+]
+],
+"size": 6400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_map1_": {
+"vars": [
+[
+"x_map",
+"f8",
+[
+310,
+134
+],
+0
+],
+[
+"y_map",
+"f8",
+[
+310,
+134
+],
+332320
+]
+],
+"size": 664640,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_map2_": {
+"vars": [
+[
+"p_nor",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_map3_": {
+"vars": [
+[
+"k_map",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_map5_": {
+"vars": [
+[
+"e_pol",
+"f8",
+[
+310
+],
+0
+],
+[
+"dl_pol",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid1_": {
+"vars": [
+[
+"c1",
+"f8",
+[
+310
+],
+0
+],
+[
+"c2",
+"f8",
+[
+310
+],
+2480
+],
+[
+"c3",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid2_": {
+"vars": [
+[
+"vi",
+"f8",
+[
+310
+],
+0
+],
+[
+"spo",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid2_0_": {
+"vars": [
+[
+"vi0",
+"f8",
+[
+310
+],
+0
+],
+[
+"pfi0",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid2e_": {
+"vars": [
+[
+"vol",
+"f8",
+[
+310
+],
+0
+],
+[
+"spov",
+"f8",
+[
+310
+],
+2480
+],
+[
+"pcur",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid3_": {
+"vars": [
+[
+"gra1",
+"f8",
+[
+310
+],
+0
+],
+[
+"gra2",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid6_": {
+"vars": [
+[
+"bp_0",
+"f8",
+[
+310
+],
+0
+],
+[
+"a_m",
+"f8",
+[
+310
+],
+2480
+],
+[
+"r_m",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"mid7_": {
+"vars": [
+[
+"bsq",
+"f8",
+[
+310
+],
+0
+],
+[
+"bsqi",
+"f8",
+[
+310
+],
+2480
+],
+[
+"fasp",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_mit_r1_": {
+"vars": [
+[
+"heli",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_mit_r2_": {
+"vars": [
+[
+"t_beta",
+"f8",
+[],
+0
+],
+[
+"alf_beta",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_mit_r3_": {
+"vars": [
+[
+"t_li",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fwt_": {
+"vars": [
+[
+"fwtp",
+"f8",
+[
+50
+],
+0
+],
+[
+"fwtb",
+"f8",
+[
+100
+],
+400
+]
+],
+"size": 1200,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"fwt_coef1_": {
+"vars": [
+[
+"time_dis",
+"f8",
+[],
+0
+],
+[
+"alf_loop",
+"f8",
+[
+50
+],
+8
+],
+[
+"alf_probe",
+"f8",
+[
+100
+],
+408
+]
+],
+"size": 1208,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"svd1_": {
+"vars": [
+[
+"psloop_e",
+"f8",
+[
+50
+],
+0
+],
+[
+"bprobe_e",
+"f8",
+[
+100
+],
+400
+]
+],
+"size": 1200,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"svd2_": {
+"vars": [
+[
+"pf_e",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_1_": {
+"vars": [
+[
+"g_loop",
+"f8",
+[
+50,
+300
+],
+0
+],
+[
+"g_probe",
+"f8",
+[
+100,
+300
+],
+120000
+]
+],
+"size": 360000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_2_": {
+"vars": [
+[
+"tok_fil",
+"f8",
+[
+300
+],
+0
+]
+],
+"size": 2400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_3_": {
+"vars": [
+[
+"r_fil",
+"f8",
+[
+300
+],
+0
+],
+[
+"z_fil",
+"f8",
+[
+300
+],
+2400
+]
+],
+"size": 4800,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_4_": {
+"vars": [
+[
+"n_fil",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_5_": {
+"vars": [
+[
+"ind_fil",
+"i4",
+[
+8385
+],
+0
+]
+],
+"size": 33540,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_6_": {
+"vars": [
+[
+"psi_min",
+"f8",
+[],
+0
+],
+[
+"psi_max",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_7_": {
+"vars": [
+[
+"chi_sqr",
+"f8",
+[],
+0
+],
+[
+"chi_ps",
+"f8",
+[],
+8
+],
+[
+"chi_bp",
+"f8",
+[],
+16
+],
+[
+"chi_pf",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_8_": {
+"vars": [
+[
+"ves_coef",
+"f8",
+[],
+0
+],
+[
+"tpl_coef",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_9_": {
+"vars": [
+[
+"seps_fil",
+"f8",
+[
+300
+],
+0
+]
+],
+"size": 2400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_10_": {
+"vars": [
+[
+"plasma_coef",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_11_": {
+"vars": [
+[
+"i_shot",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_12_": {
+"vars": [
+[
+"gr_fil",
+"f8",
+[
+8385,
+300
+],
+0
+]
+],
+"size": 20124000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_13_": {
+"vars": [
+[
+"ds_fil",
+"f8",
+[
+300
+],
+0
+]
+],
+"size": 2400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_14_": {
+"vars": [
+[
+"niter",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_15_": {
+"vars": [
+[
+"psi_pp",
+"f8",
+[
+300
+],
+0
+],
+[
+"psi_pff",
+"f8",
+[
+300
+],
+2400
+]
+],
+"size": 4800,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_16_": {
+"vars": [
+[
+"n_pp",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_17_": {
+"vars": [
+[
+"eu_fil",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_18_": {
+"vars": [
+[
+"x_b",
+"f8",
+[
+134
+],
+0
+],
+[
+"y_b",
+"f8",
+[
+134
+],
+1072
+]
+],
+"size": 2144,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_19_": {
+"vars": [
+[
+"n_rad_old",
+"i4",
+[],
+0
+],
+[
+"n_tet",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"efil_20_": {
+"vars": [
+[
+"i_beta",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_1_": {
+"vars": [
+[
+"gr_f",
+"f8",
+[
+8385,
+50
+],
+0
+],
+[
+"al_f",
+"f8",
+[
+50
+],
+3354000
+]
+],
+"size": 3354400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_2_": {
+"vars": [
+[
+"a_loop",
+"f8",
+[
+50,
+50
+],
+0
+],
+[
+"a_probe",
+"f8",
+[
+100,
+50
+],
+20000
+]
+],
+"size": 60000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_3_": {
+"vars": [
+[
+"tok_f",
+"f8",
+[
+50
+],
+0
+]
+],
+"size": 400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_4_": {
+"vars": [
+[
+"n_cur",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_5_": {
+"vars": [
+[
+"alf_end",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_6_": {
+"vars": [
+[
+"num_shot",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_7_": {
+"vars": [
+[
+"niter_max",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ef_8_": {
+"vars": [
+[
+"pl_sqr",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_svd1_": {
+"vars": [
+[
+"chi",
+"f8",
+[
+1000
+],
+0
+]
+],
+"size": 8000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves_ef_1_": {
+"vars": [
+[
+"ves_loop",
+"f8",
+[
+50,
+30
+],
+0
+],
+[
+"ves_probe",
+"f8",
+[
+100,
+30
+],
+12000
+]
+],
+"size": 36000,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves_ef_2_": {
+"vars": [
+[
+"tok_ves",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves_ef_3_": {
+"vars": [
+[
+"n_ves",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves_ef_4_": {
+"vars": [
+[
+"ind_ves",
+"i4",
+[
+301
+],
+0
+]
+],
+"size": 1204,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves_ef_5_": {
+"vars": [
+[
+"ves_vec",
+"f8",
+[
+301,
+30
+],
+0
+]
+],
+"size": 72240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"ves_ef_6_": {
+"vars": [
+[
+"ves_curr",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_wrk1_": {
+"vars": [
+[
+"wrk",
+"f8",
+[
+8385
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_pet1_": {
+"vars": [
+[
+"coef_pet",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_pet2_": {
+"vars": [
+[
+"ui",
+"f8",
+[
+65,
+129
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_pet3_": {
+"vars": [
+[
+"rwork",
+"f8",
+[
+388
+],
+0
+],
+[
+"zwork",
+"f8",
+[
+388
+],
+3104
+]
+],
+"size": 6208,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_pet4_": {
+"vars": [
+[
+"ind",
+"i4",
+[
+388
+],
+0
+]
+],
+"size": 1552,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_bound1_": {
+"vars": [
+[
+"x_bb",
+"f8",
+[
+388
+],
+0
+],
+[
+"y_bb",
+"f8",
+[
+388
+],
+3104
+],
+[
+"c_bb",
+"f8",
+[
+388
+],
+6208
+]
+],
+"size": 9312,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_bound2_": {
+"vars": [
+[
+"green_b",
+"f8",
+[
+384,
+384
+],
+0
+],
+[
+"green_ves",
+"f8",
+[
+115584
+],
+1179648
+]
+],
+"size": 2104320,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_bound3_": {
+"vars": [
+[
+"g",
+"f8",
+[
+65,
+129
+],
+0
+],
+[
+"dgdn",
+"f8",
+[
+388
+],
+67080
+],
+[
+"psi_bound",
+"f8",
+[
+388
+],
+70184
+]
+],
+"size": 73288,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_bound4_": {
+"vars": [
+[
+"i_bound",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_rz_tok_": {
+"vars": [
+[
+"r_tok",
+"f8",
+[],
+0
+],
+[
+"z_tok",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_rz_tok1_": {
+"vars": [
+[
+"r_tok0",
+"f8",
+[],
+0
+],
+[
+"z_tok0",
+"f8",
+[],
+8
+],
+[
+"zvel_tok",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ramp1_": {
+"vars": [
+[
+"del_ramp",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ramp2_": {
+"vars": [
+[
+"rsep2",
+"f8",
+[],
+0
+],
+[
+"zsep2",
+"f8",
+[],
+8
+],
+[
+"psep2",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sep_points_": {
+"vars": [
+[
+"n_sep",
+"i4",
+[],
+0
+],
+[
+"x_sep",
+"f8",
+[
+1500
+],
+8
+],
+[
+"y_sep",
+"f8",
+[
+1500
+],
+12008
+]
+],
+"size": 24008,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"sep_points2_": {
+"vars": [
+[
+"n_sep2",
+"i4",
+[],
+0
+],
+[
+"x_sep2",
+"f8",
+[
+1500
+],
+8
+],
+[
+"y_sep2",
+"f8",
+[
+1500
+],
+12008
+]
+],
+"size": 24008,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener1_": {
+"vars": [
+[
+"tene_e",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener2_": {
+"vars": [
+[
+"ro_bar",
+"f8",
+[],
+0
+],
+[
+"alf_bar",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener3_": {
+"vars": [
+[
+"diff_ext",
+"f8",
+[
+310
+],
+0
+],
+[
+"dxe_ext",
+"f8",
+[
+310
+],
+2480
+],
+[
+"dxq_ext",
+"f8",
+[
+310
+],
+4960
+],
+[
+"ajb_ext",
+"f8",
+[
+310
+],
+7440
+],
+[
+"psin_ext",
+"f8",
+[
+310
+],
+9920
+],
+[
+"vd_ext",
+"f8",
+[
+310
+],
+12400
+]
+],
+"size": 14880,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener4_": {
+"vars": [
+[
+"key_ext",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener5_": {
+"vars": [
+[
+"tene",
+"f8",
+[],
+0
+],
+[
+"ptot_dop",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener6_": {
+"vars": [
+[
+"vd_bound",
+"f8",
+[],
+0
+],
+[
+"v_ext",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener7_": {
+"vars": [
+[
+"ext_transp",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener8_": {
+"vars": [
+[
+"x_e_neo",
+"f8",
+[
+310
+],
+0
+],
+[
+"x_i_neo",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener9_": {
+"vars": [
+[
+"ft",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener10_": {
+"vars": [
+[
+"power_el",
+"f8",
+[],
+0
+],
+[
+"pow_el",
+"f8",
+[],
+8
+],
+[
+"ro_el",
+"f8",
+[],
+16
+],
+[
+"del_el",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener11_": {
+"vars": [
+[
+"power_ion",
+"f8",
+[],
+0
+],
+[
+"pow_ion",
+"f8",
+[],
+8
+],
+[
+"ro_ion",
+"f8",
+[],
+16
+],
+[
+"del_ion",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener12_": {
+"vars": [
+[
+"p_e",
+"f8",
+[
+310
+],
+0
+],
+[
+"p_i",
+"f8",
+[
+310
+],
+2480
+],
+[
+"aj_cd",
+"f8",
+[
+310
+],
+4960
+],
+[
+"pne_ext",
+"f8",
+[
+310
+],
+7440
+]
+],
+"size": 9920,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener13_": {
+"vars": [
+[
+"te_ext",
+"f8",
+[
+310
+],
+0
+],
+[
+"ti_ext",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener14_": {
+"vars": [
+[
+"sigma_ext",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener15_": {
+"vars": [
+[
+"p_ext",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener16_": {
+"vars": [
+[
+"qe0_ext",
+"f8",
+[
+310
+],
+0
+],
+[
+"qq0_ext",
+"f8",
+[
+310
+],
+2480
+],
+[
+"del_ext",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ener17_": {
+"vars": [
+[
+"sigk_ext",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"pol6_add1_": {
+"vars": [
+[
+"ppx1",
+"f8",
+[
+310
+],
+0
+],
+[
+"pffx1",
+"f8",
+[
+310
+],
+2480
+],
+[
+"ppx2",
+"f8",
+[
+310
+],
+4960
+],
+[
+"pffx2",
+"f8",
+[
+310
+],
+7440
+]
+],
+"size": 9920,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ae3_": {
+"vars": [
+[
+"sp_p",
+"f8",
+[],
+0
+],
+[
+"sp_p0",
+"f8",
+[],
+8
+],
+[
+"r_avr",
+"f8",
+[],
+16
+],
+[
+"d_aev",
+"f8",
+[],
+24
+],
+[
+"d_enae",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ae4_": {
+"vars": [
+[
+"paj",
+"f8",
+[
+310
+],
+0
+],
+[
+"paj0",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_run1_": {
+"vars": [
+[
+"e_par",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_run2_": {
+"vars": [
+[
+"cur_ohm",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_run3_": {
+"vars": [
+[
+"qdg_ohm",
+"f8",
+[
+310
+],
+0
+],
+[
+"qdg_crit",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_run4_": {
+"vars": [
+[
+"pne_psi",
+"f8",
+[
+310
+],
+0
+],
+[
+"te0_psi",
+"f8",
+[
+310
+],
+2480
+],
+[
+"zeff_psi",
+"f8",
+[
+310
+],
+4960
+],
+[
+"ajae_psi",
+"f8",
+[
+310
+],
+7440
+],
+[
+"e_par_psi",
+"f8",
+[
+310
+],
+9920
+],
+[
+"tok1_psi",
+"f8",
+[
+310
+],
+12400
+],
+[
+"ro_psi",
+"f8",
+[
+310
+],
+14880
+]
+],
+"size": 17360,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp_out4_": {
+"vars": [
+[
+"qe0_av_prim",
+"f8",
+[],
+0
+],
+[
+"qe0_av_plas",
+"f8",
+[],
+8
+],
+[
+"pd0_av",
+"f8",
+[],
+16
+],
+[
+"pt0_av",
+"f8",
+[],
+24
+],
+[
+"pn_av",
+"f8",
+[],
+32
+],
+[
+"pn1_av",
+"f8",
+[],
+40
+],
+[
+"pn0_av",
+"f8",
+[],
+48
+],
+[
+"ppr_imp_av",
+"f8",
+[],
+56
+]
+],
+"size": 64,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp_out5_": {
+"vars": [
+[
+"pn0_av_imp",
+"f8",
+[],
+0
+],
+[
+"vt0_imp",
+"f8",
+[],
+8
+],
+[
+"prog_n0_imp",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"v_com7_": {
+"vars": [
+[
+"pne_vic",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_grib1_": {
+"vars": [
+[
+"u_nor",
+"f8",
+[
+65,
+129
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp_out3_": {
+"vars": [
+[
+"ratio_imp",
+"f8",
+[],
+0
+],
+[
+"ratio_imp2",
+"f8",
+[],
+8
+],
+[
+"gamma_z",
+"f8",
+[],
+16
+],
+[
+"gamma_z2",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_add1_": {
+"vars": [
+[
+"omg_ppx",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_new_halo13_": {
+"vars": [
+[
+"i_e",
+"i4",
+[
+8385
+],
+0
+]
+],
+"size": 33540,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech0_": {
+"vars": [
+[
+"i_ech",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech1_": {
+"vars": [
+[
+"power_ech1",
+"f8",
+[],
+0
+],
+[
+"tpl_ech1",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech2_": {
+"vars": [
+[
+"aj0_ech1",
+"f8",
+[
+310
+],
+0
+],
+[
+"sb_ech1",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech3_": {
+"vars": [
+[
+"power_ech2",
+"f8",
+[],
+0
+],
+[
+"tpl_ech2",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech4_": {
+"vars": [
+[
+"aj0_ech2",
+"f8",
+[
+310
+],
+0
+],
+[
+"sb_ech2",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech5_": {
+"vars": [
+[
+"power_ech",
+"f8",
+[],
+0
+],
+[
+"tpl_ech",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech6_": {
+"vars": [
+[
+"aj0_ech",
+"f8",
+[
+310
+],
+0
+],
+[
+"sb_ech",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech7_": {
+"vars": [
+[
+"p_e1",
+"f8",
+[],
+0
+],
+[
+"r_e1",
+"f8",
+[],
+8
+],
+[
+"z_e1",
+"f8",
+[],
+16
+],
+[
+"dz_e1",
+"f8",
+[],
+24
+],
+[
+"dr_e1",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech8_": {
+"vars": [
+[
+"p_e2",
+"f8",
+[
+10
+],
+0
+],
+[
+"r_e2",
+"f8",
+[
+10
+],
+80
+],
+[
+"z_e2",
+"f8",
+[
+10
+],
+160
+],
+[
+"dz_e2",
+"f8",
+[
+10
+],
+240
+],
+[
+"dr_e2",
+"f8",
+[
+10
+],
+320
+]
+],
+"size": 400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech9_": {
+"vars": [
+[
+"key_ech",
+"i4",
+[],
+0
+],
+[
+"k_bu",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech10_": {
+"vars": [
+[
+"ro_ech",
+"f8",
+[],
+0
+],
+[
+"del_ech",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech11_": {
+"vars": [
+[
+"num_ech",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech12_": {
+"vars": [
+[
+"power_ech3",
+"f8",
+[],
+0
+],
+[
+"tpl_ech3",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech13_": {
+"vars": [
+[
+"aj0_ech3",
+"f8",
+[
+310
+],
+0
+],
+[
+"sb_ech3",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech14_": {
+"vars": [
+[
+"c_e2",
+"f8",
+[
+10
+],
+0
+]
+],
+"size": 80,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech15_": {
+"vars": [
+[
+"del_ech0",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech16_": {
+"vars": [
+[
+"aj0_ech_1",
+"f8",
+[
+310
+],
+0
+],
+[
+"sb_ech_1",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ech17_": {
+"vars": [
+[
+"tpl_ech_1",
+"f8",
+[],
+0
+],
+[
+"power_ech_1",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp1_": {
+"vars": [
+[
+"sel",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp2_": {
+"vars": [
+[
+"q_loss",
+"f8",
+[
+310
+],
+0
+],
+[
+"q_rad",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp3_": {
+"vars": [
+[
+"tt1",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp4_": {
+"vars": [
+[
+"alf_n",
+"f8",
+[],
+0
+],
+[
+"tay_lo",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp5_": {
+"vars": [
+[
+"tempe",
+"f8",
+[
+310
+],
+0
+],
+[
+"tempi",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_br4_": {
+"vars": [
+[
+"wdh",
+"f8",
+[],
+0
+],
+[
+"p_oh",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp_out1_": {
+"vars": [
+[
+"dens_imp_neut",
+"f8",
+[
+10
+],
+0
+]
+],
+"size": 80,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imp_out2_": {
+"vars": [
+[
+"qlos_e",
+"f8",
+[],
+0
+],
+[
+"qlos_imp",
+"f8",
+[],
+8
+],
+[
+"qloss_ion",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_tab1_": {
+"vars": [
+[
+"pstab",
+"f8",
+[
+310
+],
+0
+],
+[
+"pptab",
+"f8",
+[
+310
+],
+2480
+],
+[
+"fptab",
+"f8",
+[
+310
+],
+4960
+],
+[
+"qtab",
+"f8",
+[
+310
+],
+7440
+]
+],
+"size": 9920,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_tab2_": {
+"vars": [
+[
+"nutab",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_tab3_": {
+"vars": [
+[
+"pptab0",
+"f8",
+[
+310
+],
+0
+],
+[
+"fptab0",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"vic_1_": {
+"vars": [
+[
+"uact",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ktm_1_": {
+"vars": [
+[
+"vs_bound",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_ktm_2_": {
+"vars": [
+[
+"vs_res",
+"f8",
+[],
+0
+],
+[
+"vs_ext",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"graf1_": {
+"vars": [
+[
+"tri",
+"f8",
+[],
+0
+],
+[
+"tri_up",
+"f8",
+[],
+8
+],
+[
+"tri_dw",
+"f8",
+[],
+16
+],
+[
+"el_up",
+"f8",
+[],
+24
+],
+[
+"el_dw",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_grib2_": {
+"vars": [
+[
+"rp1",
+"f8",
+[],
+0
+],
+[
+"zp1",
+"f8",
+[],
+8
+],
+[
+"dist1",
+"f8",
+[],
+16
+],
+[
+"rp2",
+"f8",
+[],
+24
+],
+[
+"zp2",
+"f8",
+[],
+32
+],
+[
+"dist2",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imas1_": {
+"vars": [
+[
+"dxe0",
+"f8",
+[
+310
+],
+0
+],
+[
+"dxq0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"ajb0",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_imas2_": {
+"vars": [
+[
+"pd0_p",
+"f8",
+[],
+0
+],
+[
+"pt0_p",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_tran1_": {
+"vars": [
+[
+"te0_tran",
+"f8",
+[
+310
+],
+0
+],
+[
+"tq0_tran",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_tran3_": {
+"vars": [
+[
+"pd0_tran",
+"f8",
+[
+310
+],
+0
+],
+[
+"pt0_tran",
+"f8",
+[
+310
+],
+2480
+],
+[
+"pne_tran",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_tran4_": {
+"vars": [
+[
+"ajb_tran",
+"f8",
+[
+310
+],
+0
+],
+[
+"sigk_tran",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj0_": {
+"vars": [
+[
+"i_beam",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj2_": {
+"vars": [
+[
+"klz0",
+"i4",
+[],
+0
+],
+[
+"z_0",
+"f8",
+[],
+8
+],
+[
+"ab",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj3_": {
+"vars": [
+[
+"t_inj",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj4_": {
+"vars": [
+[
+"aj0_b",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj5_": {
+"vars": [
+[
+"b_shape",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj6_": {
+"vars": [
+[
+"pn_beam",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj7_": {
+"vars": [
+[
+"p_b_par",
+"f8",
+[
+310
+],
+0
+],
+[
+"p_b_per",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj8_": {
+"vars": [
+[
+"r_py",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj9_": {
+"vars": [
+[
+"i_null",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj10_": {
+"vars": [
+[
+"tpl_beam",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj11_": {
+"vars": [
+[
+"s_beam",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"inj12_": {
+"vars": [
+[
+"eee2",
+"f8",
+[],
+0
+],
+[
+"sb2",
+"f8",
+[
+310
+],
+8
+],
+[
+"s_beam2",
+"f8",
+[
+310
+],
+2488
+]
+],
+"size": 4968,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"maksim_03_": {
+"vars": [
+[
+"wr",
+"f8",
+[
+150
+],
+0
+],
+[
+"wr_imas",
+"f8",
+[
+150
+],
+1200
+]
+],
+"size": 2400,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"maksim_04_": {
+"vars": [
+[
+"s_surf",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"maksim_05_": {
+"vars": [
+[
+"s_bound",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_teit_98_": {
+"vars": [
+[
+"teit_98",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"bohm_": {
+"vars": [
+[
+"he_bgb",
+"f8",
+[
+310
+],
+0
+],
+[
+"xi_bgb",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/Bohm_gyroBohm_L.f"
+},
+"c_data_in_time2_": {
+"vars": [
+[
+"i_c_data",
+"i4",
+[],
+0
+],
+[
+"i_c_data1",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/a_dina.f"
+},
+"c_tran2_": {
+"vars": [
+[
+"k_ener_ext",
+"i4",
+[],
+0
+],
+[
+"k_dens_ext",
+"i4",
+[],
+4
+],
+[
+"k_ajb_ext",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/a_dina.f"
+},
+"c_imas_is_": {
+"vars": [
+[
+"ih_imas",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/a_dina.f"
+},
+"c_kpr_": {
+"vars": [
+[
+"kpr_c",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/a_dina.f"
+},
+"c_tran_times_": {
+"vars": [
+[
+"tt_dina_c",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/a_dina.f"
+},
+"c_tt_kavin_": {
+"vars": [
+[
+"tt_kavin_c",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/a_dina.f"
+},
+"pol5e_": {
+"vars": [
+[
+"um1",
+"f8",
+[],
+0
+],
+[
+"vm1",
+"f8",
+[],
+8
+],
+[
+"um2",
+"f8",
+[],
+16
+],
+[
+"vm2",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/add.f"
+},
+"dfm7e_": {
+"vars": [
+[
+"bt0_0",
+"f8",
+[],
+0
+],
+[
+"f_na",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/add.f"
+},
+"halo9_": {
+"vars": [
+[
+"fluxt",
+"f8",
+[],
+0
+],
+[
+"fluxt0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/add.f"
+},
+"halo9e_": {
+"vars": [
+[
+"dfmax_h",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/add.f"
+},
+"halo11_": {
+"vars": [
+[
+"fmaxv",
+"f8",
+[],
+0
+],
+[
+"fmaxv0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/add.f"
+},
+"efit0_": {
+"vars": [
+[
+"kefit",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/add.f"
+},
+"efit1_": {
+"vars": [
+[
+"alfax",
+"f8",
+[
+2
+],
+0
+],
+[
+"betax",
+"f8",
+[
+2
+],
+16
+]
+],
+"size": 32,
+"src": "src/scenario/add.f"
+},
+"efit2_": {
+"vars": [
+[
+"alfa0",
+"f8",
+[],
+0
+],
+[
+"beta",
+"f8",
+[],
+8
+],
+[
+"alfa1",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/add.f"
+},
+"efit3_": {
+"vars": [
+[
+"pw_1",
+"f8",
+[],
+0
+],
+[
+"pw_2",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/add.f"
+},
+"p1_": {
+"vars": [
+[
+"r1zp1",
+"f8",
+[],
+0
+],
+[
+"r1zp2",
+"f8",
+[],
+8
+],
+[
+"r2zp1",
+"f8",
+[],
+16
+],
+[
+"r2zp2",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/bpol3.f"
+},
+"ng_igr_": {
+"vars": [
+[
+"ng",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/break_new.f"
+},
+"c_neut1_": {
+"vars": [
+[
+"p_n0",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/break_new.f"
+},
+"c_init_c6_": {
+"vars": [
+[
+"p_c6",
+"f8",
+[],
+0
+],
+[
+"t_e_c6",
+"f8",
+[],
+8
+],
+[
+"t_i_c6",
+"f8",
+[],
+16
+],
+[
+"gam_c6",
+"f8",
+[],
+24
+],
+[
+"g_gain_c6",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/break_new.f"
+},
+"c_break_geom_c14_": {
+"vars": [
+[
+"r_ves_c14",
+"f8",
+[],
+0
+],
+[
+"a_ves_c14",
+"f8",
+[],
+8
+],
+[
+"e_ves_c14",
+"f8",
+[],
+16
+],
+[
+"psi_n_c14",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/break_new.f"
+},
+"c_sauter_resistivity_": {
+"vars": [
+[
+"k_sauter_resistivity",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/break_new.f"
+},
+"c_sauter_params_": {
+"vars": [
+[
+"sauter_f_min",
+"f8",
+[],
+0
+],
+[
+"sauter_f_max",
+"f8",
+[],
+8
+],
+[
+"sauter_eps_max",
+"f8",
+[],
+16
+],
+[
+"sauter_ft_max",
+"f8",
+[],
+24
+],
+[
+"sauter_lnl_min",
+"f8",
+[],
+32
+],
+[
+"sauter_lnl_max",
+"f8",
+[],
+40
+],
+[
+"sauter_q_min",
+"f8",
+[],
+48
+],
+[
+"sauter_r_min",
+"f8",
+[],
+56
+],
+[
+"sauter_alpha_1d",
+"f8",
+[],
+64
+],
+[
+"sauter_keep_radial",
+"f8",
+[],
+72
+],
+[
+"sauter_start_ms",
+"f8",
+[],
+80
+],
+[
+"sauter_ramp_ms",
+"f8",
+[],
+88
+]
+],
+"size": 96,
+"src": "src/scenario/break_new.f"
+},
+"c_sauter_diag_vals_": {
+"vars": [
+[
+"sd_te",
+"f8",
+[],
+0
+],
+[
+"sd_ne",
+"f8",
+[],
+8
+],
+[
+"sd_zeff_in",
+"f8",
+[],
+16
+],
+[
+"sd_zeff",
+"f8",
+[],
+24
+],
+[
+"sd_zeff_hit",
+"f8",
+[],
+32
+],
+[
+"sd_q_in",
+"f8",
+[],
+40
+],
+[
+"sd_q",
+"f8",
+[],
+48
+],
+[
+"sd_q_hit",
+"f8",
+[],
+56
+],
+[
+"sd_r_in",
+"f8",
+[],
+64
+],
+[
+"sd_r",
+"f8",
+[],
+72
+],
+[
+"sd_r_hit",
+"f8",
+[],
+80
+],
+[
+"sd_eps_in",
+"f8",
+[],
+88
+],
+[
+"sd_eps",
+"f8",
+[],
+96
+],
+[
+"sd_eps_hit",
+"f8",
+[],
+104
+],
+[
+"sd_lnl_raw",
+"f8",
+[],
+112
+],
+[
+"sd_lnl",
+"f8",
+[],
+120
+],
+[
+"sd_lnl_hit",
+"f8",
+[],
+128
+],
+[
+"sd_ft_raw",
+"f8",
+[],
+136
+],
+[
+"sd_ft",
+"f8",
+[],
+144
+],
+[
+"sd_ft_hit",
+"f8",
+[],
+152
+],
+[
+"sd_nu",
+"f8",
+[],
+160
+],
+[
+"sd_ft33",
+"f8",
+[],
+168
+],
+[
+"sd_f_raw",
+"f8",
+[],
+176
+],
+[
+"sd_f",
+"f8",
+[],
+184
+],
+[
+"sd_f_hit",
+"f8",
+[],
+192
+]
+],
+"size": 200,
+"src": "src/scenario/break_new.f"
+},
+"igr1_": {
+"vars": [
+[
+"ygr",
+"f8",
+[
+300,
+100
+],
+0
+],
+[
+"tgr",
+"f8",
+[
+100
+],
+240000
+],
+[
+"igr",
+"i4",
+[],
+240800
+]
+],
+"size": 240808,
+"src": "src/scenario/break_new.f"
+},
+"ng_igr1_": {
+"vars": [
+[
+"ng",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/break_new.f"
+},
+"c_te_av_": {
+"vars": [
+[
+"te_av",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/break_new.f"
+},
+"c_s_plas_": {
+"vars": [
+[
+"s_plas",
+"f8",
+[],
+0
+],
+[
+"alfa2_avr",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/break_new.f"
+},
+"c_s_plas1_": {
+"vars": [
+[
+"alf_b",
+"f8",
+[],
+0
+],
+[
+"bet_b",
+"f8",
+[],
+8
+],
+[
+"x1_b",
+"f8",
+[],
+16
+],
+[
+"dm_b",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/break_new.f"
+},
+"c_ech_c2_": {
+"vars": [
+[
+"t_t_c2",
+"f8",
+[
+40000
+],
+0
+],
+[
+"udd_sol_t_c2",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c2",
+"i4",
+[],
+640000
+]
+],
+"size": 640008,
+"src": "src/scenario/break_new.f"
+},
+"con3_": {
+"vars": [
+[
+"i_pf",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/brz.f"
+},
+"con6_": {
+"vars": [
+[
+"ind_r",
+"i4",
+[
+2
+],
+0
+],
+[
+"ind_z",
+"i4",
+[
+2
+],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/brz.f"
+},
+"fluxc8_": {
+"vars": [
+[
+"work",
+"f8",
+[
+8385
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/brz.f"
+},
+"bunemn_": {
+"vars": [
+[
+"m",
+"i4",
+[],
+0
+],
+[
+"n",
+"i4",
+[],
+4
+],
+[
+"s",
+"f8",
+[],
+8
+],
+[
+"shift",
+"f8",
+[],
+16
+],
+[
+"dr",
+"f8",
+[],
+24
+],
+[
+"dz",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/bunema.f"
+},
+"loop4_": {
+"vars": [
+[
+"psloopg",
+"f8",
+[
+50
+],
+0
+],
+[
+"psloopg0",
+"f8",
+[
+50
+],
+400
+]
+],
+"size": 800,
+"src": "src/scenario/camloop.f"
+},
+"ves2e_": {
+"vars": [
+[
+"dl",
+"f8",
+[
+301
+],
+0
+],
+[
+"hl",
+"f8",
+[
+301
+],
+2408
+]
+],
+"size": 4816,
+"src": "src/scenario/camloop.f"
+},
+"pf4_": {
+"vars": [
+[
+"rvert",
+"f8",
+[
+30
+],
+0
+],
+[
+"svert",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/camloop.f"
+},
+"pf9_": {
+"vars": [
+[
+"zvert",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/camloop.f"
+},
+"pf3_": {
+"vars": [
+[
+"nmx",
+"i4",
+[
+30
+],
+0
+],
+[
+"turn",
+"f8",
+[
+30
+],
+120
+]
+],
+"size": 360,
+"src": "src/scenario/camloop.f"
+},
+"c_scr_data_c1_": {
+"vars": [
+[
+"pf_c1",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/camloop.f"
+},
+"comind_": {
+"vars": [
+[
+"ni",
+"i4",
+[],
+0
+],
+[
+"nj",
+"i4",
+[],
+4
+],
+[
+"ni1",
+"i4",
+[],
+8
+],
+[
+"nj1",
+"i4",
+[],
+12
+],
+[
+"ni2",
+"i4",
+[],
+16
+],
+[
+"nj2",
+"i4",
+[],
+20
+],
+[
+"nbnd",
+"i4",
+[],
+24
+],
+[
+"nkin",
+"i4",
+[],
+28
+],
+[
+"nkout",
+"i4",
+[],
+32
+]
+],
+"size": 36,
+"src": "src/scenario/com_mat.inc"
+},
+"rtable_": {
+"vars": [
+[
+"rtza",
+"f8",
+[
+7
+],
+0
+],
+[
+"rtzn",
+"f8",
+[
+7
+],
+56
+],
+[
+"rtza2",
+"f8",
+[
+7
+],
+112
+],
+[
+"rtt",
+"f8",
+[
+41
+],
+168
+],
+[
+"rtn",
+"f8",
+[
+17
+],
+496
+],
+[
+"rtlt",
+"f8",
+[
+41
+],
+632
+],
+[
+"rtln",
+"f8",
+[
+17
+],
+960
+],
+[
+"rtlsa",
+"f8",
+[
+41,
+17,
+7
+],
+1096
+],
+[
+"rtlra",
+"f8",
+[
+41,
+17,
+7
+],
+40128
+],
+[
+"rtlqa",
+"f8",
+[
+41,
+17,
+7
+],
+79160
+],
+[
+"rtlcx",
+"f8",
+[
+41,
+17,
+7
+],
+118192
+]
+],
+"size": 157224,
+"src": "src/scenario/comm_i.inc"
+},
+"idi_": {
+"vars": [
+[
+"irtnt",
+"i4",
+[],
+0
+],
+[
+"irtnn",
+"i4",
+[],
+4
+],
+[
+"irtns",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/comm_i.inc"
+},
+"rtable_h_": {
+"vars": [
+[
+"wsveh",
+"f8",
+[
+60,
+15
+],
+0
+],
+[
+"wsveh0",
+"f8",
+[
+60,
+15
+],
+7200
+],
+[
+"welms1",
+"f8",
+[
+60,
+15
+],
+14400
+],
+[
+"welms2",
+"f8",
+[
+60,
+15
+],
+21600
+],
+[
+"dkpt",
+"f8",
+[
+15
+],
+28800
+],
+[
+"ekpt",
+"f8",
+[
+60
+],
+28920
+],
+[
+"delekpt",
+"f8",
+[],
+29400
+],
+[
+"deldkpt",
+"f8",
+[],
+29408
+],
+[
+"rldmin",
+"f8",
+[],
+29416
+],
+[
+"rldmax",
+"f8",
+[],
+29424
+],
+[
+"rlemin",
+"f8",
+[],
+29432
+],
+[
+"rlemax",
+"f8",
+[],
+29440
+],
+[
+"mpd",
+"i4",
+[],
+29448
+],
+[
+"mpe",
+"i4",
+[],
+29452
+]
+],
+"size": 29456,
+"src": "src/scenario/comm_i.inc"
+},
+"c_con1_": {
+"vars": [
+[
+"n_inta",
+"i4",
+[],
+0
+],
+[
+"n_intb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/con_mike.f"
+},
+"c_con_a_": {
+"vars": [
+[
+"a_a",
+"f8",
+[
+200,
+200
+],
+0
+],
+[
+"b_a",
+"f8",
+[
+200,
+200
+],
+320000
+],
+[
+"c_a",
+"f8",
+[
+200,
+200
+],
+640000
+],
+[
+"d_a",
+"f8",
+[
+200,
+200
+],
+960000
+],
+[
+"a_1a",
+"f8",
+[
+200,
+200
+],
+1280000
+]
+],
+"size": 1600000,
+"src": "src/scenario/con_mike.f"
+},
+"abcdx_a_": {
+"vars": [
+[
+"x_a",
+"f8",
+[
+200
+],
+0
+],
+[
+"x0_a",
+"f8",
+[
+200
+],
+1600
+]
+],
+"size": 3200,
+"src": "src/scenario/con_mike.f"
+},
+"c_con_b_": {
+"vars": [
+[
+"a_b",
+"f8",
+[
+200,
+200
+],
+0
+],
+[
+"b_b",
+"f8",
+[
+200,
+200
+],
+320000
+],
+[
+"c_b",
+"f8",
+[
+200,
+200
+],
+640000
+],
+[
+"d_b",
+"f8",
+[
+200,
+200
+],
+960000
+],
+[
+"a_1b",
+"f8",
+[
+200,
+200
+],
+1280000
+]
+],
+"size": 1600000,
+"src": "src/scenario/con_mike.f"
+},
+"abcdx_b_": {
+"vars": [
+[
+"x_b",
+"f8",
+[
+200
+],
+0
+],
+[
+"x0_b",
+"f8",
+[
+200
+],
+1600
+]
+],
+"size": 3200,
+"src": "src/scenario/con_mike.f"
+},
+"dfm1_": {
+"vars": [
+[
+"udm",
+"f8",
+[],
+0
+],
+[
+"zdm",
+"f8",
+[],
+8
+],
+[
+"l3",
+"i4",
+[],
+16
+],
+[
+"sig0",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/ddunew0.f"
+},
+"dfm10_": {
+"vars": [
+[
+"ajf",
+"f8",
+[
+310
+],
+0
+],
+[
+"aje1",
+"f8",
+[
+310
+],
+2480
+],
+[
+"aje",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/ddunew0.f"
+},
+"sig_": {
+"vars": [
+[
+"sig",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/ddunew0.f"
+},
+"efit6_": {
+"vars": [
+[
+"tpl_p",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/ddunew0.f"
+},
+"c_con9_": {
+"vars": [
+[
+"key_sig_coef",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/ddunew0.f"
+},
+"c_eccd_user_": {
+"vars": [
+[
+"k_eccd_user",
+"i4",
+[],
+0
+],
+[
+"n_eccd_user",
+"i4",
+[],
+4
+],
+[
+"tt_eccd_user",
+"f8",
+[
+20
+],
+8
+],
+[
+"aj_eccd_table",
+"f8",
+[
+20
+],
+168
+],
+[
+"aj_eccd_user",
+"f8",
+[],
+328
+]
+],
+"size": 336,
+"src": "src/scenario/ddunew0.f"
+},
+"graf2_": {
+"vars": [
+[
+"q_99",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dina_add.f"
+},
+"halo1_": {
+"vars": [
+[
+"c_h",
+"f8",
+[],
+0
+],
+[
+"d_halo",
+"f8",
+[],
+8
+],
+[
+"fmax_in",
+"f8",
+[],
+16
+],
+[
+"tpl_in",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/disr.f"
+},
+"halo4e_": {
+"vars": [
+[
+"w_h0",
+"f8",
+[],
+0
+],
+[
+"delaval0",
+"f8",
+[],
+8
+],
+[
+"pshalo0",
+"f8",
+[],
+16
+],
+[
+"te_h0",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/disr.f"
+},
+"halo5e_": {
+"vars": [
+[
+"pshalo",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/disr.f"
+},
+"halo12_": {
+"vars": [
+[
+"te_h",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/disr.f"
+},
+"dfm12e_": {
+"vars": [
+[
+"beta",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/disr.f"
+},
+"keys14_": {
+"vars": [
+[
+"i_beta",
+"i4",
+[],
+0
+],
+[
+"i_gap5",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/disr.f"
+},
+"pol3_": {
+"vars": [
+[
+"a",
+"f8",
+[
+310
+],
+0
+],
+[
+"tet",
+"f8",
+[
+134
+],
+2480
+],
+[
+"ha",
+"f8",
+[
+310
+],
+3552
+],
+[
+"ht",
+"f8",
+[
+134
+],
+6032
+]
+],
+"size": 7104,
+"src": "src/scenario/diter_1.f"
+},
+"eq13_": {
+"vars": [
+[
+"bpbound",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/diter_1.f"
+},
+"v_epol_": {
+"vars": [
+[
+"epol",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/diter_1.f"
+},
+"mid4_": {
+"vars": [
+[
+"xpp",
+"f8",
+[
+310
+],
+0
+],
+[
+"xpff",
+"f8",
+[
+310
+],
+2480
+],
+[
+"ba",
+"f8",
+[
+310
+],
+4960
+]
+],
+"size": 7440,
+"src": "src/scenario/diter_1.f"
+},
+"mid5_": {
+"vars": [
+[
+"d1",
+"f8",
+[],
+0
+],
+[
+"d2",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/diter_1.f"
+},
+"temp_": {
+"vars": [
+[
+"n_p",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/diter_1.f"
+},
+"con7_": {
+"vars": [
+[
+"anom_zeff",
+"f8",
+[],
+0
+],
+[
+"time_anom",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"time1e_": {
+"vars": [
+[
+"pf_ex",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/dop_imp_new.f"
+},
+"temp_al_": {
+"vars": [
+[
+"cal",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"keys9_": {
+"vars": [
+[
+"i_d3d",
+"i4",
+[],
+0
+],
+[
+"i_iter",
+"i4",
+[],
+4
+],
+[
+"i_smal",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/dop_imp_new.f"
+},
+"keys11_": {
+"vars": [
+[
+"i_ramp",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/dop_imp_new.f"
+},
+"vic_g7_ref_": {
+"vars": [
+[
+"g7_ref",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"vic_vs1_vs3_": {
+"vars": [
+[
+"curr_vs3",
+"f8",
+[],
+0
+],
+[
+"u_vs3",
+"f8",
+[],
+8
+],
+[
+"curr_vs1",
+"f8",
+[],
+16
+],
+[
+"u_vs1",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/dop_imp_new.f"
+},
+"maksim_01_": {
+"vars": [
+[
+"tqc",
+"f8",
+[],
+0
+],
+[
+"emag",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en4_": {
+"vars": [
+[
+"wd0",
+"f8",
+[
+310
+],
+0
+],
+[
+"wt0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"wh0",
+"f8",
+[
+310
+],
+4960
+],
+[
+"vd",
+"f8",
+[
+310
+],
+7440
+],
+[
+"dif",
+"f8",
+[
+310
+],
+9920
+],
+[
+"ggt",
+"f8",
+[
+310
+],
+12400
+],
+[
+"ggtn",
+"f8",
+[
+310
+],
+14880
+]
+],
+"size": 17360,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en7_": {
+"vars": [
+[
+"ud",
+"f8",
+[],
+0
+],
+[
+"zd",
+"f8",
+[],
+8
+],
+[
+"ut",
+"f8",
+[],
+16
+],
+[
+"zt",
+"f8",
+[],
+24
+],
+[
+"uh",
+"f8",
+[],
+32
+],
+[
+"zh",
+"f8",
+[],
+40
+],
+[
+"lt",
+"i4",
+[],
+48
+],
+[
+"ld",
+"i4",
+[],
+52
+],
+[
+"lh",
+"i4",
+[],
+56
+],
+[
+"id",
+"i4",
+[],
+60
+],
+[
+"it",
+"i4",
+[],
+64
+],
+[
+"ih",
+"i4",
+[],
+68
+],
+[
+"ktp",
+"i4",
+[],
+72
+],
+[
+"nnt",
+"i4",
+[],
+76
+]
+],
+"size": 80,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en10_": {
+"vars": [
+[
+"gge",
+"f8",
+[
+310
+],
+0
+],
+[
+"ggen",
+"f8",
+[
+310
+],
+2480
+],
+[
+"dxe",
+"f8",
+[
+310
+],
+4960
+],
+[
+"dxq",
+"f8",
+[
+310
+],
+7440
+],
+[
+"wu",
+"f8",
+[
+310
+],
+9920
+],
+[
+"ug",
+"f8",
+[
+310
+],
+12400
+],
+[
+"vg",
+"f8",
+[
+310
+],
+14880
+]
+],
+"size": 17360,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en11_": {
+"vars": [
+[
+"un",
+"f8",
+[
+4
+],
+0
+],
+[
+"zn",
+"f8",
+[
+2
+],
+32
+],
+[
+"ll",
+"i4",
+[],
+48
+],
+[
+"ken",
+"i4",
+[],
+52
+],
+[
+"ken1",
+"i4",
+[],
+56
+],
+[
+"ken2",
+"i4",
+[],
+60
+],
+[
+"nne",
+"i4",
+[],
+64
+]
+],
+"size": 72,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en13_": {
+"vars": [
+[
+"kpin",
+"i4",
+[],
+0
+],
+[
+"vpin",
+"f8",
+[],
+8
+],
+[
+"alp1",
+"f8",
+[],
+16
+],
+[
+"pot",
+"f8",
+[],
+24
+],
+[
+"skor",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en15_": {
+"vars": [
+[
+"qnet",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en16_": {
+"vars": [
+[
+"qtor",
+"f8",
+[
+310
+],
+0
+],
+[
+"qdh",
+"f8",
+[
+310
+],
+2480
+],
+[
+"qpe",
+"f8",
+[
+310
+],
+4960
+],
+[
+"qpq",
+"f8",
+[
+310
+],
+7440
+]
+],
+"size": 9920,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en17_": {
+"vars": [
+[
+"qae",
+"f8",
+[
+310
+],
+0
+],
+[
+"qaq",
+"f8",
+[
+310
+],
+2480
+],
+[
+"sal",
+"f8",
+[
+310
+],
+4960
+],
+[
+"nal",
+"i4",
+[],
+7440
+]
+],
+"size": 7448,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en19_": {
+"vars": [
+[
+"dd",
+"f8",
+[],
+0
+],
+[
+"dt",
+"f8",
+[],
+8
+],
+[
+"dh",
+"f8",
+[],
+16
+],
+[
+"sin0",
+"f8",
+[],
+24
+],
+[
+"sink",
+"f8",
+[],
+32
+],
+[
+"alpy",
+"f8",
+[],
+40
+],
+[
+"sss",
+"f8",
+[],
+48
+],
+[
+"ppp",
+"f8",
+[],
+56
+],
+[
+"eee",
+"f8",
+[],
+64
+]
+],
+"size": 72,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en21_": {
+"vars": [
+[
+"qce",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en22_": {
+"vars": [
+[
+"xii",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en23_": {
+"vars": [
+[
+"kk",
+"i4",
+[],
+0
+],
+[
+"tn0",
+"f8",
+[],
+8
+],
+[
+"pna",
+"f8",
+[],
+16
+],
+[
+"wie",
+"f8",
+[
+310
+],
+24
+],
+[
+"wcx",
+"f8",
+[
+310
+],
+2504
+],
+[
+"tn",
+"f8",
+[
+310
+],
+4984
+],
+[
+"pn",
+"f8",
+[
+310
+],
+7464
+],
+[
+"pn0",
+"f8",
+[
+310
+],
+9944
+]
+],
+"size": 12424,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en27_": {
+"vars": [
+[
+"nij",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en29_": {
+"vars": [
+[
+"d_zvel",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"en31_": {
+"vars": [
+[
+"dpsi_ax",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"ves11_": {
+"vars": [
+[
+"tokcup",
+"f8",
+[],
+0
+],
+[
+"tokcdw",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"loop7_": {
+"vars": [
+[
+"vloop1",
+"f8",
+[],
+0
+],
+[
+"vlooppf",
+"f8",
+[],
+8
+],
+[
+"vloop18",
+"f8",
+[],
+16
+],
+[
+"vloopv",
+"f8",
+[],
+24
+],
+[
+"vloope",
+"f8",
+[],
+32
+],
+[
+"vlooppl",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/dop_imp_new.f"
+},
+"dfm17_": {
+"vars": [
+[
+"betpi",
+"f8",
+[],
+0
+],
+[
+"betp2",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"eq24_": {
+"vars": [
+[
+"psi_ax0",
+"f8",
+[],
+0
+],
+[
+"psi_ax",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"eq25_": {
+"vars": [
+[
+"rps",
+"f8",
+[
+134
+],
+0
+],
+[
+"zps",
+"f8",
+[
+134
+],
+1072
+]
+],
+"size": 2144,
+"src": "src/scenario/dop_imp_new.f"
+},
+"cont4_": {
+"vars": [
+[
+"zpp",
+"f8",
+[],
+0
+],
+[
+"rpp",
+"f8",
+[],
+8
+],
+[
+"wvspip",
+"f8",
+[],
+16
+],
+[
+"zxp",
+"f8",
+[],
+24
+],
+[
+"elp",
+"f8",
+[],
+32
+],
+[
+"shepep",
+"f8",
+[],
+40
+],
+[
+"gapinp",
+"f8",
+[],
+48
+],
+[
+"dfzp",
+"f8",
+[],
+56
+],
+[
+"dfzp0",
+"f8",
+[],
+64
+]
+],
+"size": 72,
+"src": "src/scenario/dop_imp_new.f"
+},
+"cont7_": {
+"vars": [
+[
+"zp",
+"f8",
+[],
+0
+],
+[
+"gapin",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"cont11_": {
+"vars": [
+[
+"pr1",
+"f8",
+[],
+0
+],
+[
+"sdiv",
+"f8",
+[],
+8
+],
+[
+"dfzx",
+"f8",
+[],
+16
+],
+[
+"dfz",
+"f8",
+[],
+24
+],
+[
+"dfr",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/dop_imp_new.f"
+},
+"cont12_": {
+"vars": [
+[
+"zmax",
+"f8",
+[],
+0
+],
+[
+"zmin",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"cont14_": {
+"vars": [
+[
+"p_pl",
+"f8",
+[],
+0
+],
+[
+"p_ves",
+"f8",
+[],
+8
+],
+[
+"p_pf",
+"f8",
+[],
+16
+],
+[
+"p_mes",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/dop_imp_new.f"
+},
+"cont15_": {
+"vars": [
+[
+"p_pas",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"pas10_": {
+"vars": [
+[
+"c_p1",
+"f8",
+[],
+0
+],
+[
+"c_p2",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"curs1_": {
+"vars": [
+[
+"t_ps",
+"f8",
+[],
+0
+],
+[
+"t_bs",
+"f8",
+[],
+8
+],
+[
+"t_dia",
+"f8",
+[],
+16
+],
+[
+"t_beam",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/dop_imp_new.f"
+},
+"halo6_": {
+"vars": [
+[
+"thalo",
+"f8",
+[],
+0
+],
+[
+"thalo0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_imp_new.f"
+},
+"c_temp1_": {
+"vars": [
+[
+"v_neout",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"c_temp3_": {
+"vars": [
+[
+"zhib_dif",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"c_temp4_": {
+"vars": [
+[
+"wdrp",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/dop_imp_new.f"
+},
+"c_temp5_": {
+"vars": [
+[
+"ymu",
+"f8",
+[],
+0
+],
+[
+"ypsol",
+"f8",
+[],
+8
+],
+[
+"ypalp",
+"f8",
+[],
+16
+],
+[
+"yseng",
+"f8",
+[],
+24
+],
+[
+"ydndt",
+"f8",
+[],
+32
+],
+[
+"yaim",
+"f8",
+[],
+40
+],
+[
+"ycnim",
+"f8",
+[],
+48
+],
+[
+"ypedpi",
+"f8",
+[],
+56
+],
+[
+"ygdt",
+"f8",
+[],
+64
+],
+[
+"ygpuf",
+"f8",
+[],
+72
+],
+[
+"ygpel",
+"f8",
+[],
+80
+],
+[
+"yghe",
+"f8",
+[],
+88
+],
+[
+"ygsol",
+"f8",
+[],
+96
+],
+[
+"ygsep",
+"f8",
+[],
+104
+],
+[
+"ypn",
+"f8",
+[],
+112
+],
+[
+"yqpk",
+"f8",
+[],
+120
+],
+[
+"yndt",
+"f8",
+[],
+128
+],
+[
+"ynhe",
+"f8",
+[],
+136
+],
+[
+"yne",
+"f8",
+[],
+144
+],
+[
+"yte",
+"f8",
+[],
+152
+],
+[
+"yti",
+"f8",
+[],
+160
+],
+[
+"ygelm",
+"f8",
+[],
+168
+],
+[
+"yglfs",
+"f8",
+[],
+176
+]
+],
+"size": 184,
+"src": "src/scenario/dop_imp_new.f"
+},
+"c_temp6_": {
+"vars": [
+[
+"wdr_d",
+"f8",
+[],
+0
+],
+[
+"wdr_t",
+"f8",
+[],
+8
+],
+[
+"wel",
+"f8",
+[],
+16
+],
+[
+"wio",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/dop_imp_new.f"
+},
+"c_tau_scaling_mode_": {
+"vars": [
+[
+"k_tau_scaling_mode",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/dop_imp_new.f"
+},
+"maksim_02_": {
+"vars": [
+[
+"qtep",
+"f8",
+[],
+0
+],
+[
+"gfus",
+"f8",
+[],
+8
+],
+[
+"gamma",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/dop_imp_new.f"
+},
+"dop1_": {
+"vars": [
+[
+"volt_sum",
+"f8",
+[],
+0
+],
+[
+"volt_tot",
+"f8",
+[
+30
+],
+8
+],
+[
+"volt_pl",
+"f8",
+[
+30
+],
+248
+],
+[
+"volt_ves",
+"f8",
+[
+30
+],
+488
+]
+],
+"size": 728,
+"src": "src/scenario/dop_pet.f"
+},
+"disr_": {
+"vars": [
+[
+"ndis",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/dop_pet.f"
+},
+"halo8_": {
+"vars": [
+[
+"ftot_r",
+"f8",
+[],
+0
+],
+[
+"ftot_z",
+"f8",
+[],
+8
+],
+[
+"ftot_t",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/dop_pet.f"
+},
+"c_kav2_": {
+"vars": [
+[
+"epol",
+"f8",
+[],
+0
+],
+[
+"vol_pl",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_pet.f"
+},
+"c_vs3_": {
+"vars": [
+[
+"pvs3",
+"f8",
+[],
+0
+],
+[
+"p_rg",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/dop_pet.f"
+},
+"ef_0_": {
+"vars": [
+[
+"key_ef",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/efi_fil.f"
+},
+"probe3_": {
+"vars": [
+[
+"kpb",
+"i4",
+[],
+0
+],
+[
+"rprobe",
+"f8",
+[
+100,
+10
+],
+8
+],
+[
+"zprobe",
+"f8",
+[
+100,
+10
+],
+8008
+],
+[
+"cosa",
+"f8",
+[
+100
+],
+16008
+],
+[
+"sina",
+"f8",
+[
+100
+],
+16808
+]
+],
+"size": 17608,
+"src": "src/scenario/efi_fil.f"
+},
+"c_fil_dis1_": {
+"vars": [
+[
+"elong_fil",
+"f8",
+[],
+0
+],
+[
+"eu_fil",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/efi_fil.f"
+},
+"loop5_": {
+"vars": [
+[
+"pslgreen",
+"f8",
+[
+8385,
+50
+],
+0
+]
+],
+"size": 3354000,
+"src": "src/scenario/efi_fil.f"
+},
+"probe4_": {
+"vars": [
+[
+"bprgreen",
+"f8",
+[
+8385,
+100
+],
+0
+]
+],
+"size": 6708000,
+"src": "src/scenario/efi_fil.f"
+},
+"eq7_": {
+"vars": [
+[
+"tetq",
+"f8",
+[
+134
+],
+0
+],
+[
+"htq",
+"f8",
+[
+134
+],
+1072
+]
+],
+"size": 2144,
+"src": "src/scenario/efi_fil.f"
+},
+"dfm8e_": {
+"vars": [
+[
+"ajbn",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/eni_ae.f"
+},
+"en16e_": {
+"vars": [
+[
+"qbeam",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/eni_ae.f"
+},
+"en18_": {
+"vars": [
+[
+"pin",
+"f8",
+[
+310
+],
+0
+],
+[
+"pin0",
+"f8",
+[
+310
+],
+2480
+],
+[
+"q11",
+"f8",
+[
+310
+],
+4960
+],
+[
+"pal",
+"f8",
+[
+310
+],
+7440
+]
+],
+"size": 9920,
+"src": "src/scenario/eni_ae.f"
+},
+"en20_": {
+"vars": [
+[
+"pj",
+"f8",
+[
+310
+],
+0
+],
+[
+"sb",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/eni_ae.f"
+},
+"en24_": {
+"vars": [
+[
+"qen1",
+"f8",
+[],
+0
+],
+[
+"qen2",
+"f8",
+[],
+8
+],
+[
+"sumn",
+"f8",
+[],
+16
+],
+[
+"wen1",
+"f8",
+[],
+24
+],
+[
+"wen2",
+"f8",
+[],
+32
+]
+],
+"size": 40,
+"src": "src/scenario/eni_ae.f"
+},
+"en26_": {
+"vars": [
+[
+"del",
+"f8",
+[
+310
+],
+0
+]
+],
+"size": 2480,
+"src": "src/scenario/eni_ae.f"
+},
+"en32_": {
+"vars": [
+[
+"x_e",
+"f8",
+[
+310
+],
+0
+],
+[
+"x_i",
+"f8",
+[
+310
+],
+2480
+]
+],
+"size": 4960,
+"src": "src/scenario/eni_ae.f"
+},
+"keys8_": {
+"vars": [
+[
+"ndh",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/eni_ae.f"
+},
+"c_bohm_gbohm_c12_": {
+"vars": [
+[
+"k_bohm_c12",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/eni_imp_H.f"
+},
+"inte3_": {
+"vars": [
+[
+"pa",
+"f8",
+[
+4
+],
+0
+],
+[
+"qa",
+"f8",
+[
+4
+],
+32
+],
+[
+"qda",
+"f8",
+[
+4
+],
+64
+],
+[
+"ain",
+"f8",
+[
+4
+],
+96
+],
+[
+"dpsda",
+"f8",
+[],
+128
+],
+[
+"rin",
+"f8",
+[
+4,
+4
+],
+136
+],
+[
+"zin",
+"f8",
+[
+4,
+4
+],
+264
+],
+[
+"tin",
+"f8",
+[
+4
+],
+392
+],
+[
+"papt",
+"f8",
+[
+4,
+4
+],
+424
+],
+[
+"pt",
+"f8",
+[
+4
+],
+552
+]
+],
+"size": 584,
+"src": "src/scenario/flux_pl.f"
+},
+"bo1_": {
+"vars": [
+[
+"rbo1",
+"f8",
+[
+134,
+3
+],
+0
+],
+[
+"zbo1",
+"f8",
+[
+134,
+3
+],
+3216
+],
+[
+"dpsdn",
+"f8",
+[
+134,
+3
+],
+6432
+]
+],
+"size": 9648,
+"src": "src/scenario/flux_pl.f"
+},
+"eq7e_": {
+"vars": [
+[
+"tet",
+"f8",
+[
+134
+],
+0
+]
+],
+"size": 1072,
+"src": "src/scenario/flux_pl.f"
+},
+"nrad_": {
+"vars": [
+[
+"n4",
+"i4",
+[],
+0
+],
+[
+"n5",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/flux_pl.f"
+},
+"vic_1_em_": {
+"vars": [
+[
+"r",
+"f8",
+[
+1290,
+30
+],
+0
+],
+[
+"z",
+"f8",
+[
+1290,
+30
+],
+309600
+]
+],
+"size": 619200,
+"src": "src/scenario/forces_for_control.f"
+},
+"vic_2_em_": {
+"vars": [
+[
+"nmx",
+"i4",
+[
+30
+],
+0
+],
+[
+"nmy",
+"i4",
+[
+30
+],
+120
+]
+],
+"size": 240,
+"src": "src/scenario/forces_for_control.f"
+},
+"vic_4_em_": {
+"vars": [
+[
+"delr",
+"f8",
+[],
+0
+],
+[
+"delz",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/forces_for_control.f"
+},
+"vic_5_em_": {
+"vars": [
+[
+"d_r",
+"f8",
+[
+1290,
+30
+],
+0
+],
+[
+"d_z",
+"f8",
+[
+1290,
+30
+],
+309600
+]
+],
+"size": 619200,
+"src": "src/scenario/forces_for_control.f"
+},
+"test_p1_": {
+"vars": [
+[
+"x_test",
+"f8",
+[
+100
+],
+0
+],
+[
+"y_test",
+"f8",
+[
+100
+],
+800
+]
+],
+"size": 1600,
+"src": "src/scenario/g_gaps_rus.f"
+},
+"gen5_": {
+"vars": [
+[
+"t_gen",
+"f8",
+[
+301
+],
+0
+],
+[
+"t_gen0",
+"f8",
+[
+301
+],
+2408
+]
+],
+"size": 4816,
+"src": "src/scenario/gen.f"
+},
+"gen4_": {
+"vars": [
+[
+"psp_gen",
+"f8",
+[
+301
+],
+0
+],
+[
+"psp_gen0",
+"f8",
+[
+301
+],
+2408
+]
+],
+"size": 4816,
+"src": "src/scenario/gen.f"
+},
+"c_ien_gen_": {
+"vars": [
+[
+"i_en",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/gen.f"
+},
+"c_curr_drive_": {
+"vars": [
+[
+"k_cd",
+"i4",
+[],
+0
+],
+[
+"m_cd",
+"i4",
+[
+30
+],
+4
+],
+[
+"pf_cd",
+"f8",
+[
+30
+],
+128
+]
+],
+"size": 368,
+"src": "src/scenario/gen.f"
+},
+"pf2_": {
+"vars": [
+[
+"rr",
+"f8",
+[
+1290,
+30
+],
+0
+],
+[
+"zz",
+"f8",
+[
+1290,
+30
+],
+309600
+],
+[
+"pw",
+"f8",
+[
+1290,
+30
+],
+619200
+]
+],
+"size": 928800,
+"src": "src/scenario/green_br_N.f"
+},
+"eq16_": {
+"vars": [
+[
+"psgrid",
+"f8",
+[
+8385,
+396
+],
+0
+]
+],
+"size": 26563680,
+"src": "src/scenario/green_d.f"
+},
+"c_ves4_": {
+"vars": [
+[
+"r_ves",
+"f8",
+[
+1290,
+301
+],
+0
+],
+[
+"z_ves",
+"f8",
+[
+1290,
+301
+],
+3106320
+],
+[
+"a_ves",
+"f8",
+[
+1290,
+301
+],
+6212640
+],
+[
+"turn_ves",
+"f8",
+[
+1290,
+301
+],
+9318960
+]
+],
+"size": 12425280,
+"src": "src/scenario/green_imas.f"
+},
+"ves7_": {
+"vars": [
+[
+"n_div",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/green_imas.f"
+},
+"c_ves3_": {
+"vars": [
+[
+"nmx_ves",
+"i4",
+[
+301
+],
+0
+]
+],
+"size": 1204,
+"src": "src/scenario/green_imas.f"
+},
+"eldim_": {
+"vars": [
+[
+"n1",
+"i4",
+[],
+0
+],
+[
+"eki",
+"f8",
+[
+50001
+],
+8
+],
+[
+"eei",
+"f8",
+[
+50001
+],
+400016
+]
+],
+"size": 800024,
+"src": "src/scenario/green_imas.f"
+},
+"kfp_": {
+"vars": [
+[
+"kfp",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/green_imas.f"
+},
+"c_pf4_": {
+"vars": [
+[
+"turn_pf",
+"f8",
+[
+1290,
+30
+],
+0
+],
+[
+"avert_pf",
+"f8",
+[
+1290,
+30
+],
+309600
+]
+],
+"size": 619200,
+"src": "src/scenario/green_imas.f"
+},
+"c_help1_": {
+"vars": [
+[
+"i_print",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/green_imas.f"
+},
+"c_area_": {
+"vars": [
+[
+"r0",
+"f8",
+[],
+0
+],
+[
+"rk",
+"f8",
+[],
+8
+],
+[
+"z0",
+"f8",
+[],
+16
+],
+[
+"zk",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/green_imas.f"
+},
+"c_help2_": {
+"vars": [
+[
+"i_print",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/green_imas.f"
+},
+"c_pf2_": {
+"vars": [
+[
+"r_c",
+"f8",
+[
+30
+],
+0
+],
+[
+"z_c",
+"f8",
+[
+30
+],
+240
+],
+[
+"dr",
+"f8",
+[
+30
+],
+480
+],
+[
+"dz",
+"f8",
+[
+30
+],
+720
+],
+[
+"alpha",
+"f8",
+[
+30
+],
+960
+],
+[
+"beta",
+"f8",
+[
+30
+],
+1200
+]
+],
+"size": 1440,
+"src": "src/scenario/green_imas.f"
+},
+"c_pf3_": {
+"vars": [
+[
+"nr",
+"i4",
+[
+30
+],
+0
+],
+[
+"nz",
+"i4",
+[
+30
+],
+120
+],
+[
+"nt",
+"i4",
+[
+30
+],
+240
+],
+[
+"n_pf_num",
+"i4",
+[
+30
+],
+360
+]
+],
+"size": 480,
+"src": "src/scenario/green_imas.f"
+},
+"c_ves2_": {
+"vars": [
+[
+"ndl_ves",
+"i4",
+[
+301
+],
+0
+],
+[
+"ndh_ves",
+"i4",
+[
+301
+],
+1204
+],
+[
+"nt_ves",
+"i4",
+[
+301
+],
+2408
+],
+[
+"n_ves_num",
+"i4",
+[
+301
+],
+3612
+]
+],
+"size": 4816,
+"src": "src/scenario/green_imas.f"
+},
+"c_ves2e_": {
+"vars": [
+[
+"alpha_ves",
+"f8",
+[
+301
+],
+0
+],
+[
+"beta_ves",
+"f8",
+[
+301
+],
+2408
+]
+],
+"size": 4816,
+"src": "src/scenario/green_imas.f"
+},
+"c_probe3_": {
+"vars": [
+[
+"r_prob",
+"f8",
+[
+100
+],
+0
+],
+[
+"z_prob",
+"f8",
+[
+100
+],
+800
+],
+[
+"anglep",
+"f8",
+[
+100
+],
+1600
+],
+[
+"smp",
+"f8",
+[
+100
+],
+2400
+]
+],
+"size": 3200,
+"src": "src/scenario/green_imas.f"
+},
+"c_tokamak_config1_": {
+"vars": [
+[
+"npf_c",
+"i4",
+[],
+0
+],
+[
+"npf_res_c",
+"i4",
+[],
+4
+],
+[
+"ncam_c",
+"i4",
+[],
+8
+],
+[
+"kloop_c",
+"i4",
+[],
+12
+],
+[
+"kprobe_c",
+"i4",
+[],
+16
+],
+[
+"kpb_c",
+"i4",
+[],
+20
+],
+[
+"ke_c",
+"i4",
+[],
+24
+]
+],
+"size": 28,
+"src": "src/scenario/green_imas.f"
+},
+"c_tokamak_config2_": {
+"vars": [
+[
+"nr_c",
+"i4",
+[
+301
+],
+0
+],
+[
+"nz_c",
+"i4",
+[
+301
+],
+1204
+],
+[
+"nt_c",
+"i4",
+[
+301
+],
+2408
+],
+[
+"n_pf_num_c",
+"i4",
+[
+301
+],
+3612
+],
+[
+"r_c_c",
+"f8",
+[
+301
+],
+4816
+],
+[
+"z_c_c",
+"f8",
+[
+301
+],
+7224
+],
+[
+"dr_c",
+"f8",
+[
+301
+],
+9632
+],
+[
+"dz_c",
+"f8",
+[
+301
+],
+12040
+],
+[
+"alpha_c",
+"f8",
+[
+301
+],
+14448
+],
+[
+"beta_c",
+"f8",
+[
+301
+],
+16856
+],
+[
+"pfres_c",
+"f8",
+[
+301
+],
+19264
+],
+[
+"ndl_ves_c",
+"i4",
+[
+301
+],
+21672
+],
+[
+"ndh_ves_c",
+"i4",
+[
+301
+],
+22876
+],
+[
+"nt_ves_c",
+"i4",
+[
+301
+],
+24080
+],
+[
+"n_ves_num_c",
+"i4",
+[
+301
+],
+25284
+],
+[
+"rc_c",
+"f8",
+[
+301
+],
+26488
+],
+[
+"zc_c",
+"f8",
+[
+301
+],
+28896
+],
+[
+"dl_c",
+"f8",
+[
+301
+],
+31304
+],
+[
+"hl_c",
+"f8",
+[
+301
+],
+33712
+],
+[
+"alpha_ves_c",
+"f8",
+[
+301
+],
+36120
+],
+[
+"beta_ves_c",
+"f8",
+[
+301
+],
+38528
+],
+[
+"rcam_c",
+"f8",
+[
+301
+],
+40936
+],
+[
+"rl_c",
+"f8",
+[
+301
+],
+43344
+],
+[
+"zl_c",
+"f8",
+[
+301
+],
+45752
+],
+[
+"r_prob_c",
+"f8",
+[
+301
+],
+48160
+],
+[
+"z_prob_c",
+"f8",
+[
+301
+],
+50568
+],
+[
+"anglep_c",
+"f8",
+[
+301
+],
+52976
+],
+[
+"smp_c",
+"f8",
+[
+301
+],
+55384
+],
+[
+"xu_c",
+"f8",
+[
+301
+],
+57792
+],
+[
+"yu_c",
+"f8",
+[
+301
+],
+60200
+],
+[
+"r00_c",
+"f8",
+[],
+62608
+],
+[
+"rk_c",
+"f8",
+[],
+62616
+],
+[
+"z00_c",
+"f8",
+[],
+62624
+],
+[
+"zk_c",
+"f8",
+[],
+62632
+]
+],
+"size": 62640,
+"src": "src/scenario/green_imas.f"
+},
+"fluxc12_": {
+"vars": [
+[
+"r00",
+"f8",
+[],
+0
+],
+[
+"z00",
+"f8",
+[],
+8
+],
+[
+"eu00",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/move.f"
+},
+"c_interface1_": {
+"vars": [
+[
+"tpl_dir",
+"f8",
+[],
+0
+],
+[
+"bt0_dir",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/n_dina_imas33.f"
+},
+"c_imas_curr_d_": {
+"vars": [
+[
+"curr_d",
+"f8",
+[
+65,
+129
+],
+0
+]
+],
+"size": 67080,
+"src": "src/scenario/n_dina_imas33.f"
+},
+"c_for002_kav_": {
+"vars": [
+[
+"tay_c",
+"f8",
+[],
+0
+],
+[
+"rs0_c",
+"f8",
+[],
+8
+],
+[
+"bt0_c",
+"f8",
+[],
+16
+],
+[
+"key_t11_c",
+"i4",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/n_dina_imas33.f"
+},
+"c_eq_state_": {
+"vars": [
+[
+"i_en2",
+"i4",
+[],
+0
+],
+[
+"key_equil",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"keys13_": {
+"vars": [
+[
+"i_con",
+"i4",
+[],
+0
+],
+[
+"i_act",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"keys15_": {
+"vars": [
+[
+"i_br",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"keys17_": {
+"vars": [
+[
+"i_feed",
+"i4",
+[],
+0
+],
+[
+"i_ecoil",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"con5_": {
+"vars": [
+[
+"n_exp",
+"i4",
+[],
+0
+],
+[
+"k_cont",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"ge4e_": {
+"vars": [
+[
+"it_v",
+"i4",
+[],
+0
+],
+[
+"it_pf",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_imas_t_end2_": {
+"vars": [
+[
+"t_end2",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_imas_time_eq_": {
+"vars": [
+[
+"time_eq",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_eq_block1_": {
+"vars": [
+[
+"time_end",
+"f8",
+[],
+0
+],
+[
+"tt_end",
+"f8",
+[],
+8
+],
+[
+"tt_br",
+"f8",
+[],
+16
+],
+[
+"tpl_init",
+"f8",
+[],
+24
+],
+[
+"tpl_init1",
+"f8",
+[],
+32
+],
+[
+"tpl_imp",
+"f8",
+[],
+40
+],
+[
+"next_in",
+"i4",
+[],
+48
+]
+],
+"size": 56,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_phase_times_user_": {
+"vars": [
+[
+"t_end_user",
+"f8",
+[],
+0
+],
+[
+"tt_br_user",
+"f8",
+[],
+8
+],
+[
+"time_end_user",
+"f8",
+[],
+16
+],
+[
+"k_phase_times_user",
+"i4",
+[],
+24
+]
+],
+"size": 32,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_tpl_ramp_user_": {
+"vars": [
+[
+"tpl_ramp_user",
+"f8",
+[],
+0
+],
+[
+"k_tpl_ramp_user",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_eq_phasec_r_": {
+"vars": [
+[
+"eps20",
+"f8",
+[],
+0
+],
+[
+"zmag_in",
+"f8",
+[],
+8
+],
+[
+"rmag_in",
+"f8",
+[],
+16
+],
+[
+"eu_in",
+"f8",
+[],
+24
+],
+[
+"psi_eav0",
+"f8",
+[],
+32
+],
+[
+"um_help",
+"f8",
+[],
+40
+],
+[
+"vm_help",
+"f8",
+[],
+48
+]
+],
+"size": 56,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_eq_phasec_i_": {
+"vars": [
+[
+"next2",
+"i4",
+[],
+0
+],
+[
+"i_imp",
+"i4",
+[],
+4
+],
+[
+"ntay1",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"halo15_": {
+"vars": [
+[
+"e_sep",
+"f8",
+[],
+0
+],
+[
+"nsep",
+"i4",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_for002_kav2_": {
+"vars": [
+[
+"n_c",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"eq14e_": {
+"vars": [
+[
+"rsep_pf",
+"f8",
+[],
+0
+],
+[
+"zsep_pf",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_tsp1_": {
+"vars": [
+[
+"r_sep",
+"f8",
+[
+1000
+],
+0
+],
+[
+"z_sep",
+"f8",
+[
+1000
+],
+8000
+]
+],
+"size": 16000,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_tsp2_": {
+"vars": [
+[
+"n_sep",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/n_matlab_kav.f"
+},
+"c_force_vctrl_": {
+"vars": [
+[
+"k_force_vctrl",
+"i4",
+[],
+0
+],
+[
+"zref_force",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"c_con8_": {
+"vars": [
+[
+"key_con",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"vic_vic_": {
+"vars": [
+[
+"coef_port",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"c_dw_c14_": {
+"vars": [
+[
+"tay_dw_c14",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"c_tt_kavin2_c1_": {
+"vars": [
+[
+"tt_rampup_c1",
+"f8",
+[],
+0
+],
+[
+"dt_end_sim_c1",
+"f8",
+[],
+8
+],
+[
+"dtpl_term_l_c1",
+"f8",
+[],
+16
+],
+[
+"cip_end_c1",
+"f8",
+[],
+24
+],
+[
+"cs1_eob_c1",
+"f8",
+[],
+32
+],
+[
+"rms_noise_c1",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"c_q_test_": {
+"vars": [
+[
+"q_test",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"c_ien_equil2_": {
+"vars": [
+[
+"i_en",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/n_matlab_kav2.f"
+},
+"ramp1_": {
+"vars": [
+[
+"fdd_ind",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"pf6_": {
+"vars": [
+[
+"pves",
+"f8",
+[
+30
+],
+0
+],
+[
+"pves0",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"fluxc9e_": {
+"vars": [
+[
+"pf_volt",
+"f8",
+[
+30
+],
+0
+],
+[
+"pf_fdd",
+"f8",
+[
+30
+],
+240
+],
+[
+"pf_fdd0",
+"f8",
+[
+30
+],
+480
+]
+],
+"size": 720,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"fluxc10e_": {
+"vars": [
+[
+"ves_fdd",
+"f8",
+[],
+0
+],
+[
+"ves_fdd0",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"cont8_": {
+"vars": [
+[
+"zp00",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"c_one2d_": {
+"vars": [
+[
+"alf",
+"f8",
+[],
+0
+],
+[
+"ro_alf",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"n_polar1_": {
+"vars": [
+[
+"n_polar",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"c_gen1_": {
+"vars": [
+[
+"delta_sh",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/ndop1_new2_400.f"
+},
+"pf1e_": {
+"vars": [
+[
+"pfhelp",
+"f8",
+[
+30
+],
+0
+]
+],
+"size": 240,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"ves1e_": {
+"vars": [
+[
+"tcam_i",
+"f8",
+[
+301
+],
+0
+]
+],
+"size": 2408,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"c_dave1_": {
+"vars": [
+[
+"ps_plb",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"keys16_": {
+"vars": [
+[
+"niter",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"ge12_": {
+"vars": [
+[
+"nps",
+"i4",
+[],
+0
+],
+[
+"rps",
+"f8",
+[
+134
+],
+8
+],
+[
+"zps",
+"f8",
+[
+134
+],
+1080
+]
+],
+"size": 2152,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"c_pp_pff_": {
+"vars": [
+[
+"ppm",
+"f8",
+[
+502
+],
+0
+],
+[
+"pffm",
+"f8",
+[
+502
+],
+4016
+]
+],
+"size": 8032,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"c_separ2_lim_": {
+"vars": [
+[
+"r_lim",
+"f8",
+[
+100
+],
+0
+],
+[
+"z_lim",
+"f8",
+[
+100
+],
+800
+],
+[
+"n_lim",
+"i4",
+[],
+1600
+]
+],
+"size": 1608,
+"src": "src/scenario/neq0_sep_lim_32.f"
+},
+"c_nrad_": {
+"vars": [
+[
+"n_rad",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/new_imp.inc"
+},
+"c_gaps_data_ramp_": {
+"vars": [
+[
+"x_gaps_c",
+"f8",
+[
+301
+],
+0
+],
+[
+"y_gaps_c",
+"f8",
+[
+301
+],
+2408
+],
+[
+"n_ga_c",
+"i4",
+[],
+4816
+]
+],
+"size": 4824,
+"src": "src/scenario/params_dat.f"
+},
+"c_tay_simul_c13_": {
+"vars": [
+[
+"tay_simul_c13",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/params_dat.f"
+},
+"c_pcchp_end_c15_": {
+"vars": [
+[
+"pcchp_end_c15",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/params_dat.f"
+},
+"c_ext_c16_": {
+"vars": [
+[
+"k_ener_ext_c16",
+"i4",
+[],
+0
+],
+[
+"k_dens_ext_c16",
+"i4",
+[],
+4
+],
+[
+"k_ajb_ext_c16",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "src/scenario/params_dat.f"
+},
+"ge12e1_": {
+"vars": [
+[
+"seps_pf",
+"f8",
+[
+30
+],
+0
+],
+[
+"pf_max",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/pf_t.f"
+},
+"en3_": {
+"vars": [
+[
+"a",
+"f8",
+[
+310,
+4
+],
+0
+],
+[
+"b",
+"f8",
+[
+310,
+4
+],
+9920
+],
+[
+"c",
+"f8",
+[
+310,
+4
+],
+19840
+],
+[
+"tt1",
+"f8",
+[
+310,
+4
+],
+29760
+],
+[
+"alf",
+"f8",
+[
+310,
+4
+],
+39680
+],
+[
+"u",
+"f8",
+[
+310,
+4
+],
+49600
+],
+[
+"t",
+"f8",
+[
+310,
+2
+],
+59520
+],
+[
+"z",
+"f8",
+[
+310,
+2
+],
+64480
+],
+[
+"w",
+"f8",
+[
+310,
+2
+],
+69440
+],
+[
+"f",
+"f8",
+[
+310,
+2
+],
+74400
+]
+],
+"size": 79360,
+"src": "src/scenario/progonu.f"
+},
+"pkey_time1_": {
+"vars": [
+[
+"n_time",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/read_por.f"
+},
+"c_imas_ajb1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_sigma1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_nb1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_ecd1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_te1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_ti1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_ne1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_ndt1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_zeff1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_pres1_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_imas_dm01_": {
+"vars": [
+[
+"nn_b",
+"i4",
+[],
+0
+],
+[
+"n_tb",
+"i4",
+[],
+4
+]
+],
+"size": 8,
+"src": "src/scenario/sh_astra_dt_beam.f"
+},
+"c_tcv14_": {
+"vars": [
+[
+"vch0",
+"f8",
+[
+30
+],
+0
+],
+[
+"pf_ref",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/sh_d3d.f"
+},
+"cont22_": {
+"vars": [
+[
+"chisq",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/svd0m.f"
+},
+"c_test1_": {
+"vars": [
+[
+"i_test",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/write_jetto.f"
+},
+"cont2_": {
+"vars": [
+[
+"vcont",
+"f8",
+[
+30
+],
+0
+],
+[
+"tcont",
+"f8",
+[
+30
+],
+240
+]
+],
+"size": 480,
+"src": "src/scenario/zca_tsp.f"
+},
+"cont3_": {
+"vars": [
+[
+"veps0",
+"f8",
+[],
+0
+],
+[
+"tramp",
+"f8",
+[],
+8
+],
+[
+"kread",
+"i4",
+[],
+16
+]
+],
+"size": 24,
+"src": "src/scenario/zca_tsp.f"
+},
+"c_con2_": {
+"vars": [
+[
+"kchop",
+"i4",
+[
+26
+],
+0
+],
+[
+"ksign",
+"i4",
+[
+26
+],
+104
+],
+[
+"nchop",
+"i4",
+[
+26
+],
+208
+],
+[
+"res_ext",
+"f8",
+[
+26
+],
+312
+]
+],
+"size": 520,
+"src": "src/scenario/zca_tsp.f"
+},
+"c_con3_": {
+"vars": [
+[
+"pow_names",
+"f8",
+[
+26
+],
+0
+]
+],
+"size": 208,
+"src": "src/scenario/zca_tsp.f"
+},
+"c_con5_": {
+"vars": [
+[
+"d",
+"f8",
+[],
+0
+],
+[
+"d2",
+"f8",
+[],
+8
+],
+[
+"v",
+"f8",
+[],
+16
+],
+[
+"t2",
+"f8",
+[],
+24
+],
+[
+"hv1",
+"f8",
+[],
+32
+],
+[
+"hv2",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "src/scenario/zca_tsp.f"
+},
+"eq5_": {
+"vars": [
+[
+"ts00",
+"f8",
+[
+134
+],
+0
+],
+[
+"yrg",
+"f8",
+[
+134
+],
+1072
+],
+[
+"yzg",
+"f8",
+[
+134
+],
+2144
+]
+],
+"size": 3216,
+"src": "src/scenario/zca_tsp.f"
+},
+"c_filter_": {
+"vars": [
+[
+"f9af",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "src/scenario/zca_tsp.f"
+},
+"en8_": {
+"vars": [
+[
+"ntran",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/zu0_w.f"
+},
+"eq18_": {
+"vars": [
+[
+"kzybpr",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "src/scenario/zyb0_0.f"
+},
+"c_ien_dina2_": {
+"vars": [
+[
+"i_en",
+"i4",
+[],
+0
+],
+[
+"i_en3",
+"i4",
+[],
+4
+],
+[
+"i_init_done",
+"i4",
+[],
+8
+]
+],
+"size": 12,
+"src": "python/core/a_dina_standalone.f"
+},
+"c_ptoke1_trace_": {
+"vars": [
+[
+"trace_phase",
+"i4",
+[],
+0
+],
+[
+"trace_iter",
+"i4",
+[],
+4
+],
+[
+"trace_tmin",
+"f8",
+[],
+8
+],
+[
+"trace_tmax",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break1_": {
+"vars": [
+[
+"n_e_s",
+"f8",
+[],
+0
+],
+[
+"n_e0_s",
+"f8",
+[],
+8
+],
+[
+"n_d_s",
+"f8",
+[],
+16
+],
+[
+"n_d0_s",
+"f8",
+[],
+24
+],
+[
+"n0_s",
+"f8",
+[],
+32
+],
+[
+"n00_s",
+"f8",
+[],
+40
+],
+[
+"t_e_s",
+"f8",
+[],
+48
+],
+[
+"t_e0_s",
+"f8",
+[],
+56
+],
+[
+"t_i_s",
+"f8",
+[],
+64
+],
+[
+"t_i0_s",
+"f8",
+[],
+72
+]
+],
+"size": 80,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break2_": {
+"vars": [
+[
+"a_min_s",
+"f8",
+[],
+0
+],
+[
+"r_maj_s",
+"f8",
+[],
+8
+],
+[
+"n_i_s",
+"f8",
+[],
+16
+],
+[
+"n_i0_s",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break3_": {
+"vars": [
+[
+"i_p_s",
+"f8",
+[],
+0
+],
+[
+"i_p0_s",
+"f8",
+[],
+8
+],
+[
+"p_ioniz_s",
+"f8",
+[],
+16
+],
+[
+"p_cx_s",
+"f8",
+[],
+24
+],
+[
+"p_rad_s",
+"f8",
+[],
+32
+],
+[
+"p_ech_s",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break4_": {
+"vars": [
+[
+"z_eff_s",
+"f8",
+[],
+0
+],
+[
+"v_v0_s",
+"f8",
+[],
+8
+],
+[
+"v_p_s",
+"f8",
+[],
+16
+]
+],
+"size": 24,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break5_": {
+"vars": [
+[
+"v_n_s",
+"f8",
+[],
+0
+],
+[
+"p_lambda_s",
+"f8",
+[],
+8
+],
+[
+"r_pl0_s",
+"f8",
+[],
+16
+],
+[
+"v_v00_s",
+"f8",
+[],
+24
+],
+[
+"q_ech_s",
+"f8",
+[],
+32
+],
+[
+"tay_ee_s",
+"f8",
+[],
+40
+]
+],
+"size": 48,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break6_": {
+"vars": [
+[
+"v_p0_s",
+"f8",
+[],
+0
+]
+],
+"size": 8,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_break7_": {
+"vars": [
+[
+"g_v_s",
+"f8",
+[],
+0
+],
+[
+"g_v0_s",
+"f8",
+[],
+8
+]
+],
+"size": 16,
+"src": "python/core/dina_ptoke1_diag.f"
+},
+"c_test_phase_d_": {
+"vars": [
+[
+"k_test_phase_d",
+"i4",
+[],
+0
+]
+],
+"size": 4,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_energy_diag_": {
+"vars": [
+[
+"tepr_diag",
+"f8",
+[],
+0
+],
+[
+"teit_l_diag",
+"f8",
+[],
+8
+],
+[
+"teoh_diag",
+"f8",
+[],
+16
+],
+[
+"tene_phase_c_last",
+"f8",
+[],
+24
+]
+],
+"size": 32,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_pfres_": {
+"vars": [
+[
+"t_t_c1",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pf_t_c1",
+"f8",
+[
+30,
+40000
+],
+320000
+],
+[
+"n_t_c1",
+"i4",
+[],
+9920000
+],
+[
+"npf_c1",
+"i4",
+[],
+9920004
+]
+],
+"size": 9920008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_nd_c3_": {
+"vars": [
+[
+"t_t_c3",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pn_d_t_c3",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c3",
+"i4",
+[],
+640000
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_gamma_z_c4_": {
+"vars": [
+[
+"t_t_c4",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pn_d_t_c4",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c4",
+"i4",
+[],
+640000
+],
+[
+"nz_imp_c4",
+"i4",
+[],
+640004
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_gamma_z2_c5_": {
+"vars": [
+[
+"t_t_c5",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pn_d_t_c5",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c5",
+"i4",
+[],
+640000
+],
+[
+"nz_imp2_c5",
+"i4",
+[],
+640004
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_emo_c7_": {
+"vars": [
+[
+"t_t_c7",
+"f8",
+[
+40000
+],
+0
+],
+[
+"emoe_t_c7",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"emoq_t_c7",
+"f8",
+[
+40000
+],
+640000
+],
+[
+"n_t_c7",
+"i4",
+[],
+960000
+]
+],
+"size": 960008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_dens_c8_": {
+"vars": [
+[
+"t_t_c8",
+"f8",
+[
+40000
+],
+0
+],
+[
+"den_t_c8",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c8",
+"i4",
+[],
+640000
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_gamma_z1_c9_": {
+"vars": [
+[
+"t_t_c9",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pn_d_t_c9",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c9",
+"i4",
+[],
+640000
+],
+[
+"nz_imp1_c9",
+"i4",
+[],
+640004
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_gamma_z3_c10_": {
+"vars": [
+[
+"t_t_c10",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pn_d_t_c10",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c10",
+"i4",
+[],
+640000
+],
+[
+"nz_imp3_c10",
+"i4",
+[],
+640004
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_gamma_z4_c11_": {
+"vars": [
+[
+"t_t_c11",
+"f8",
+[
+40000
+],
+0
+],
+[
+"pn_d_t_c11",
+"f8",
+[
+40000
+],
+320000
+],
+[
+"n_t_c11",
+"i4",
+[],
+640000
+],
+[
+"nz_imp4_c11",
+"i4",
+[],
+640004
+]
+],
+"size": 640008,
+"src": "python/core/dina_standalone_init.f"
+},
+"c_pf_turns_cache_": {
+"vars": [
+[
+"n_pf_cache",
+"i4",
+[],
+0
+],
+[
+"pf_turns_cache",
+"f8",
+[
+30
+],
+8
+]
+],
+"size": 248,
+"src": "python/core/dina_standalone_init.f"
+}
+}

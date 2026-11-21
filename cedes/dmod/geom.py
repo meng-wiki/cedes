@@ -1,0 +1,584 @@
+"""Grid geometry primitives used by ``ptoke1`` and the boundary search.
+
+Each function follows the Fortran routine named in its docstring: same
+inputs, same outputs, same branch order. Point loops that DINA runs one at a
+time are vectorized where the result does not depend on the order.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+ERRT = 1.0e-14
+
+
+def _cell(psi, r, z, dr, dz, xx, zz):
+    ival = np.floor((1.0 + ERRT) * (1.0 + (xx - r[0]) / dr)).astype(int)
+    jval = np.floor((1.0 + ERRT) * (1.0 + (zz - z[0]) / dz)).astype(int)
+    nr, nz = psi.shape
+    if np.any((ival < 1) | (ival >= nr) | (jval < 1) | (jval >= nz)):
+        raise FloatingPointError("boxd: point out of grid")
+    return ival - 1, jval - 1
+
+
+def boxd(psi, r, z, dr, dz, xx, zz):
+    """``boxd`` (bispl.f): bicubic Hermite with central-difference slopes.
+
+    ``psi[i, j]`` is ``psi(i+1, j+1)``. Returns ``pdd[6, ...]``: value,
+    d/dr, d/dz, d2/drdz, d2/dr2, d2/dz2.
+    """
+    xx = np.asarray(xx, dtype=float)
+    zz = np.asarray(zz, dtype=float)
+    scalar = xx.ndim == 0
+    xx = np.atleast_1d(xx)
+    zz = np.atleast_1d(zz)
+    i0, j0 = _cell(psi, r, z, dr, dz, xx, zz)
+    xp = (xx - r[i0]) / dr
+    zp = (zz - z[j0]) / dz
+    sp = psi[i0, j0]
+    vat = np.empty((4, 4) + xx.shape)
+    for ii, (di, dj) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
+        i = i0 + di
+        j = j0 + dj
+        vat[0, ii] = psi[i, j] - sp
+        vat[1, ii] = 0.5 * (psi[i + 1, j] - psi[i - 1, j])
+        vat[2, ii] = 0.5 * (psi[i, j + 1] - psi[i, j - 1])
+        vat[3, ii] = 0.25 * (psi[i + 1, j + 1] - psi[i - 1, j + 1] - psi[i + 1, j - 1] + psi[i - 1, j - 1])
+    f = np.zeros((4, 4) + xx.shape)
+    f[1, 0] = vat[1, 0]
+    f[0, 1] = vat[2, 0]
+    f[1, 1] = vat[3, 0]
+    f[0, 2] = 3.0 * vat[0, 1] - 2.0 * f[0, 1] - vat[2, 1]
+    f[0, 3] = vat[2, 1] + f[0, 1] - 2.0 * vat[0, 1]
+    f[1, 2] = 3.0 * vat[1, 1] - 3.0 * f[1, 0] - vat[3, 1] - 2.0 * f[1, 1]
+    f[1, 3] = vat[3, 1] + 2.0 * f[1, 0] - 2.0 * vat[1, 1] + f[1, 1]
+    f[2, 0] = 3.0 * vat[0, 2] - 2.0 * f[1, 0] - vat[1, 2]
+    f[3, 0] = vat[1, 2] + f[1, 0] - 2.0 * vat[0, 2]
+    f[2, 1] = 3.0 * vat[2, 2] - 3.0 * f[0, 1] - vat[3, 2] - 2.0 * f[1, 1]
+    f[3, 1] = vat[3, 2] + 2.0 * f[0, 1] - 2.0 * vat[2, 2] + f[1, 1]
+    r1 = vat[0, 3] - vat[0, 2] - vat[2, 2] - (f[0, 2] + f[1, 2] + f[0, 3] + f[1, 3])
+    r2 = vat[1, 3] - vat[1, 2] - vat[3, 2] - (f[1, 2] + f[1, 3])
+    r3 = vat[2, 3] - vat[2, 2] - 2.0 * (f[0, 2] + f[1, 2]) - 3.0 * (f[0, 3] + f[1, 3])
+    r4 = vat[3, 3] - vat[3, 2] - 2.0 * f[1, 2] - 3.0 * f[1, 3]
+    f[2, 2] = 9.0 * r1 - 3.0 * r2 - 3.0 * r3 + r4
+    f[3, 2] = -6.0 * r1 + 3.0 * r2 + 2.0 * r3 - r4
+    f[2, 3] = -6.0 * r1 + 2.0 * r2 + 3.0 * r3 - r4
+    f[3, 3] = 4.0 * r1 - 2.0 * r2 - 2.0 * r3 + r4
+    px = np.stack([np.ones_like(xp), xp, xp * xp, xp ** 3])
+    pz = np.stack([np.ones_like(zp), zp, zp * zp, zp ** 3])
+    poly = px[:, None] * pz[None, :]
+    k = np.arange(4.0)[:, None, None]
+    pdd = np.zeros((6,) + xx.shape)
+    pdd[0] = np.sum(poly * f, axis=(0, 1)) + sp
+    pdd[1] = np.sum(poly[:3] * (k[1:4] * f[1:4]), axis=(0, 1)) / dr
+    pdd[4] = np.sum(poly[:2] * (k[1:3] * (k[1:3] + 1.0) * f[2:4]), axis=(0, 1)) / dr / dr
+    lz = np.arange(4.0)[None, :, None]
+    pdd[2] = np.sum(poly[:, :3] * (lz[:, 1:4] * f[:, 1:4]), axis=(0, 1)) / dz
+    pdd[5] = np.sum(poly[:, :2] * (lz[:, 1:3] * (lz[:, 1:3] + 1.0) * f[:, 2:4]), axis=(0, 1)) / dz / dz
+    pdd[3] = np.sum(poly[:3, :3] * (k[1:4] * lz[:, 1:4] * f[1:4, 1:4]), axis=(0, 1)) / dr / dz
+    return pdd[:, 0] if scalar else pdd
+
+
+def boxd1(psi, r, z, dr, dz, xx, zz):
+    """Scalar ``boxd`` in plain floats (same arithmetic as :func:`boxd`)."""
+    ival = int((1.0 + ERRT) * (1.0 + (xx - float(r[0])) / dr))
+    jval = int((1.0 + ERRT) * (1.0 + (zz - float(z[0])) / dz))
+    nr, nz = psi.shape
+    if ival < 1 or ival >= nr or jval < 1 or jval >= nz:
+        raise FloatingPointError("boxd: point out of grid")
+    i0, j0 = ival - 1, jval - 1
+    xp = (xx - float(r[i0])) / dr
+    zp = (zz - float(z[j0])) / dz
+    P = psi[i0 - 1:i0 + 3, j0 - 1:j0 + 3].tolist()
+    sp = P[1][1]
+    v = []
+    for di, dj in ((0, 0), (0, 1), (1, 0), (1, 1)):
+        a, b = 1 + di, 1 + dj
+        v.append((P[a][b] - sp, 0.5 * (P[a + 1][b] - P[a - 1][b]), 0.5 * (P[a][b + 1] - P[a][b - 1]),
+                  0.25 * (P[a + 1][b + 1] - P[a - 1][b + 1] - P[a + 1][b - 1] + P[a - 1][b - 1])))
+    f10, f01, f11 = v[0][1], v[0][2], v[0][3]
+    f02 = 3.0 * v[1][0] - 2.0 * f01 - v[1][2]
+    f03 = v[1][2] + f01 - 2.0 * v[1][0]
+    f12 = 3.0 * v[1][1] - 3.0 * f10 - v[1][3] - 2.0 * f11
+    f13 = v[1][3] + 2.0 * f10 - 2.0 * v[1][1] + f11
+    f20 = 3.0 * v[2][0] - 2.0 * f10 - v[2][1]
+    f30 = v[2][1] + f10 - 2.0 * v[2][0]
+    f21 = 3.0 * v[2][2] - 3.0 * f01 - v[2][3] - 2.0 * f11
+    f31 = v[2][3] + 2.0 * f01 - 2.0 * v[2][2] + f11
+    r1 = v[3][0] - v[2][0] - v[2][2] - (f02 + f12 + f03 + f13)
+    r2 = v[3][1] - v[2][1] - v[2][3] - (f12 + f13)
+    r3 = v[3][2] - v[2][2] - 2.0 * (f02 + f12) - 3.0 * (f03 + f13)
+    r4 = v[3][3] - v[2][3] - 2.0 * f12 - 3.0 * f13
+    f22 = 9.0 * r1 - 3.0 * r2 - 3.0 * r3 + r4
+    f32 = -6.0 * r1 + 3.0 * r2 + 2.0 * r3 - r4
+    f23 = -6.0 * r1 + 2.0 * r2 + 3.0 * r3 - r4
+    f33 = 4.0 * r1 - 2.0 * r2 - 2.0 * r3 + r4
+    F = ((0.0, f01, f02, f03), (f10, f11, f12, f13), (f20, f21, f22, f23), (f30, f31, f32, f33))
+    px = (1.0, xp, xp * xp, xp ** 3)
+    pz = (1.0, zp, zp * zp, zp ** 3)
+    p0 = p1 = p2 = p3 = p4 = p5 = 0.0
+    for k in range(4):
+        for l in range(4):
+            pkl = px[k] * pz[l]
+            p0 += pkl * F[k][l]
+            if k < 3:
+                p1 += pkl * (k + 1) * F[k + 1][l]
+            if k < 2:
+                p4 += pkl * (k + 1) * (k + 2) * F[k + 2][l]
+            if l < 3:
+                p2 += pkl * (l + 1) * F[k][l + 1]
+            if l < 2:
+                p5 += pkl * (l + 1) * (l + 2) * F[k][l + 2]
+            if k < 3 and l < 3:
+                p3 += pkl * (k + 1) * (l + 1) * F[k + 1][l + 1]
+    return (p0 + sp, p1 / dr, p2 / dz, p3 / dr / dz, p4 / dr / dr, p5 / dz / dz)
+
+
+def boxdl_many(psi, r, z, dr, dz, urr, vrr):
+    ri = (urr - r[0]) / dr
+    zj = (vrr - z[0]) / dz
+    ii = np.trunc(ri).astype(int)
+    jj = np.trunc(zj).astype(int)
+    tt = ri - ii
+    uu = zj - jj
+    return ((1.0 - tt) * (1.0 - uu) * psi[ii, jj] + tt * (1.0 - uu) * psi[ii + 1, jj]
+            + (1.0 - tt) * uu * psi[ii, jj + 1] + tt * uu * psi[ii + 1, jj + 1])
+
+
+def boxdl(psi, r, z, dr, dz, urr, vrr):
+    """``boxdl`` (ndop_4.f): bilinear value."""
+    ri = (urr - r[0]) / dr
+    zj = (vrr - z[0]) / dz
+    ii = int(ri)
+    jj = int(zj)
+    tt = ri - ii
+    uu = zj - jj
+    return ((1.0 - tt) * (1.0 - uu) * psi[ii, jj] + tt * (1.0 - uu) * psi[ii + 1, jj]
+            + (1.0 - tt) * uu * psi[ii, jj + 1] + tt * uu * psi[ii + 1, jj + 1])
+
+
+def spoint(psi, r, z, dr, dz, rw, zw):
+    """``spoint`` (oosep_4.f): damped Newton on grad psi = 0.
+
+    Returns ``(r, z, psi, ok)``; ``ok`` is False when the walk leaves the grid
+    (DINA then returns ``psi = -1e12``).
+    """
+    dxy = math.sqrt(dr * dr + dz * dz)
+    xe0 = ye0 = 0.0
+    nr, nz = psi.shape
+    pds = None
+    for _ in range(100):
+        if rw <= r[1] or rw >= r[nr - 2] or zw <= z[1] or zw >= z[nz - 2]:
+            return rw, zw, -1.0e12, False
+        pds = boxd1(psi, r, z, dr, dz, rw, zw)
+        det = pds[4] * pds[5] - pds[3] * pds[3]
+        if abs(det) < 1.0e-15:
+            raise FloatingPointError("spoint: zero determinant")
+        xe = (-pds[1] * pds[5] + pds[3] * pds[2]) / det
+        ye = (-pds[4] * pds[2] + pds[1] * pds[3]) / det
+        de = math.sqrt(xe * xe + ye * ye)
+        if abs(de) > dxy:
+            a = dxy / de
+            xe *= a
+            ye *= a
+        rw = rw + 0.5 * (xe + xe0)
+        zw = zw + 0.5 * (ye + ye0)
+        xe0, ye0 = xe, ye
+        if de < 1.0e-7 * dxy:
+            break
+    return rw, zw, float(pds[0]), True
+
+
+def fit(k, x1, x2, x3, x4, y1, y2, y3, y4, x, y):
+    """``fit`` (fit.f). ``k=1``: cubic value at ``x``; ``k=2``: root of ``f(x)=y``.
+
+    Returns ``(x, y)``.
+    """
+    c1 = y1 / ((x1 - x2) * (x1 - x3) * (x1 - x4))
+    c2 = y2 / ((x2 - x1) * (x2 - x3) * (x2 - x4))
+    c3 = y3 / ((x3 - x1) * (x3 - x2) * (x3 - x4))
+    c4 = y4 / ((x4 - x1) * (x4 - x2) * (x4 - x3))
+
+    def ev(x):
+        d1, d2, d3, d4 = x - x1, x - x2, x - x3, x - x4
+        d12, d13, d14, d23, d24, d34 = d1 * d2, d1 * d3, d1 * d4, d2 * d3, d2 * d4, d3 * d4
+        f = (c1 * d23 + c2 * d13 + c3 * d12) * d4 + c4 * d12 * d3
+        yp = c1 * (d23 + d24 + d34) + c2 * (d13 + d14 + d34) + c3 * (d12 + d14 + d24) + c4 * (d12 + d13 + d23)
+        return f, yp
+
+    if k == 1:
+        return x, ev(x)[0]
+    if not (min(y1, y2, y3, y4) <= y <= max(y1, y2, y3, y4)):
+        return 0.0, y
+    crit = (abs(y1) + abs(y2) + abs(y3) + abs(y4)) * 1.0e-05
+    i = 0
+    iturn = 0
+    xa = xb = ya = yb = 0.0
+    bracket = None
+    for xa_, xb_, ya_, yb_ in ((x1, x2, y1, y2), (x2, x3, y2, y3), (x3, x4, y3, y4)):
+        if (x - xa_) * (x - xb_) < 0.0:
+            bracket = (xa_, xb_, ya_, yb_)
+            break
+    if bracket is not None and (y - bracket[2]) * (y - bracket[3]) < 0.0:
+        xa, xb, ya, yb = bracket
+    else:
+        for xa_, xb_, ya_, yb_ in ((x2, x3, y2, y3), (x1, x2, y1, y2), (x3, x4, y3, y4)):
+            xa, xb, ya, yb = xa_, xb_, ya_, yb_
+            x = 0.5 * (xa + xb)
+            if (y - ya) * (y - yb) < 0.0:
+                break
+        else:
+            for xv, yv in ((x1, y1), (x2, y2), (x3, y3), (x4, y4)):
+                if y == yv:
+                    x = xv
+                    break
+            else:
+                return 0.0, y
+    for _ in range(100000):
+        f, yp = ev(x)
+        if abs(f - y) < crit:
+            iturn = 1
+        if i != 1:
+            dydx = (yb - ya) / (xb - xa)
+            if not abs(yp - dydx) < 0.2 * abs(yp):
+                if (f - y) * (ya - y) < 0.0:
+                    xb, yb = x, f
+                else:
+                    xa, ya = x, f
+                x = 0.5 * (xa + xb)
+                i = 1
+                continue
+        if (f - y) * (ya - y) < 0.0:
+            xb, yb = x, f
+        else:
+            xa, ya = x, f
+        dydx = (yb - ya) / (xb - xa)
+        if abs(yp - dydx) < 0.2 * abs(yp):
+            dydx = yp
+        if abs(dydx) < 1.0e-8:
+            return x, y
+        x = x - (f - y) / dydx
+        if iturn == 1:
+            return x, y
+        i = 0
+    return x, y
+
+
+def feeti(psi, x, xp, aval=0.0):
+    """``feeti`` (ndop1_new2_400.f): 4-point cubic value at ``xp``; ``aval`` is kept when no interval holds ``xp``."""
+    n = len(x)
+    n1 = n - 1
+    for i in range(1, n1 + 1):
+        if (xp - x[i]) * (xp - x[i - 1]) > 0.0:
+            continue
+        if 1 < i < n1:
+            return fit(1, x[i - 2], x[i - 1], x[i], x[i + 1], psi[i - 2], psi[i - 1], psi[i], psi[i + 1], xp, 0.0)[1]
+        if i == 1:
+            return fit(1, x[0], x[1], x[2], x[3], psi[0], psi[1], psi[2], psi[3], xp, 0.0)[1]
+        if i == n1:
+            aval = fit(1, x[i - 3], x[i - 2], x[i - 1], x[i], psi[i - 3], psi[i - 2], psi[i - 1], psi[i], xp, 0.0)[1]
+    return aval
+
+
+def linear_many(psi, x, xp):
+    """``linear`` (ndop1_new2_400.f) at many points; the last interval holding ``xp`` wins."""
+    psi = np.asarray(psi, float)
+    x = np.asarray(x, float)
+    xp = np.asarray(xp, float)
+    out = np.zeros_like(xp)
+    for i in range(len(x) - 1):
+        m = ~((xp - x[i + 1]) * (xp - x[i]) > 0.0)
+        out = np.where(m, psi[i] + (xp - x[i]) * (psi[i + 1] - psi[i]) / (x[i + 1] - x[i]), out)
+    return out
+
+
+def _test_pr(pts, k_new):
+    p = pts[k_new]
+    cnt = 0
+    for q in pts[:k_new]:
+        if math.sqrt((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) <= 0.01:
+            cnt += 1
+    return cnt
+
+
+def fluxcont_points(psi, x, y, aval, dacur):
+    """Contour crossings of ``fluxcont`` (ndop_4.f), in DINA's order, before ``sort``."""
+    n, m = psi.shape
+    n1, m1 = n - 1, m - 1
+    buf = np.empty((4000, 2))
+    cnt_ = [0]
+    pts = []
+
+    def add(px, py):
+        k = cnt_[0]
+        if k:
+            d = np.sqrt((buf[:k, 0] - px) ** 2 + (buf[:k, 1] - py) ** 2)
+            dup = int(np.count_nonzero(d <= 0.01))
+        else:
+            dup = 0
+        buf[k] = (px, py)
+        cnt_[0] = k + 1 - dup
+
+    for j, i in zip(*np.nonzero((psi == aval).T)):
+        add(x[i], y[j])
+    s = aval - psi
+    hz = (s[1:, :] * s[:-1, :] < 0.0)
+    for j, i in zip(*np.nonzero(hz.T)):
+        i1 = i + 1
+        if abs(psi[i, j] - aval) <= dacur * abs(aval):
+            add(x[i], y[j])
+            continue
+        if abs(psi[i + 1, j] - aval) <= dacur * abs(aval):
+            add(x[i + 1], y[j])
+            continue
+        if 1 < i1 < n1:
+            xr, _ = fit(2, x[i - 1], x[i], x[i + 1], x[i + 2], psi[i - 1, j], psi[i, j], psi[i + 1, j], psi[i + 2, j], x[i], aval)
+            add(xr, y[j])
+        if i1 == 1:
+            xr, _ = fit(2, x[i], x[i + 1], x[i + 2], x[i + 3], psi[i, j], psi[i + 1, j], psi[i + 2, j], psi[i + 3, j], x[i], aval)
+            add(xr, y[j])
+        if i1 == n1:
+            xr, _ = fit(2, x[i - 2], x[i - 1], x[i], x[i + 1], psi[i - 2, j], psi[i - 1, j], psi[i, j], psi[i + 1, j], x[i], aval)
+            add(xr, y[j])
+    vt = (s[:, 1:] * s[:, :-1] < 0.0)
+    for i, j in zip(*np.nonzero(vt)):
+        j1 = j + 1
+        if abs(psi[i, j] - aval) <= dacur * abs(aval):
+            add(x[i], y[j])
+            continue
+        if abs(psi[i, j + 1] - aval) <= dacur * abs(aval):
+            add(x[i], y[j + 1])
+            continue
+        if 1 < j1 < m1:
+            yr, _ = fit(2, y[j - 1], y[j], y[j + 1], y[j + 2], psi[i, j - 1], psi[i, j], psi[i, j + 1], psi[i, j + 2], y[j], aval)
+            add(x[i], yr)
+        if j1 == 1:
+            yr, _ = fit(2, y[j], y[j + 1], y[j + 2], y[j + 3], psi[i, j], psi[i, j + 1], psi[i, j + 2], psi[i, j + 3], y[j], aval)
+            add(x[i], yr)
+        if j1 == m1:
+            yr, _ = fit(2, y[j - 2], y[j - 1], y[j], y[j + 1], psi[i, j - 2], psi[i, j - 1], psi[i, j], psi[i, j + 1], y[j], aval)
+            add(x[i], yr)
+    del pts
+    return buf[:cnt_[0]].copy()
+
+
+def _last_argmin(d):
+    return len(d) - 1 - int(np.argmin(d[::-1]))
+
+
+def sort_first_curve(pts, r0, z0, delta0):
+    """First curve of ``sort`` (ndop_4.f), closed when its ends are within ``delta0``."""
+    k = len(pts)
+    used = np.zeros(k, bool)
+    d = np.hypot(pts[:, 0] - r0, pts[:, 1] - z0)
+    kj = _last_argmin(d)
+    cur = []
+    while True:
+        cur.append(pts[kj].copy())
+        used[kj] = True
+        if used.all():
+            break
+        d = np.hypot(pts[:, 0] - cur[-1][0], pts[:, 1] - cur[-1][1])
+        d[used] = np.inf
+        kj = _last_argmin(d)
+        if not d[kj] <= delta0:
+            break
+    while not used.all():
+        d = np.hypot(pts[:, 0] - cur[0][0], pts[:, 1] - cur[0][1])
+        d[used] = np.inf
+        kj = _last_argmin(d)
+        if not d[kj] <= delta0:
+            break
+        cur.insert(0, pts[kj].copy())
+        used[kj] = True
+    c = np.array(cur)
+    for i in range(1, len(c) - 1):
+        v0 = c[i] - c[i - 1]
+        v1 = c[i + 1] - c[i]
+        if v1[0] * v0[0] + v1[1] * v0[1] < 0.0:
+            c[[i - 1, i]] = c[[i, i - 1]]
+    if math.hypot(*(c[0] - c[-1])) <= delta0:
+        c = np.vstack([c, c[:1]])
+    return c
+
+
+def pomin_pet_r(tetpol, rm, zm, rxb, zxb, ro0_prev):
+    """``pomin_pet_r``: ray length to the closed curve at angles ``tetpol``.
+
+    Returns ``(ro0, rxb, zxb)``; the curve comes back in the orientation DINA
+    leaves it in.
+    """
+    pi = math.pi
+    vecpro = (rxb[0] - rm) * (zxb[1] - zm) - (zxb[0] - zm) * (rxb[1] - rm)
+    if not vecpro > 0:
+        rxb = rxb[::-1].copy()
+        zxb = zxb[::-1].copy()
+    nxb = len(rxb)
+    drx = rxb - rm
+    dzx = zxb - zm
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tet = np.arctan(dzx / drx)
+    tet = np.where(drx < 0.0, tet + pi, tet)
+    tetxb = np.empty(nxb)
+    tetxb[0] = tet[0]
+    for ig in range(1, nxb):
+        t = tet[ig]
+        if t - tetxb[ig - 1] < 0.0:
+            t += 2.0 * pi
+        tetxb[ig] = t
+    roxb = np.sqrt(drx ** 2 + dzx ** 2)
+    ntet = len(tetpol)
+    ro0 = np.array(ro0_prev, float).copy()
+    cwk = 0.0
+    for j in range(1, ntet - 1):
+        tp = tetpol[j]
+        if tp < tetxb[0]:
+            tp += 2.0 * pi
+        if tp > tetxb[-1]:
+            tp -= 2.0 * pi
+        cwk = feeti(roxb, tetxb, tp, cwk)
+        ro0[j] = cwk
+    ro0[0] = ro0[ntet - 2]
+    ro0[ntet - 1] = ro0[1]
+    return ro0, rxb, zxb
+
+
+def sec(x1, x2, y1, y2, u1, u2, v1, v2):
+    """``SEC`` (ndop_4.f): intersection of line (x1,y1)-(x2,y2) with (u1,v1)-(u2,v2)."""
+    kv = ky = ku = kx = 1
+    a1 = b1 = c1 = a2 = b2 = c2 = 0.0
+    if abs(v2 - v1) < 1.0e-13:
+        a1, b1, c1, kv = 0.0, 1.0, v1, 0
+    if abs(u2 - u1) < 1.0e-13:
+        a1, b1, c1, ku = 1.0, 0.0, u1, 0
+    if abs(y2 - y1) < 1.0e-13:
+        a2, b2, c2, ky = 0.0, 1.0, y1, 0
+    if abs(x2 - x1) < 1.0e-13:
+        a2, b2, c2, kx = 1.0, 0.0, x1, 0
+    if ku == 1 and kv == 1:
+        a1 = 1.0 / (u2 - u1)
+        b1 = -1.0 / (v2 - v1)
+        c1 = a1 * u1 + b1 * v1
+    if kx == 1 and ky == 1:
+        a2 = 1.0 / (x2 - x1)
+        b2 = -1.0 / (y2 - y1)
+        c2 = a2 * x1 + b2 * y1
+    if ku == 0 and kx == 0:
+        return 1000.0, 1000.0
+    if kv == 0 and ky == 0:
+        return 1000.0, 1000.0
+    de = a1 * b2 - a2 * b1
+    return (c1 * b2 - b1 * c2) / de, (a1 * c2 - c1 * a2) / de
+
+
+def pomin_m(tet, um, vm, xu, yu, eu):
+    """``pomin_m`` (uuu.f): ray length from the axis to the limiter polygon.
+
+    Returns ``(pom, tet)``; DINA overwrites ``tet(1) = tet(2) - tet(3)``.
+    """
+    tet = np.array(tet, float).copy()
+    m = len(tet)
+    m1 = m - 1
+    tet[0] = tet[1] - tet[2]
+    pom = np.full(m, 2.0e5)
+    eu_r = 0.1 * eu
+    xu = np.asarray(xu, float)
+    yu = np.asarray(yu, float)
+    ii = np.arange(1, m1)
+    rt = (um + eu_r * np.cos(tet[ii]))[:, None]
+    zt = (vm + eu_r * np.sin(tet[ii]))[:, None]
+    x1, x2 = xu[1:][None, :], xu[:-1][None, :]
+    y1, y2 = yu[1:][None, :], yu[:-1][None, :]
+    rr, zz = sec_many(x1, x2, y1, y2, rt, um, zt, vm)
+    d1 = np.sqrt((x1 - rr) ** 2 + (y1 - zz) ** 2)
+    d2 = np.sqrt((x2 - rr) ** 2 + (y2 - zz) ** 2)
+    d3 = np.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2)
+    ok = (rr > 0.0) & (np.abs(d3 - (d1 + d2)) < 0.01)
+    e1 = np.sqrt((rt - um) ** 2 + (zt - vm) ** 2)
+    e2 = np.sqrt((rr - rt) ** 2 + (zz - zt) ** 2)
+    e3 = np.sqrt((rr - um) ** 2 + (zz - vm) ** 2)
+    ok &= np.abs(e3 - (e1 + e2)) < 0.01
+    ok &= (rr - um) * (rt - um) + (zz - vm) * (zt - vm) > 0.0
+    dist = np.where(ok, np.sqrt((rr - um) ** 2 + (zz - vm) ** 2), np.inf)
+    pom[ii] = np.minimum(2.0e5, dist.min(axis=1))
+    pom[0] = pom[m1 - 1]
+    pom[m - 1] = pom[1]
+    return pom, tet
+
+
+def sec_many(x1, x2, y1, y2, u1, u2, v1, v2):
+    """:func:`sec` broadcast over arrays."""
+    x1, x2, y1, y2, u1, u2, v1, v2 = np.broadcast_arrays(*(np.asarray(a, float) for a in (x1, x2, y1, y2, u1, u2, v1, v2)))
+    kv = ~(np.abs(v2 - v1) < 1.0e-13)
+    ku = ~(np.abs(u2 - u1) < 1.0e-13)
+    ky = ~(np.abs(y2 - y1) < 1.0e-13)
+    kx = ~(np.abs(x2 - x1) < 1.0e-13)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a1 = np.where(~ku, 1.0, np.where(~kv, 0.0, 1.0 / (u2 - u1)))
+        b1 = np.where(~ku, 0.0, np.where(~kv, 1.0, -1.0 / (v2 - v1)))
+        c1 = np.where(~ku, u1, np.where(~kv, v1, a1 * u1 + b1 * v1))
+        a2 = np.where(~kx, 1.0, np.where(~ky, 0.0, 1.0 / (x2 - x1)))
+        b2 = np.where(~kx, 0.0, np.where(~ky, 1.0, -1.0 / (y2 - y1)))
+        c2 = np.where(~kx, x1, np.where(~ky, y1, a2 * x1 + b2 * y1))
+        de = a1 * b2 - a2 * b1
+        x = (c1 * b2 - b1 * c2) / de
+        y = (a1 * c2 - c1 * a2) / de
+    bad = (~ku & ~kx) | (~kv & ~ky)
+    return np.where(bad, 1000.0, x), np.where(bad, 1000.0, y)
+
+
+def separatrix1(psi, r, z, dr, dz, i1, i2, i3, m, uk, vk, um, vm, pom, sinus, cosin, pocoef, psep):
+    """``separatrix1`` (ndop_4.f) with ``boxdl``. Indices are Fortran 1-based.
+
+    Returns ``(psep, rsep, zsep, isep, ksep)``; ``None`` entries mean DINA
+    leaves the caller's value untouched.
+    """
+    p_min = psep
+    rsep = zsep = isep = ksep = None
+    for i0 in range(i1, i2 + 1):
+        i = i0 + i3 - i1
+        if i > i2:
+            i = i - i2 + 1
+        c = i - 1
+        ps = 1.0e19
+        po = math.sqrt((uk[c] - um) ** 2 + (vk[c] - vm) ** 2)
+        dpo = pocoef
+        poi = 0.9 * po
+        cs, sn, pm = float(cosin[c]), float(sinus[c]), float(pom[c])
+        re = um + poi * cs
+        ze = vm + poi * sn
+        nstep = max(int((pm - poi) / dpo) + 3, 2)
+        seq = np.cumsum(np.concatenate([[poi - dpo], np.full(nstep, dpo)]))[1:]
+        hit = np.nonzero(seq >= pm)[0]
+        if hit.size:
+            seq = seq[:hit[0] + 1]
+            seq[-1] = pm
+        klms = np.zeros(seq.size, int)
+        if hit.size:
+            klms[-1] = 1
+        res = um + seq * cs
+        zes = vm + seq * sn
+        pss = boxdl_many(psi, r, z, dr, dz, res, zes).tolist()
+        for k in range(seq.size):
+            klm = int(klms[k])
+            re0, ze0 = re, ze
+            re, ze = float(res[k]), float(zes[k])
+            ps0 = ps
+            ps = pss[k]
+            if ps > ps0:
+                klm = 0
+            if klm == 1:
+                if ps >= p_min:
+                    p_min, rsep, zsep, isep, ksep, psep = ps, re, ze, i, -1, ps
+                break
+            if ps < p_min:
+                break
+            if ps < ps0:
+                if k == seq.size - 1:
+                    raise RuntimeError("separatrix1: ray ended without a decision")
+                continue
+            ps = ps0
+            p_min, rsep, zsep, isep, ksep, psep = ps, re0, ze0, i, 1, ps
+            break
+    return psep, rsep, zsep, isep, ksep
