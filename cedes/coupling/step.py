@@ -361,7 +361,7 @@ def _en01_pressure_profiles(ctx, state, out):
 
     The shape stays ``1+(1-a²)*(te_a-1)`` with a flat ``pne``. ``te_a`` is the
     axis that makes the ``VI*HA`` average equal the zero-dimensional ``t_e``,
-    not ``t_e`` itself and not a peaked density.
+    not ``t_e`` itself. ``pne`` is ``into_imp_kav_c``'s ``den = n_d*10``.
     """
     from cedes.equilibrium.dina_picard import (
         equilibrium_shells, into_imp_kav_axes, ppx_pffx_corr2, profiles_from_equilibrium,
@@ -369,7 +369,10 @@ def _en01_pressure_profiles(ctx, state, out):
 
     te = float(getattr(state, "zd_te", np.nan))
     ti = float(getattr(state, "zd_ti", np.nan))
-    ne_0 = float(getattr(state, "zd_ne", np.nan))
+    # into_imp_kav_c writes den = n_d*10 and pne = den. n_d is the 0D
+    # deuterium density in 10^20 m^-3, so pne = n_d_SI / 1e19. pp_calc
+    # multiplies that pne, not the electron density.
+    ne_0 = float(getattr(state, "zd_nd", np.nan))
     if not (np.isfinite(te) and np.isfinite(ti) and np.isfinite(ne_0) and ne_0 > 0.0):
         return None
     te0 = float(getattr(state, "zd_te_prev", te))
@@ -455,13 +458,13 @@ def _dina_cycle(ctx, state, extrapolate):
     # equilibrium. The crossing step keeps the limiter contour it already publishes.
     if (
         getattr(state, "dina_tpl_ready", False)
-        and not getattr(ctx, "dina_used_curprof", False)
+        and not getattr(state, "dina_curprof_used", False)
     ):
         from cedes.equilibrium.dina_picard import cur_prof
         state.dina_pp, state.dina_pff, state.dina_poa = cur_prof(50)
-        ctx.dina_used_curprof = True
-        # The first ptoke1 of this step still reads cur_prof. The next one
-        # reads pp_calc / TOKK, the block after equil's first loop returns.
+        state.dina_curprof_used = True
+        # cur_prof is only the first free-boundary loop. pp_calc is installed
+        # after that loop returns, which is the profile the next ptoke1 reads.
         ctx.dina_pp_from_calc = True
     # ppx_pffx writes ppx(n)=pffx(n)=0, then ppx_pffx_corr2 tapers the outer
     # fifth, once before the ptoke1 loop. The pass after the first solve
@@ -510,10 +513,24 @@ def _dina_cycle(ctx, state, extrapolate):
                 )
                 n_eq += 1
                 _dina_plant_equilibrium(state, ev)
-                if int_tok == 1 and getattr(ctx, "dina_pp_from_calc", False) and not cross:
-                    _dina_pp_after_first(ctx, state, ev)
-                    ctx.dina_pp_from_calc = False
                 it1 = int_tok <= 3 or float(ev["out"].resid) > EPS2
+            # equil returns from the first ptoke1 loop, then pp_calc / TOKK,
+            # then a second ptoke1 loop. Swapping the profile after the first
+            # pass samples bvert on an unconverged cur_prof column.
+            if getattr(ctx, "dina_pp_from_calc", False) and not cross and ev is not None:
+                _dina_pp_after_first(ctx, state, ev)
+                ctx.dina_pp_from_calc = False
+                it1 = True
+                int_tok = 0
+                while it1 and int_tok < 20:
+                    int_tok += 1
+                    ev = _evaluate(
+                        ctx, state, np.asarray(state.psi_pl), np.asarray(state.I_e),
+                        np.asarray(state.s_ff), np.asarray(state.ffprime), None, extrapolate,
+                    )
+                    n_eq += 1
+                    _dina_plant_equilibrium(state, ev)
+                    it1 = int_tok <= 3 or float(ev["out"].resid) > EPS2
             ctx.dina_skip_gen = False
             if cross and ev is not None and not getattr(ctx, "dina_second_done", False):
                 # Second gen, after the persisted boundary. Same voltage and
@@ -553,6 +570,10 @@ def _dina_cycle(ctx, state, extrapolate):
             ctx.dina_zvel = float(zvel)
             if not retry_z:
                 break
+            # The next pass is compared with the velocity this pass just
+            # wrote. A stable column then leaves the block instead of
+            # repeating it for the rest of the 15 tries.
+            zvel0 = float(zvel)
             _dina_plant_profiles(state, ev)
     finally:
         _dina_restore(state, saved)
@@ -2566,6 +2587,8 @@ def _finish(ctx, state, ev, outer, mix):
             new.dina_tpl0 = float(out.Ip) / 1.0e3
         if dina.get("tpl_ready") or getattr(state, "dina_tpl_ready", False):
             new.dina_tpl_ready = True
+        if getattr(state, "dina_curprof_used", False):
+            new.dina_curprof_used = True
         if dina.get("fdd_hold_used"):
             new.dina_fdd_hold = None
         elif dina.get("fdd_hold") is not None:
