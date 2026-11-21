@@ -1774,6 +1774,7 @@ def picard(
     zref = float(zref)
     errm = 1.0
     al1 = 1.0
+    tok_last = float("nan")
     n_iter = 0
     region = None
     # equil sets rref = rmag at the start of the step. At the ptoke0 exit that
@@ -1830,7 +1831,7 @@ def picard(
             al1 = 1.0
         else:
             f = current_density(R, region["psiN"], region["mask"], poa, pp_w, pff_w, rs0)
-            al1, _tok = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
+            al1, tok_last = scale_to_tpl(f, R, tpl, float(R[1] - R[0]), float(Z[1] - Z[0]))
         work_f = f * al1
         boundary = boundary_from_current(R, Z, -work_f * R[:, None])
         solved = solve_plasma(R, Z, work_f, boundary)
@@ -1862,6 +1863,8 @@ def picard(
     )
     state.axis_r_cm = float(seed_r)
     state.axis_z_cm = float(seed_z)
+    state.tok = float(tok_last)
+    state.tpl = float(tpl)
     state.report_line_cm = line
     state.eu_cm = float(eu_now)
     state.elong = float(elong_now)
@@ -2118,6 +2121,8 @@ def equilibrium_si(
         "errm": state.errm,
         "n_iter": state.n_iter,
         "al1": state.al1,
+        "tok": float(getattr(state, "tok", float("nan"))),
+        "tpl": float(getattr(state, "tpl", float("nan"))),
         "eu_cm": float(getattr(state, "eu_cm", BREAK_EU_CM)),
         "elong": float(getattr(state, "elong", 1.0)),
     }

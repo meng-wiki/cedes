@@ -1870,11 +1870,9 @@ def _dina_diffusion(ctx, state, ev, pre):
     # pl_integ: fdd = 2π * boxda mean of psext on this xbound. psext is
     # PF·FLUXARR + tcam·vesarr, the conductor field only.
     # tpl_cal writes udd = -(fdd-fdd0)/(tay*100) and does not average
-    # udd_ex with the previous beat. time_step's fdd0 is that same mean
-    # from the currents before this gen. DINA's xbound moves by centimetres,
-    # so the subtraction is the change of the conductor field over tay.
-    # A stored fdd0 was sampled on the previous polyline; when that line
-    # jumps by decimetres the geometry change enters udd (43 V, then 2.5 V).
+    # udd_ex with the previous beat. time_step copies this step's fdd onto
+    # fdd0. The next tpl_cal subtracts that stored mean, not a fresh sample
+    # of the previous currents on this step's line.
     na = _n_active(ctx.tables)
     R_ax = np.asarray(ctx.tables.R)
     Z_ax = np.asarray(ctx.tables.Z)
@@ -1898,8 +1896,14 @@ def _dina_diffusion(ctx, state, ev, pre):
             hold_used = True
     psi_now = np.asarray(_external_flux_jit(ctx.tables, I_now[:na], I_now[na:]))
     fdd = fdd_of_boundary(psi_now, R_ax, Z_ax, bound_R, bound_Z)
+    # time_step's fdd0 is the previous step's fdd. Resampling I_prev on this
+    # xbound makes the two means share the line, so at 1.206 s they differ by
+    # tens instead of the stored drop.
+    stored_fdd0 = getattr(state, "dina_fdd0", None)
     fdd0 = None
-    if I_prev is not None:
+    if stored_fdd0 is not None and np.isfinite(float(stored_fdd0)):
+        fdd0 = float(stored_fdd0)
+    elif I_prev is not None:
         I_prev = np.asarray(I_prev, dtype=np.float64)
         if I_prev.shape == I_now.shape:
             psi_prev = np.asarray(_external_flux_jit(ctx.tables, I_prev[:na], I_prev[na:]))
@@ -1982,13 +1986,17 @@ def _dina_diffusion(ctx, state, ev, pre):
                 ctx.tables, np.zeros(na), d_ves))
             f_ves = fdd_of_boundary(psi_ves, R_ax, Z_ax, bound_R, bound_Z)
             ves_fdd = float("nan") if f_ves is None else float(f_ves)
+        eq = ev.get("dina_eq") or {}
         print(
             f"tpl-terms t={t_s:.3f} pll={float(pll_now or float('nan')):.6g} pll0={float(pll0_use):.6g} "
             f"udd={float(udd):.6g} U={u_edge:.6g} UDM={udm:.6g} dext={dext:.6g} "
             f"phi={phi:.6g} tpl={float(diff.get('tpl_kA', float('nan'))):.6g} "
             f"fdd={float(fdd) if fdd is not None else float('nan'):.8g} "
             f"fdd0={float(fdd0) if fdd0 is not None else float('nan'):.8g} "
-            f"dIves={ves_sum:.6g} |dIves|={ves_l1:.6g} fdd_ves={ves_fdd:.6g}",
+            f"dIves={ves_sum:.6g} |dIves|={ves_l1:.6g} fdd_ves={ves_fdd:.6g} "
+            f"al1={float(eq.get('al1', float('nan'))):.8g} "
+            f"tok={float(eq.get('tok', float('nan'))):.8g} "
+            f"tpl_in={float(eq.get('tpl', float('nan'))):.8g}",
             flush=True,
         )
     diff["fdd_line"] = (np.asarray(bound_R, dtype=np.float64).copy(),
