@@ -1540,22 +1540,20 @@ def picard(
         if ax is not None and np.isfinite(ax[0]) and np.isfinite(ax[1]):
             seed_r, seed_z = float(ax[0]), float(ax[1])
         line = getattr(plasma_boundary, "last_line", None)
-        # eu and the contact stay on this contour. The next psep walk uses
-        # them; taking them from the bare flux sent the column off the
-        # limiter at 1.220 s.
-        shape_line = line
         # After 1.202 s the stored bvert is negative and its R² term stops
         # the virtual contour at 7.378 m. DINA's column is 7.653 m. The
-        # published separatrix is the conductor-plus-plasma flux.
+        # published separatrix is the conductor-plus-plasma flux. The current
+        # mask stays on the virtual contour: moving that current onto the
+        # bare flux collapses the column.
         if physical_separatrix:
-            plasma_boundary(
+            _bm, _bn, col_b, rb, zb, _dv = plasma_boundary(
                 psi_bare, R, Z, tables_m.inside_limiter, wall_r, wall_z,
                 seed_r, seed_z, sign, eu=eu_in, elong=elong_in,
             )
             phys_line = getattr(plasma_boundary, "last_line", None)
             if phys_line is not None and np.asarray(phys_line[0]).size >= 4:
                 line = phys_line
-        column = (col_mask, col_psi_n, col_b, rb, zb, line, shape_line)
+        column = (col_mask, col_psi_n, col_b, rb, zb, line)
         # index_calc writes eu after the equilibrium. This search keeps eu_in.
         region = {"mask": col_mask, "psiN": col_psi_n}
         last_bound = (col_mask, col_psi_n, col_b, rb, zb)
@@ -1580,10 +1578,9 @@ def picard(
     if last_bound is not None:
         bound_mask, bound_n, bound_psi, bound_r, bound_z = last_bound
     line = None if column is None else column[5]
-    shape_line = line if column is None or len(column) < 7 else column[6]
-    if shape_line is not None and np.asarray(shape_line[0]).size >= 4:
-        width = float(np.nanmax(shape_line[0]) - np.nanmin(shape_line[0]))
-        height = float(np.nanmax(shape_line[1]) - np.nanmin(shape_line[1]))
+    if line is not None and np.asarray(line[0]).size >= 4:
+        width = float(np.nanmax(line[0]) - np.nanmin(line[0]))
+        height = float(np.nanmax(line[1]) - np.nanmin(line[1]))
         if width > 1.0e-6:
             eu_now = 0.5 * width
             elong_now = height / width
