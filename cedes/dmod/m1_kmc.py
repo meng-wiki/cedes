@@ -143,6 +143,8 @@ class KavContr:
         self._pf = {"t": [0.0] * 9997, "tpl": [0.0] * 9997, "pf": [[0.0] * 15 for _ in range(9997)],
                     "t_val": [0.0] * 9997, "tpl_val": [0.0] * 9997, "pf_val": [0.0] * 9997}
         self._volt = [[0.0] * 20 for _ in range(500)]
+        self._cache = {}
+        self._volt_calls = 0
         self._gaps = [[[0.0, 0.0] for _ in range(50)] for _ in range(7)]
         self._gaps_term = [[[0.0, 0.0] for _ in range(50)] for _ in range(7)]
 
@@ -216,6 +218,11 @@ class KavContr:
         st = self._st
         npf = 11
         st["pf_lookup3.i_en"] += 1
+        # From the second call on the output only re-copies the tables read at the first.
+        out = self._cache.get("pf_lookup3")
+        if out is not None:
+            y0[0:len(out)] = out
+            return
         n_max = self._scen_read(st["pf_lookup3.i_en"], npf)
         t_val, tpl_val, pf_val = self._pf["t_val"], self._pf["tpl_val"], self._pf["pf_val"]
         for i in range(n_max + 1, 1000):
@@ -229,9 +236,15 @@ class KavContr:
             for j in range(1, npf + 1):
                 y0[k] = pf_val[j + i * npf]
                 k += 1
+        if st["pf_lookup3.i_en"] >= 2:
+            self._cache["pf_lookup3"] = list(y0[0:k])
 
     def _read_volt(self, y0, n_mc):
         st, y = self._st, self._volt
+        out = self._cache.get("read_volt")
+        if out is not None:
+            y0[0:len(out)] = out
+            return
         if st["read_volt.kl"] == 0:
             for j in range(500):
                 y[j][0] = -1001.0
@@ -261,6 +274,9 @@ class KavContr:
         for kk in range(20):
             for j in range(500):
                 y0[kk + j * 20] = y[j][kk]
+        if st["read_volt.kl"] == 1 and self._volt_calls >= 1:
+            self._cache["read_volt"] = list(y0[0:10000])
+        self._volt_calls += 1
 
     def _read_control_data2(self, y0, _par):
         st, f = self._st, self.f

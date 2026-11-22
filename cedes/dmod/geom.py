@@ -10,6 +10,11 @@ import math
 
 import numpy as np
 
+try:
+    from cedes.dmod import _nb
+except ImportError:  # pragma: no cover
+    _nb = None
+
 ERRT = 1.0e-14
 
 
@@ -35,6 +40,17 @@ def boxd(psi, r, z, dr, dz, xx, zz):
         return _boxd_nb(np.asarray(psi, dtype=np.float64), np.asarray(r, dtype=np.float64), np.asarray(z, dtype=np.float64),
                         float(dr), float(dz), xx, np.broadcast_to(zz, xx.shape).astype(np.float64), i0, j0)
     return boxd_py(psi, r, z, dr, dz, xx, zz)
+
+
+def boxd_psi_many(psi, r, z, dr, dz, xx, zz):
+    """``boxd1(...)[0]`` at each point of the 1-D arrays ``xx``, ``zz`` (bitwise the same values)."""
+    xx = np.ascontiguousarray(xx, dtype=np.float64)
+    zz = np.ascontiguousarray(np.broadcast_to(zz, xx.shape), dtype=np.float64)
+    if _boxd_nb is None:
+        return np.array([boxd1(psi, r, z, dr, dz, float(a), float(b))[0] for a, b in zip(xx, zz)])
+    i0, j0 = _cell(psi, r, z, dr, dz, xx, zz)
+    return _boxd_nb(np.asarray(psi, dtype=np.float64), np.asarray(r, dtype=np.float64),
+                    np.asarray(z, dtype=np.float64), float(dr), float(dz), xx, zz, i0, j0)[0]
 
 
 def boxd_py(psi, r, z, dr, dz, xx, zz):
@@ -90,8 +106,29 @@ def boxd_py(psi, r, z, dr, dz, xx, zz):
     return pdd[:, 0] if scalar else pdd
 
 
+def _raise(status):
+    if status == _nb.OUT_OF_GRID:
+        raise FloatingPointError("boxd: point out of grid")
+    if status == _nb.ZERO_DET:
+        raise FloatingPointError("spoint: zero determinant")
+    if status == _nb.NAN:
+        raise ValueError("cannot convert float NaN to integer")
+    if status == _nb.RAY:
+        raise RuntimeError("separatrix1: ray ended without a decision")
+    raise IndexError("boxd: stencil outside psi")
+
+
 def boxd1(psi, r, z, dr, dz, xx, zz):
     """Scalar ``boxd`` in plain floats (same arithmetic as :func:`boxd`)."""
+    if _nb is not None:
+        out = _nb.boxd1(psi, r, z, float(dr), float(dz), float(xx), float(zz))
+        if out[0]:
+            _raise(out[0])
+        return out[1:]
+    return boxd1_py(psi, r, z, dr, dz, xx, zz)
+
+
+def boxd1_py(psi, r, z, dr, dz, xx, zz):
     ival = int((1.0 + ERRT) * (1.0 + (xx - float(r[0])) / dr))
     jval = int((1.0 + ERRT) * (1.0 + (zz - float(z[0])) / dz))
     nr, nz = psi.shape
@@ -174,6 +211,15 @@ def spoint(psi, r, z, dr, dz, rw, zw):
     Returns ``(r, z, psi, ok)``; ``ok`` is False when the walk leaves the grid
     (DINA then returns ``psi = -1e12``).
     """
+    if _nb is not None:
+        s, rw, zw, p, ok = _nb.spoint(psi, r, z, float(dr), float(dz), float(rw), float(zw))
+        if s:
+            _raise(s)
+        return rw, zw, p, ok
+    return spoint_py(psi, r, z, dr, dz, rw, zw)
+
+
+def spoint_py(psi, r, z, dr, dz, rw, zw):
     dxy = math.sqrt(dr * dr + dz * dz)
     xe0 = ye0 = 0.0
     nr, nz = psi.shape
@@ -472,6 +518,12 @@ def pomin_pet_r(tetpol, rm, zm, rxb, zxb, ro0_prev):
     with np.errstate(divide="ignore", invalid="ignore"):
         tet = np.arctan(dzx / drx)
     tet = np.where(drx < 0.0, tet + pi, tet)
+    roxb = np.sqrt(drx ** 2 + dzx ** 2)
+    ntet = len(tetpol)
+    ro0 = np.array(ro0_prev, float).copy()
+    if _pet_nb is not None:
+        _pet_nb(np.ascontiguousarray(tet, dtype=np.float64), roxb, np.ascontiguousarray(tetpol, dtype=np.float64), ro0)
+        return ro0, rxb, zxb
     tetxb = np.empty(nxb)
     tetxb[0] = tet[0]
     for ig in range(1, nxb):
@@ -479,9 +531,6 @@ def pomin_pet_r(tetpol, rm, zm, rxb, zxb, ro0_prev):
         if t - tetxb[ig - 1] < 0.0:
             t += 2.0 * pi
         tetxb[ig] = t
-    roxb = np.sqrt(drx ** 2 + dzx ** 2)
-    ntet = len(tetpol)
-    ro0 = np.array(ro0_prev, float).copy()
     cwk = 0.0
     for j in range(1, ntet - 1):
         tp = tetpol[j]
@@ -538,6 +587,12 @@ def pomin_m(tet, um, vm, xu, yu, eu):
     xu = np.asarray(xu, float)
     yu = np.asarray(yu, float)
     ii = np.arange(1, m1)
+    if _nb is not None:
+        _nb.pomin_m_rows(np.cos(tet[ii]), np.sin(tet[ii]), float(um), float(vm), eu_r,
+                         np.ascontiguousarray(xu), np.ascontiguousarray(yu), pom, 1)
+        pom[0] = pom[m1 - 1]
+        pom[m - 1] = pom[1]
+        return pom, tet
     rt = (um + eu_r * np.cos(tet[ii]))[:, None]
     zt = (vm + eu_r * np.sin(tet[ii]))[:, None]
     x1, x2 = xu[1:][None, :], xu[:-1][None, :]
@@ -586,6 +641,21 @@ def separatrix1(psi, r, z, dr, dz, i1, i2, i3, m, uk, vk, um, vm, pom, sinus, co
     Returns ``(psep, rsep, zsep, isep, ksep)``; ``None`` entries mean DINA
     leaves the caller's value untouched.
     """
+    if _nb is not None:
+        s, found, psep, rsep, zsep, isep, ksep = _nb.separatrix1(
+            psi, np.asarray(r, dtype=np.float64), np.asarray(z, dtype=np.float64), float(dr), float(dz),
+            int(i1), int(i2), int(i3), np.asarray(uk, dtype=np.float64), np.asarray(vk, dtype=np.float64),
+            float(um), float(vm), np.asarray(pom, dtype=np.float64), np.asarray(sinus, dtype=np.float64),
+            np.asarray(cosin, dtype=np.float64), float(pocoef), float(psep))
+        if s:
+            _raise(s)
+        if not found:
+            return psep, None, None, None, None
+        return psep, rsep, zsep, int(isep), int(ksep)
+    return separatrix1_py(psi, r, z, dr, dz, i1, i2, i3, m, uk, vk, um, vm, pom, sinus, cosin, pocoef, psep)
+
+
+def separatrix1_py(psi, r, z, dr, dz, i1, i2, i3, m, uk, vk, um, vm, pom, sinus, cosin, pocoef, psep):
     # Each ray's DINA walk stops at its first psi rise (candidate = the point
     # before it, ksep=1) or at the limiter (candidate = last point, ksep=-1);
     # an earlier psi < p_min only happens if the candidate is < p_min too, so
@@ -1002,5 +1072,29 @@ try:
     _fluxcont_nb = numba.njit(cache=True)(_fluxcont_kernel)
     _nearest_last = numba.njit(cache=True)(_nearest_last)
     _sort_nb = numba.njit(cache=True)(_sort_kernel)
+
+    @numba.njit(cache=True)
+    def _pet_nb(tet, roxb, tetpol, ro0):
+        pi = math.pi
+        nxb = tet.size
+        tetxb = np.empty(nxb)
+        tetxb[0] = tet[0]
+        for ig in range(1, nxb):
+            t = tet[ig]
+            if t - tetxb[ig - 1] < 0.0:
+                t += 2.0 * pi
+            tetxb[ig] = t
+        ntet = tetpol.size
+        cwk = 0.0
+        for j in range(1, ntet - 1):
+            tp = tetpol[j]
+            if tp < tetxb[0]:
+                tp += 2.0 * pi
+            if tp > tetxb[nxb - 1]:
+                tp -= 2.0 * pi
+            cwk = _feeti_nb(roxb, tetxb, tp, cwk)
+            ro0[j] = cwk
+        ro0[0] = ro0[ntet - 2]
+        ro0[ntet - 1] = ro0[1]
 except ImportError:  # pragma: no cover
-    _fit_nb = _feeti_nb = _linear_nb = _fluxcont_nb = _sort_nb = _boxd_nb = None
+    _fit_nb = _feeti_nb = _linear_nb = _fluxcont_nb = _sort_nb = _boxd_nb = _pet_nb = None

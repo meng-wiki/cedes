@@ -115,6 +115,8 @@ def write_data_in_time(S, memo, a):
     ``vic_018.r_lh_new``, ``graf1.tri`` (``tri_filter``), ``maksim_03``.
     Returns the updated dummy ``qtep``.
     """
+    from cedes.dmod import m3_ptoke1 as m3
+    m3.flush_ptoke1(S, memo)
     tpl_dir = F(S.c_interface1.tpl_dir)
     tpl = F(a["tpl"])
     tpl_imas = tpl * tpl_dir

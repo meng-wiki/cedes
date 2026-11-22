@@ -215,6 +215,8 @@ def dina2(S, st, R, pf_voltages=None, tpl_target=0.0, tt_dw=0.0):
     else:
         S.eq12.omega = 1.0
         equil(S, st, R)
+    from cedes.dmod import m3_ptoke1 as m3
+    m3.flush_ptoke1(S, st.memo)
     if float(S.ge2.tt) > float(S.ge2e.t_end) + float(S.ge2.tay):
         R["separ_coor"](S, st)
         R["separ_coor2"](S, st)

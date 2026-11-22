@@ -16,6 +16,7 @@ import math
 
 import numpy as np
 
+from cedes.dmod import _nb
 from cedes.dmod import geom
 from cedes.equilibrium.dina_picard import fp, solve_dirichlet
 
@@ -210,6 +211,13 @@ def psi_b(S):
 def caet2_many(um, vm, rt, zt, xu, yu):
     """``caet2`` (ndop_4.f) for many points ``(rt, zt)``: 1 where the segment from
     ``(um, vm)`` crosses the polygon ``(xu, yu)`` an even number of times."""
+    out = np.empty(np.size(rt), dtype=int)
+    _nb.caet2(float(um), float(vm), np.ascontiguousarray(rt, dtype=np.float64), np.ascontiguousarray(zt, dtype=np.float64),
+              np.ascontiguousarray(xu, dtype=np.float64), np.ascontiguousarray(yu, dtype=np.float64), out)
+    return out
+
+
+def caet2_many_py(um, vm, rt, zt, xu, yu):
     rt = np.asarray(rt, float)[:, None]
     zt = np.asarray(zt, float)[:, None]
     x1, x2 = xu[1:][None, :], xu[:-1][None, :]
@@ -233,10 +241,14 @@ def caet2_many(um, vm, rt, zt, xu, yu):
     return (k % 2 == 0).astype(int)
 
 
-def separ_coor2_lim(S, st):
-    """``separ_coor2_lim_c`` (neq0_sep_lim_32.f): crossings of ``psep2`` on the limiter above ``zsep2``."""
-    c2, v8, cl = S.c_ramp2, S.vic_008, S.c_separ2_lim
-    if "sep2_lim_xu" not in st.memo:
+def separ_coor2_lim(S, memo, snap):
+    """``separ_coor2_lim_c`` (neq0_sep_lim_32.f): crossings of ``psep2`` on the limiter above ``zsep2``.
+
+    ``snap`` holds the inputs ``second_sep`` passes (axis, ``psep2``, ``rsep2``,
+    ``zsep2``, ``ksepa``, the ``eq2e`` polygon and ``psi``).
+    """
+    v8, cl = S.vic_008, S.c_separ2_lim
+    if "sep2_lim_xu" not in memo:
         ke1 = int(S.eq2.ke)
         xu1, yu1 = S.eq2.xu[:ke1], S.eq2.yu[:ke1]
         xs, ys = [xu1[0]], [yu1[0]]
@@ -246,17 +258,17 @@ def separ_coor2_lim(S, st):
                 ys.append(yu1[i - 1] + float(k) / 10.0 * (yu1[i] - yu1[i - 1]))
         if len(xs) > 1999:
             raise RuntimeError("separ_coor2_lim: ke > 1999 (DINA stops)")
-        st.memo["sep2_lim_xu"] = np.array(xs)
-        st.memo["sep2_lim_yu"] = np.array(ys)
-    xu, yu = st.memo["sep2_lim_xu"], st.memo["sep2_lim_yu"]
-    rmag, zmag = float(S.cont13e.rmag), float(S.cont13.zmag)
-    pmag = float(S.fluxc6.pmag)
-    psep2, rsep2, zsep2 = float(c2.psep2), float(c2.rsep2), float(c2.zsep2)
-    kex = int(S.eq2e.kex)
-    inside = caet2_many(rmag, zmag, xu, yu, S.eq2e.xue[:kex], S.eq2e.yue[:kex]) == 1
+        memo["sep2_lim_xu"] = np.array(xs)
+        memo["sep2_lim_yu"] = np.array(ys)
+    xu, yu = memo["sep2_lim_xu"], memo["sep2_lim_yu"]
+    rmag, zmag, pmag = snap["rmag"], snap["zmag"], snap["pmag"]
+    psep2, rsep2, zsep2 = snap["psep2"], snap["rsep2"], snap["zsep2"]
+    psi = snap["psi"]
+    x, y, dx, dy = _grid(S)
+    inside = caet2_many(rmag, zmag, xu, yu, snap["xue"], snap["yue"]) == 1
     psi_lim = np.full(xu.size, 1.0e12)
-    for i in np.nonzero(inside)[0]:
-        psi_lim[i] = float(_boxd_psi(S, float(xu[i]), float(yu[i]))[0])
+    idx = np.nonzero(inside)[0]
+    psi_lim[idx] = geom.boxd_psi_many(psi, x, y, dx, dy, xu[idx], yu[idx])
     r_lim, z_lim = [], []
     for i in range(1, xu.size):
         p1, p2 = psi_lim[i - 1], psi_lim[i]
@@ -270,7 +282,7 @@ def separ_coor2_lim(S, st):
         while True:
             urr = xu_1 + (psep2 - ps_1) / (ps_2 - ps_1) * (xu_2 - xu_1)
             vrr = yu_1 + (psep2 - ps_1) / (ps_2 - ps_1) * (yu_2 - yu_1)
-            psep_2 = float(_boxd_psi(S, urr, vrr)[0])
+            psep_2 = float(geom.boxd1(psi, x, y, dx, dy, urr, vrr)[0])
             if (ps_1 - psep2) * (psep_2 - psep2) <= 0.0:
                 ps_2, xu_2, yu_2 = psep_2, urr, vrr
             else:
@@ -288,7 +300,7 @@ def separ_coor2_lim(S, st):
     cl.z_lim[:n_lim] = z_lim
     cl.n_lim = n_lim
     v8.rsep2_gr = v8.zsep2_gr = v8.rsep2_l = v8.zsep2_l = v8.rsep2_r = v8.zsep2_r = 0.0
-    if int(S.c_ge5.ksepa) == 1:
+    if snap["ksepa"] == 1:
         v8.rsep2_gr, v8.zsep2_gr = rsep2, zsep2
         for r, z in zip(r_lim, z_lim):
             if r <= rsep2 and z >= zsep2:
@@ -312,7 +324,18 @@ def second_sep(S, st):
     if abs(ps) > 5.0e11:
         c2.rsep2 = c2.zsep2 = 0.0
     else:
-        separ_coor2_lim(S, st)
+        kex = int(S.eq2e.kex)
+        separ_coor2_lim(S, st.memo, {
+            "psi": S.eq1.psi, "rmag": float(S.cont13e.rmag), "zmag": float(S.cont13.zmag),
+            "pmag": float(S.fluxc6.pmag), "psep2": float(ps), "rsep2": float(rs), "zsep2": float(zs),
+            "xue": S.eq2e.xue[:kex], "yue": S.eq2e.yue[:kex], "ksepa": int(S.c_ge5.ksepa)})
+
+
+def flush_ptoke1(S, memo):
+    """Write the ``pl_out`` outputs that ``ptoke1`` defers to the end of the iterations."""
+    pend = memo.pop("pl_out_pending", None)
+    if pend:
+        _pl_out_tail(S, pend)
 
 
 # ---------------------------------------------------------------- boundary
@@ -524,14 +547,39 @@ def pl_out(S, st, f):
     S.pf7.plasma[:npf] = (fv @ st["eq3"].fluxarr[:, :npf]) * coef1
     ncam = int(S.ves2.ncam)
     S.ves1.psp[:ncam] = (fv @ st["eq10"].vesarr[:, :ncam]) * coef1
-    S.c_imas_curr_d.curr_d[...] = f2 * coef
-    m = np.abs(f) > 1.0e-5
-    npl = int(np.count_nonzero(m))
-    X, Y = np.meshgrid(x, y, indexing="ij")
-    S.fluxc11.npl = npl
-    S.fluxc11.pl_cur[:npl] = f[m] * coef1
-    S.fluxc11.x_cur[:npl] = X.ravel()[m]
-    S.fluxc11.y_cur[:npl] = Y.ravel()[m]
+    st.memo.setdefault("pl_out_pending", []).append((f.copy(), coef, coef1))
+
+
+_PL_OUT_XY = {}
+
+
+def _pl_out_tail(S, calls):
+    """``curr_d`` and ``fluxc11`` as the ``pl_out`` calls of ``calls`` (in order) leave them.
+
+    Each call rewrites ``[:npl]`` only, so an entry keeps the value of the last
+    call whose ``npl`` covers it. Nothing reads these blocks before the step ends.
+    """
+    x, y = S.eq1.x, S.eq1.y
+    f, coef, coef1 = calls[-1]
+    S.c_imas_curr_d.curr_d[...] = f.reshape(x.size, y.size) * coef
+    key = (x.tobytes(), y.tobytes())
+    if key not in _PL_OUT_XY:
+        X, Y = np.meshgrid(x, y, indexing="ij")
+        _PL_OUT_XY.clear()
+        _PL_OUT_XY[key] = (X.ravel().copy(), Y.ravel().copy())
+    X, Y = _PL_OUT_XY[key]
+    fc = S.fluxc11
+    w = 0
+    for i, (f, coef, coef1) in enumerate(reversed(calls)):
+        m = np.abs(f) > 1.0e-5
+        npl = int(np.count_nonzero(m))
+        if i == 0:
+            fc.npl = npl
+        if npl > w:
+            fc.pl_cur[w:npl] = (f[m] * coef1)[w:]
+            fc.x_cur[w:npl] = X[m][w:]
+            fc.y_cur[w:npl] = Y[m][w:]
+            w = npl
 
 
 # ---------------------------------------------------------------- free-boundary Poisson

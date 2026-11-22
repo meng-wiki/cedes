@@ -20,6 +20,7 @@ import math
 
 import numpy as np
 
+from cedes.dmod import _nb
 from cedes.dmod import geom
 
 NPO = 310
@@ -239,35 +240,16 @@ def map_kav(S, memo=None):
     a_map = np.array(poi_list)
     ps_map = np.full((n_map, m), np.nan)
     ps_map[0] = psval[0]
-    nr, nz = psi.shape
-    active = np.ones(m, bool)
     index = np.ones(m, int)
-    blk = 64
-    for k0 in range(1, n_map, blk):
-        if not active.any():
-            break
-        steps = a_map[k0:k0 + blk]
-        re = um + steps[:, None] * cosin[None, active]
-        ze = vm + steps[:, None] * sinus[None, active]
-        iv = np.floor((1.0 + geom.ERRT) * (1.0 + (re - x[0]) / dx))
-        jv = np.floor((1.0 + geom.ERRT) * (1.0 + (ze - y[0]) / dy))
-        inside = (iv >= 1) & (iv < nr) & (jv >= 1) & (jv < nz)
-        ps = np.full(re.shape, np.nan)
-        ps[inside] = geom.boxd(psi, x, y, dx, dy, re[inside], ze[inside])[0]
-        cross = ps <= pbound
-        stop = cross | ~inside
-        hit = np.where(stop.any(axis=0), stop.argmax(axis=0), len(steps))
-        cols = np.nonzero(active)[0]
-        for kc, (c, h) in enumerate(zip(cols, hit)):
-            if h < len(steps) and not cross[h, kc]:
-                raise FloatingPointError("map_kav: ray left the grid before pbound (boxd stop)")
-            last = min(h, len(steps) - 1)
-            ps_map[k0:k0 + last + 1, c] = ps[:last + 1, kc]
-            index[c] = k0 + last + 1
-            if h < len(steps):
-                active[c] = False
-    if active.any():
+    st_ = _nb.map_rays(psi, np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64), dx, dy, um, vm,
+                       np.ascontiguousarray(cosin, dtype=np.float64), np.ascontiguousarray(sinus, dtype=np.float64),
+                       a_map, pbound, ps_map, index)
+    if st_ == _nb.OUT_OF_GRID:
+        raise FloatingPointError("map_kav: ray left the grid before pbound (boxd stop)")
+    if st_ == _nb.RAY:
         raise RuntimeError("map_kav: ix GT n_map")
+    if st_:
+        geom._raise(st_)
     xm, ym = S.c_map1.x_map, S.c_map1.y_map
     xp = float(memo.get("map_kav.xp", 0.0))
     avals = np.asarray(psval[1:n], dtype=float)
@@ -443,8 +425,7 @@ def transf_b_tor(S):
         poa = np.zeros(n)
         poa[1:] = np.sqrt(dfmaxc[1:n] / fmax)
         qz = ro[:n, :mp].copy()
-        for i in range(2, n):
-            ro[i - 1, :mp] = feet_p(qz, poa, float(a[i - 1]), ro[i - 1, :mp])
+        _nb.feet_p_rows(qz, poa, np.ascontiguousarray(a, dtype=np.float64), ro, n, mp)
         err = float(np.max(np.abs(poa[1:] - a[1:]) / a[1:]))
         errp = float(np.max(np.abs(help_ - dfmaxc[1:n]) / dfmaxc[1:n]))
         if errp > 1.0e-5 and it_int < 10:

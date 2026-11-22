@@ -20,6 +20,7 @@ import math
 
 import numpy as np
 
+from cedes.dmod import _nb
 from cedes.dmod import geom
 
 MU1 = 1500
@@ -44,6 +45,14 @@ def _nearest(pts, used, x0, y0):
 def _sort(pts, r0, z0, delta0, xp1, yp1, memo):
     """``sort`` (ndop_4.f 338-462) writing curves into ``xp1, yp1``; returns ``ind1`` (list)."""
     k = len(pts)
+    if k:
+        ind1 = np.zeros(50, np.int64)
+        s, nc, kj = _nb.sort_curves(np.ascontiguousarray(pts[:, 0]), np.ascontiguousarray(pts[:, 1]), float(r0),
+                                    float(z0), float(delta0), xp1, yp1, ind1, MU1)
+        if s:
+            raise NotImplementedError("sort: more than 50 curves or curve longer than mu1")
+        memo["fluxcont"] = (pts, int(kj))
+        return [int(v) for v in ind1[:nc]]
     if k:
         kj, _ = _nearest(pts, np.zeros(k, bool), r0, z0)
         src = pts
@@ -171,46 +180,9 @@ def _gaps_from_points(xs, ys, ks, S, gaps, znak=None):
     if n_sep >= MU1:
         raise NotImplementedError("get_gaps: n_sep >= mu1 (DINA stops)")
     delta0 = _delta0(S)
-    for k in ks:
-        gaps[k - 1] = 1.0e5
-    for k in ks:
-        xk, yk = xg[k - 1], yg[k - 1]
-        d_min = 1.0e5
-        for j in range(1, n_sep):
-            dist = math.sqrt((xs[j] - xk) ** 2 + (ys[j] - yk) ** 2)
-            if dist <= d_min:
-                scal = (xs[j] - xk) * (rmag - xk) + (ys[j] - yk) * (zmag - yk)
-                if scal >= 0.0 or k <= 2:
-                    d_min = dist
-        gaps[k - 1] = min(gaps[k - 1], d_min)
-    for j in range(1, n_sep):
-        x1, x2, y1, y2 = xs[j - 1], xs[j], ys[j - 1], ys[j]
-        delta = -((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1))
-        dist = math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
-        if abs(dist) > 2.0 * delta0 or abs(dist) < 0.1:
-            continue
-        for k in ks:
-            xk, yk = xg[k - 1], yg[k - 1]
-            f1 = xk * (x2 - x1) + yk * (y2 - y1)
-            f2 = -y1 * (x2 - x1) + x1 * (y2 - y1)
-            urr = (-f1 * (x2 - x1) - f2 * (y2 - y1)) / delta
-            vrr = (f2 * (x2 - x1) - f1 * (y2 - y1)) / delta
-            d1 = math.sqrt((urr - x1) ** 2 + (vrr - y1) ** 2)
-            d2 = math.sqrt((urr - x2) ** 2 + (vrr - y2) ** 2)
-            d12 = math.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2)
-            if not abs(d12 - d1 - d2) < 1.0e-1:
-                continue
-            scal = (urr - xk) * (rmag - xk) + (vrr - yk) * (zmag - yk)
-            if scal >= 0.0 and k > 2:
-                gaps[k - 1] = min(gaps[k - 1], math.sqrt((urr - xk) ** 2 + (vrr - yk) ** 2))
-            if k <= 2:
-                dis_ga = math.sqrt((urr - xk) ** 2 + (vrr - yk) ** 2)
-                vecpro = (urr - rmag) * (yk - zmag) - (vrr - zmag) * (xk - rmag)
-                s_vecpro = -1.0 if vecpro < 0.0 else 1.0
-                if dis_ga <= gaps[k - 1]:
-                    gaps[k - 1] = dis_ga
-                    p = k - 1.5
-                    znak[k - 1] = p / abs(p) * s_vecpro
+    _nb.gaps_from_points(np.ascontiguousarray(xs, dtype=np.float64), np.ascontiguousarray(ys, dtype=np.float64),
+                         np.asarray(ks, dtype=np.int64), rmag, zmag, xg, yg, delta0, gaps,
+                         znak if znak is not None else np.zeros(2), znak is not None)
 
 
 def get_gaps_2x(S, st):

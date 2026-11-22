@@ -34,7 +34,9 @@ import os
 
 import numpy as np
 
+from cedes.dmod import _nb
 from cedes.dmod import geom
+from cedes.dmod import m3_ptoke1 as m3
 from cedes.dmod import m7_dopp as m7d
 from cedes.dmod.m7_zerod import _s_inter3, _spread
 
@@ -330,27 +332,8 @@ def z_cur_calc(S, st=None):
     pp, pff = S.dfm4.pp, S.dfm4.pff
     xpl, ypl = S.eq4.xpl, S.eq4.ypl
     coef = 10. / (4. * float(S.ge1.pi))
-    tok = z_cur = 0.0
-    for i in range(1, n):
-        ppi, pffi = float(pp[i]), float(pff[i])
-        for j in range(1, m - 1):
-            u1, v1 = float(xpl[i, j]), float(ypl[i, j])
-            u2, v2 = float(xpl[i - 1, j]), float(ypl[i - 1, j])
-            u3, v3 = float(xpl[i - 1, j - 1]), float(ypl[i - 1, j - 1])
-            u4, v4 = float(xpl[i, j - 1]), float(ypl[i, j - 1])
-            ua = u1 - u2 + u4 - u3
-            ut = u1 - u4 + u2 - u3
-            va = v1 - v2 + v4 - v3
-            vt = v1 - v4 + v2 - v3
-            ds = 0.25 * (ua * vt - va * ut)
-            uc = 0.25 * (u1 + u2 + u3 + u4)
-            vc = 0.25 * (v1 + v2 + v3 + v4)
-            if i != n - 1:
-                tok1 = -(ppi * uc / rs0 + 0.5 * pffi * rs0 / uc) * ds * coef
-            else:
-                tok1 = -(ppi * uc / rs0 + 0.5 * pffi * rs0 / uc) * ds * coef * 0.5
-            z_cur = z_cur + tok1 * vc
-            tok = tok + tok1
+    z_cur, tok = _nb.z_cur_sums(n, m, rs0, coef, np.asarray(pp, dtype=np.float64), np.asarray(pff, dtype=np.float64),
+                                xpl, ypl)
     S.vic_rz_cur.z_cur = z_cur / tok
 
 
@@ -405,7 +388,8 @@ def zrad(nz, te, cache=None):
     key = (int(nz), float(te))
     if cache is not None and key in cache:
         return cache[key]
-    z1, z2, rad = _areffm(int(nz), float(te))
+    _ei, tem, sp = _spread(int(nz))
+    z1, z2, rad = _nb.areffm(int(nz), float(te), tem, sp)
     out = (0.16 * rad, z1, z2)
     if cache is not None:
         cache[key] = out
@@ -1255,6 +1239,7 @@ def _include(S, st, L):
     pmag_out_1 = float(S.dfm2.dm0[0]) * 1.e-5
     pf, pf_turns = S.pf1.pf, S.v_turn.pf_turns
     zvc, u_kd = S.vic_satur.zvconverter, S.vic_kavin.u_kd
+    m3.flush_ptoke1(S, st.memo)
     _ygr(S, M, L, gamma=gamma, betpj=betpj, rmag=rmag, zmag=zmag, pcch=pcch, wdop=wdop,
          w_fusion=w_fusion, s_plasma=s_plasma, p_hl=p_hl)
     v = S.vic_vs1_vs3
@@ -1313,11 +1298,8 @@ def min_dist(S, M):
         lim = M["min_dist.lim2"] = (np.concatenate(rl), np.concatenate(zl))
     rl, zl = lim
     rb, zb = _bound_points(S)
-    dr = rb[:, None] - rl[None, :]
-    dz = zb[:, None] - zl[None, :]
-    d = np.sqrt(dr * dr + dz * dz)
-    k = int(np.argmin(d))
-    d_min = float(d.flat[k])
+    k, d_min = _nb.argmin_dist(rb, zb, rl, zl)
+    k, d_min = int(k), float(d_min)
     if not d_min < 1e8:
         return 1e8, M.get("dopp.rdist_min", 0.0), M.get("dopp.zdist_min", 0.0)
     j = k % rl.size
@@ -1339,7 +1321,7 @@ def _pfw_cross(S, psep, r1, z1, r2, z2):
     rp = r1 + (r2 - r1) * jj / float(nd)
     zp = z1 + (z2 - z1) * jj / float(nd)
     x, y, dx, dy = S.eq1.x, S.eq1.y, float(S.eq1.dx), float(S.eq1.dy)
-    ps = np.array([geom.boxd1(S.eq1.psi, x, y, dx, dy, float(a), float(b))[0] for a, b in zip(rp, zp)])
+    ps = geom.boxd_psi_many(S.eq1.psi, x, y, dx, dy, rp, zp)
     hit = None
     for j in range(1, nd):
         if (ps[j - 1] - psep) * (ps[j] - psep) <= 0.0:
