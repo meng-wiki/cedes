@@ -1,4 +1,4 @@
-# ITER 15 MA：DINA 模块化复现（0–5 s）
+# ITER 15 MA：DINA 模块化复现（0–50 s）
 
 代码在 `cedes/dmod/`，闭环驱动 `tools/dmod_run.py`，报告 `tools/dmod_report.py`，逐模块测试 `tools/dmod_tests/`。
 对照对象是 DINA 运行 `d15ma_flattop660_vsg025_zhold_vs1_ipint`（逐次调用转储 `dump1p5/`，`/tmp/dina-bvert-1204.log` 已复制进该运行目录）。
@@ -46,6 +46,45 @@ DINA Fortran（包括 3.5 s 之后的 ENERGY）和 EXL yaml 都没有改；ENERG
   - `gen` 的矩阵向量积改成按列顺序累加，与 DINA 求和顺序一致。
   - 加速前后闭环结果逐位相同。
 
+## 0–50 s（限制器 → 偏滤器，CS1 燃尽后的 ramp-down）
+
+- 命令：`tools/dmod_run.py --t-end 50000`，从仓库起点 `start_t2ms.npz` 起步，跑到 50.000 s，没有早停（门限是 Ip 相对误差 > 0.5）。3.5 s 之后平均每步 0.36 s（`OPENBLAS_NUM_THREADS=1`）。
+- 这次运行按检查点分四段（0→4、4→22、22→47、47→50 s），每段都在 strace 下跑（`open`、`openat`、`stat`、`newfstatat`、`access`、`execve`），都没有打开任何 DINA、`runs` 或 `libdina` 路径。
+- 控制器切换：`KMCController` 在 **11.268 s** 判定下 X 点进入真空室（`In1[14]`），由限制器形状控制切到偏滤器控制，和参考运行 run.log 的时刻相同。tcont2 = 2 s 之前限制器形状增益为 0、|Ip| > 3.3 MA 才允许进入偏滤器，这两条都在 `t15_2` 的 C 移植里；没有用 `observe_xpoint`。
+- 相对 DINA 参考运行（`dina_ref_50s.json.gz`）的相对误差，分母同 0–5 s 一节：
+
+| 量 | 全窗口平均 | 1.202 s 之后最大 | 50.000 s |
+|---|---|---|---|
+| Ip | 1.8e-12 | 8.7e-11 | 2.8e-13 |
+| Rmin | 9.3e-13 | 2.1e-11 | 1.0e-12 |
+| Rmax | 3.4e-13 | 7.5e-12 | 2.6e-13 |
+| κ | 4.8e-12 | 7.4e-11 | 5.5e-12 |
+| Zmag | 3.7e-13 | 1.6e-11 | 2.1e-14 |
+| g1 | 2.4e-11 | 3.9e-10 | 3.2e-11 |
+| g2 | 2.8e-11 | 6.7e-10 | 8.3e-12 |
+| g3 | 1.2e-11 | 2.2e-10 | 1.1e-11 |
+| g4 | 8.7e-12 | 5.3e-11 | 1.1e-11 |
+| g5 | 1.6e-11 | 1.0e-10 | 1.6e-11 |
+| g6 | 1.9e-11 | 5.2e-10 | 6.3e-12 |
+
+- 50.000 s 的值（CEDES）：Ip 9.92412e6 A（参考 9.92412e6），Rmin 4.28749 m，Rmax 7.98262 m，κ 1.75543，g1–g6 为 0.168、0.279、0.329、0.794、1.542、0.254 m。
+- 图：`docs/cedes-iter-dina-align-3s/dina-modular-50s.png`（md5 `f94dd028fe11da8288e421c1ed6145cf`），横轴 0–50 s。
+
+这段新走到并移植的分支：
+
+- `second_sep_c` / `separ_coor2_lim_c`（含 `caet2`）：分流位形（`ksepa = 1`）下的第二 X 点和限制器交点（`m3_ptoke1.py`），11.254 s 起。
+- `DOPP_c` 里 `ksepa = 1` 的 `min_dist_c`、`min_dist_c_pfw`（`c_grib2` 打击点距离和 `ygr` 迹，`m10_equil2.py`）。
+- CS1 燃尽锁存：参考运行的 v8 `libdina.so` 在 `pf_turns(3) <= 1` 时用 `pf(3)` 除以 `control_init_1.dat` 里 CS1 的匝数（554，`cs1_nturn`）与 `CS1_eob`（−44）比较。参考运行在 47.192 s 锁存（密度从 47.194 s 开始上升），本地 `libdina.base.so` 没有 `cs1_nturn`，会在 22.456 s 锁存。
+- 锁存后的 `vic_dens_dt_c` 密度程序（`dt_term_h = 0` 分支）、`DOPP_c` 的 H→L 标志、`vic_prof_chg1_c` 剖面变化。
+- 控制器：工作区的 `t15_2.c` 在参考运行结束（11-19 20:54）后又改过两处（21:33）：40 s 之后 Ip 参考不再在 CS1 燃尽时锁存、S15 的 `c_eob` 增益保持 1。参考运行在 47.192 s 之后 Ip 按锁存值乘 `u_e` 下降，说明它的控制器没有这两处。`tools/kmc_c2py.py` 生成时把它们还原成 HEAD 的写法，其余 v8 改动不变。
+
+验证：
+
+- 控制器：`tools/dmod_tests/test_kmc.py` 用参考历史喂 Python 版，0–50 s 共 24999 次调用的电压与参考运行 `kmc_voltages.dat` 按 `%.15e` 逐字符相同（覆盖 11.268 s 切换和 47.192 s 锁存）。
+- 物理：用本地 DINA 物理加 Python v8 控制器录了 11.240–11.300 s 的逐次调用 tap，以及 12、15、20、30、40、50 s 的抽样步。11.254–11.298 s 每步 `ptoke1` 各次迭代的 `ksepa` 序列与 DINA 相同；`c_ramp2`、`vic_008`、`c_separ2_lim`、`c_grib2`、`ygr` 与 DINA 的相对差 ≤ 6e-12（`c_grib2.dist1` 绝对差 1.4e-9 cm）。
+- 这个 tap 在 22.456 s 锁存（本地库），CEDES 也按同样判据跑时，到 24 s Ip 与它相差 1.9e-11，锁存后的密度程序和 H→L 分支由此核对。
+- 在 5–50 s 的 DINA 调用记录里，新出现的被包例程只有 `min_dist`、`min_dist_pfw`、`separ_coor2_lim`。
+
 ## 0–5 s（Python 控制器，仓库起点）
 
 - 命令：`tools/dmod_run.py --t-end 5000`。闭环跑到 5.000 s，没有早停（门限是 Ip 相对误差 > 0.5）。0–5 s 全程约 16 分钟；3.5 s 之后平均每步 0.31 s。
@@ -89,15 +128,15 @@ DINA 用 `-freal-4-real-8 -fno-automatic` 编译：所有实数都是 double，�
 `dina2` 的行为以实际加载的 `libdina.base.so` 为准（反汇编核对），它与工作区的 `a_dina.f` 有两处不同：
 
 - 调 `equil2` 前后都执行 `tay = tay_c`（2 ms），并在调用前设 `eq12.omega = 0.33`。`equil2` 内部前 30 步会把 `tay` 乘 1.2，并调用 `cam_t`、`shape_pfres`、`inv_gen`，但下一步开始前 `tay` 又回到 2 ms。
-- CS1 燃尽判据用 `pf(3)/pf_turns(3)` 和 `CS1_eob` 比较，越过时锁存 `tt_dw`（工作区源码里的 `cs1_nturn` 改动不在这个库里）。这个算例的 `pf(3)` 约为 1.86e4，远高于 −44，5 s 内不会触发。
+- CS1 燃尽判据：`libdina.base.so` 用 `pf(3)/pf_turns(3)` 和 `CS1_eob` 比较，越过时锁存 `tt_dw`。参考运行用的 v8 库另有 `cs1_nturn`（见「0–50 s」），CEDES 按 v8。5 s 内都不会触发。
 
 验证：
 
 - 逐次调用：`tools/dmod_tests/test_m10_equil2.py` 在 3.504–3.560 s 的 tap 上（每个例程 30 次调用）比较全部 COMMON 块：`ENERGY`、`ENIT_c` 和各表格例程全部逐位相同。`DOPP_c` 只差 `graf1.tri`（2e-3）和由它派生的 `maksim_03.wr`（1e-7）。这是因为测试从 CEDES 的 3.5 s 检查点取 `tri_filter` 的局部历史，中间少了 DINA 3.500 s 和 3.502 s 两步；闭环里这段历史是连续的。
 - 整步：`tools/dmod_tests/diag_eq2.py` 从 DINA 在 3.504–3.512 s 每步的入口状态出发，用 DINA 当步的 `vchopper` 跑完一步 `dina2`，并在每次子调用后比较整套状态。每步末的最大相对误差都在 1e-9 以下，调用顺序和次数与 DINA 一致。
-- 这次的 equil2 tap 本身在 3.5 s 与参考运行就差 0.37 %（Ip），所以只用来逐例程校验；0–5 s 的闭环对照的是参考运行 `dina_ref_5s.json`。
+- 这次的 equil2 tap 本身在 3.5 s 与参考运行就差 0.37 %（Ip），所以只用来逐例程校验；0–5 s 的闭环对照的是参考运行的历史（现为 `dina_ref_50s.json.gz`）。
 
-DINA 中这个算例走不到的分支（`ksepa=1`、`key_t11` 2/3、H 模剖面切换、ramp-down、`write_equil`、`zv_max` 限速等）都没有移植，走到时会抛 `NotImplementedError`。
+0–50 s 走不到的分支（`key_t11` 2/3、H 模剖面切换 `vic_prof_chg`、`dt_term_h > 0` 的密度程序、下降段时间步 `tay > tay_dw`、电流 ramp-down（label 3323）、`write_equil`、`new_lim`、破裂等）都没有移植，走到时会抛 `NotImplementedError`。
 
 ## 控制器
 
@@ -106,7 +145,7 @@ DINA 中这个算例走不到的分支（`ksepa=1`、`key_t11` 2/3、H 模剖面
   - 语句顺序、double 运算和 uint32 随机数发生器（`rt_urand`）都保持原样。C 用默认 `-O0` 编译、没有 fast-math，所以逐条翻译后结果逐位相同。
   - 17 个 S-function（读 `control_init_1.dat`、`scr_data.dat`、`volt.dat`）按 C 的读文件顺序重写在 `m1_kmc.py`；`scr_data` 的 `%f` 按 float32 舍入。
 - **接口**：`KavContr(c_input1, c_input2)` 与 `kav_contr` 一样：第一次调用时初始化，`a_in = c_input1[0:15] + c_input2[0:123]`，返回 `to_DINA[0:38]`。`KMCController` 的打包、回路映射、X 点标志、NaN 保护和 ±100 V 限幅与独立工作流的 `controller.py` 相同。没有引入新的量。
-- **验证**：`tools/dmod_tests/test_kmc.py`。参考运行把每次实际加到线圈上的电压写进 `output/kmc_voltages.dat`（`%.15e`），0–5 s 的这些行存为 `tools/dmod_tests/data/kmc_v8_volt_5s.npz`。用同一段历史喂给 Python 版，2499 次调用按 `%.15e` 逐字符相同。闭环里不调用 libdina；只有 `--record` 录制对照数据时才读 DINA 运行目录。
+- **验证**：`tools/dmod_tests/test_kmc.py`。参考运行把每次实际加到线圈上的电压写进 `output/kmc_voltages.dat`（`%.15e`），0–50 s 的这些行存为 `tools/dmod_tests/data/kmc_v8_volt_50s.npz`。用同一段历史喂给 Python 版，24999 次调用按 `%.15e` 逐字符相同。闭环里不调用 libdina；只有 `--record` 录制对照数据时才读 DINA 运行目录。
 
 ## 起点与仓库数据
 
@@ -118,7 +157,7 @@ DINA 中这个算例走不到的分支（`ksepa=1`、`key_t11` 2/3、H 模剖面
 | `static_used.npz` | 模块经 `Static` 读取的大块：`warm:` 的 `eq3`、`eq10`、`loop5`、`probe4`、`c_pfres`、`ves3`，以及 `init:ves3_` |
 | `imp/sp*.dat` | `m7_zerod` 用的原子数据（DINA `machines/imp`） |
 | `kmc/{control_init_1,scr_data,volt}.dat` | 控制器的输入文件（取自 dump1p5） |
-| `dina_ref_5s.json` | 参考运行 0–5 s 的历史（2499 点），用于早停判断和作图 |
+| `dina_ref_50s.json.gz` | 参考运行 0–50 s 的历史（24999 点，`tools/make_dina_ref.py` 从 `evolution_history.json` 截取），用于早停判断和作图 |
 | `ref/{g1..g6,elong_ref}.dat` | 图中参考虚线 |
 
 顺序没有变：先空跑两次 `dina2`，之后每一步用上一拍的输出算控制器电压，再调用 `dina2`。
@@ -175,7 +214,13 @@ PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_tests/test_kmc.py   # 控�
 PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_run.py --t-end 5000 --out /tmp/dmod_full_5s
 PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_report.py --run /tmp/dmod_full_5s \
     --png docs/cedes-iter-dina-align-3s/dina-modular-5s-eq2.png --json /tmp/dmod_full_5s/report.json
+OPENBLAS_NUM_THREADS=1 PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_run.py --t-end 50000 \
+    --out /tmp/dmod_50s --ckpt-every 1000
+PYTHONPATH=$PWD /tmp/cedes-venv/bin/python tools/dmod_report.py --run /tmp/dmod_50s \
+    --png docs/cedes-iter-dina-align-3s/dina-modular-50s.png --json /tmp/dmod_50s/report.json
 ```
+
+`OPENBLAS_NUM_THREADS` 不改算法，但 BLAS 线程数不同时末位会不同；两条不同线程历史的 0–50 s 运行在 50 s 的 Ip 相对误差分别是 2.8e-13 和 1.5e-12。
 
 `--dina-dumps` 会另外做整套状态对照，并和 DINA 比较耗时。这两项要读 DINA 的转储和 `timing.json`，所以默认不做。
 

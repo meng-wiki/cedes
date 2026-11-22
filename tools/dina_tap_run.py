@@ -5,6 +5,10 @@ subroutine call records the exported COMMON blocks (< 1 MB) before and
 after the real routine. Only blocks whose bytes changed since the last
 record are stored. One ``calls_t<ms>.npz`` per step: ``events`` (JSON list of
 ``[seq, routine, phase, {block: key}]``) plus the stored block bytes.
+``--windows`` gives several such ranges; ``--names`` writes only the routine
+call sequence of each step (``call_names.txt``). ``--py-kmc`` drives DINA with
+``cedes.dmod.m1_kmc`` (the reference run's v8 controller) instead of the
+controller in the local ``libdina.so``.
 
 The process re-executes itself with ``LD_PRELOAD`` set; no DINA source or
 library is modified.
