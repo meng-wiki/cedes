@@ -11,11 +11,12 @@ output)`` and ``dina2``.
 Start state: ``cedes/dmod/data/start_t2ms.npz`` (every COMMON block after
 event 0 of DINA's 2.0 ms tap, see ``tools/dmod_pack_start.py``). Controller:
 ``cedes.dmod.m1_kmc`` (``kav_contr``/``t15_2`` in Python). Ip reference for the
-early stop: ``cedes/dmod/data/dina_ref_5s.json``.
+early stop: ``cedes/dmod/data/dina_ref_50s.json.gz``.
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import pickle
@@ -32,11 +33,11 @@ from cedes.dmod.static import Static
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cedes", "dmod", "data")
 START = os.path.join(DATA, "start_t2ms.npz")
-REF = os.path.join(DATA, "dina_ref_5s.json")
+REF = os.path.join(DATA, "dina_ref_50s.json.gz")
 
 
 def dina_reference():
-    with open(REF) as fh:
+    with gzip.open(REF, "rt") as fh:
         cols = json.load(fh)
     ref = {k: np.asarray(cols[k], float) for k in ("time_ms", "ip_A", "xleft_m", "xright_m", "elong", "zmag_m")}
     ref["gaps_m"] = np.asarray(cols["gaps_m"], float)[:, :6]
@@ -99,6 +100,7 @@ def main():
     ctrl = make_controller(S)
     for h in ctrl_hist:
         ctrl.get_voltages(h, {})
+    xpt_seen = ctrl.xpt_switch_time_ms
 
     stop = ""
     while True:
@@ -108,6 +110,9 @@ def main():
             cs = controller_state(last, S)
             v = ctrl.get_voltages(cs, {})
             ctrl_hist.append(cs)
+            if xpt_seen is None and ctrl.xpt_switch_time_ms is not None:
+                xpt_seen = ctrl.xpt_switch_time_ms
+                print(f"[KMC] divertor controller from t={xpt_seen:.1f} ms", flush=True)
         t0 = time.perf_counter()
         try:
             last = m9.dina2(S, st, R, pf_voltages=v)
@@ -140,7 +145,7 @@ def main():
         if t >= args.t_end - 1e-9:
             break
     with open(os.path.join(out_dir, "history.json"), "w") as fh:
-        json.dump({"hist": hist, "stop": stop,
+        json.dump({"hist": hist, "stop": stop, "xpt_switch_time_ms": ctrl.xpt_switch_time_ms,
                    "timer": {k: [timer.n[k], timer.t[k]] for k in timer.t}}, fh)
     print("STOP:", stop or "reached t_end", flush=True)
 

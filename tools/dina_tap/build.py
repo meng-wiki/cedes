@@ -27,6 +27,8 @@ NAMES = [
     "z_cur_calc_", "time_st_ppx_pffx_", "time_out_", "write_prof0_", "write_surf_", "vic_tay_",
     "bet_li_dat_", "dens_prof_", "n_dd_read_", "zrad_", "p_loss_", "coppi_", "bohm_gb_",
     "anom_e_read_", "min_dist_", "min_dist_pfw_", "w_filter_", "ppx_pffx_save_",
+    # diverted plasma (no-argument routines only: stack arguments are not forwarded)
+    "second_sep_", "separ_coor2_lim_", "separ_coor_", "separ_coor2_", "get_gaps_",
 ]
 
 HDR = r"""

@@ -34,6 +34,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--t0", type=float, default=1198.0)
     ap.add_argument("--t1", type=float, default=1226.0)
+    ap.add_argument("--windows", default="", help="t0:t1[,t0:t1...] ms; overrides --t0/--t1")
+    ap.add_argument("--names", default="", help="t0:t1 ms: record only the call sequence (no blocks)")
+    ap.add_argument("--py-kmc", action="store_true",
+                    help="drive with cedes.dmod.m1_kmc (the reference run's v8 controller) instead of libdina's")
     ap.add_argument("--timing", action="store_true",
                     help="only time every wrapped call (inclusive ns per routine and step) into timing.json")
     args = ap.parse_args()
@@ -50,7 +54,20 @@ def main():
 
     wf = DinaWorkflow(os.path.join(CORE, "libdina.so"), out, os.path.join(out, "output"),
                       machine="iter", scenario="15MA_40ka", debug=False)
-    wf.set_controller(KMCController(num_pf_coils=wf.num_pf_coils))
+    if args.py_kmc:
+        sys.path.insert(0, os.path.dirname(HERE))
+        from cedes.dmod import m1_kmc
+        z = np.load(os.path.join(os.path.dirname(HERE), "cedes", "dmod", "data", "start_t2ms.npz"))
+        from cedes.dmod.state import DState
+        S0 = DState({k: z[k] for k in ("eq2_", "pf1_")})
+        ke = int(S0.eq2.ke)
+        wf.set_controller(m1_kmc.KMCController(S0.eq2.xu[:ke] / 100.0, S0.eq2.yu[:ke] / 100.0,
+                                               num_pf_coils=int(S0.pf1.npf)))
+    else:
+        wf.set_controller(KMCController(num_pf_coils=wf.num_pf_coils))
+    wins = [tuple(float(v) for v in w.split(":")) for w in args.windows.split(",") if w] or [(args.t0, args.t1)]
+    names_win = tuple(float(v) for v in args.names.split(":")) if args.names else None
+    seq_log = open(os.path.join(out, "call_names.txt"), "a") if names_win else None
     lib = wf.dina.lib
     tap = ctypes.CDLL(TAP)
     count = ctypes.c_int.in_dll(tap, "tap_count").value
@@ -69,7 +86,7 @@ def main():
     tt = ctypes.c_double.in_dll(lib, "ge2_")  # /ge2/NTAY,TAY,TT : first is integer
     ge2 = ctypes.addressof(tt)
 
-    st = {"on": False, "seq": 0, "events": [], "store": {}, "crc": {}, "t": 0.0}
+    st = {"on": False, "seq": 0, "events": [], "store": {}, "crc": {}, "t": 0.0, "names": False, "seq_names": []}
 
     def record(rid, phase):
         changed = {}
@@ -105,6 +122,8 @@ def main():
             return
         if st["on"]:
             record(rid, phase)
+        elif st["names"] and phase == 0:
+            st["seq_names"].append(names[rid][:-1])
 
     cfun = CB(cb)
     tap.tap_set_callback(cfun)
@@ -123,7 +142,8 @@ def main():
         tt_in = ctypes.c_double.from_address(ge2 + 16).value
         tay = ctypes.c_double.from_address(ge2 + 8).value
         t_next = tt_in + tay
-        st["on"] = args.t0 - 1e-6 <= t_next <= args.t1 + 1e-6
+        st["on"] = any(a0 - 1e-6 <= t_next <= a1 + 1e-6 for a0, a1 in wins)
+        st["names"] = bool(names_win) and names_win[0] - 1e-6 <= t_next <= names_win[1] + 1e-6
         st["t"] = t_next
         if args.timing:
             t0_ = time.perf_counter_ns()
@@ -137,6 +157,10 @@ def main():
         if st["on"]:
             record(names.index("equil_"), 2)
             flush()
+        if st["names"]:
+            seq_log.write(f"{t_next:.1f} " + " ".join(st["seq_names"]) + "\n")
+            seq_log.flush()
+            st["seq_names"] = []
         st["on"] = False
         return state
 

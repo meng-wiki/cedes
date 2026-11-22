@@ -207,10 +207,112 @@ def psi_b(S):
     S.c_ge5.ksepa = ksepa
 
 
-def second_sep(S):
+def caet2_many(um, vm, rt, zt, xu, yu):
+    """``caet2`` (ndop_4.f) for many points ``(rt, zt)``: 1 where the segment from
+    ``(um, vm)`` crosses the polygon ``(xu, yu)`` an even number of times."""
+    rt = np.asarray(rt, float)[:, None]
+    zt = np.asarray(zt, float)[:, None]
+    x1, x2 = xu[1:][None, :], xu[:-1][None, :]
+    y1, y2 = yu[1:][None, :], yu[:-1][None, :]
+    r, z = geom.sec_many(x1, x2, y1, y2, rt, um, zt, vm)
+    d1 = np.sqrt((x1 - r) * (x1 - r) + (y1 - z) * (y1 - z))
+    d2 = np.sqrt((x2 - r) * (x2 - r) + (y2 - z) * (y2 - z))
+    d3 = np.sqrt((x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2))
+    ok = (r > 0.0) & (np.abs(d3 - (d1 + d2)) < 0.01)
+    e1 = np.sqrt((r - um) * (r - um) + (z - vm) * (z - vm))
+    e2 = np.sqrt((r - rt) * (r - rt) + (z - zt) * (z - zt))
+    e3 = np.sqrt((rt - um) * (rt - um) + (zt - vm) * (zt - vm))
+    ok &= np.abs(e3 - (e1 + e2)) < 0.01
+    k = ok.sum(axis=1)
+    dr = r[:, :, None] - r[:, None, :]
+    dz = z[:, :, None] - z[:, None, :]
+    same = np.sqrt(dr * dr + dz * dz) <= 0.01
+    n = r.shape[1]
+    same &= ok[:, :, None] & ok[:, None, :] & ~np.eye(n, dtype=bool)[None]
+    k = k - same.sum(axis=(1, 2))
+    return (k % 2 == 0).astype(int)
+
+
+def separ_coor2_lim(S, st):
+    """``separ_coor2_lim_c`` (neq0_sep_lim_32.f): crossings of ``psep2`` on the limiter above ``zsep2``."""
+    c2, v8, cl = S.c_ramp2, S.vic_008, S.c_separ2_lim
+    if "sep2_lim_xu" not in st.memo:
+        ke1 = int(S.eq2.ke)
+        xu1, yu1 = S.eq2.xu[:ke1], S.eq2.yu[:ke1]
+        xs, ys = [xu1[0]], [yu1[0]]
+        for i in range(1, ke1):
+            for k in range(1, 11):
+                xs.append(xu1[i - 1] + float(k) / 10.0 * (xu1[i] - xu1[i - 1]))
+                ys.append(yu1[i - 1] + float(k) / 10.0 * (yu1[i] - yu1[i - 1]))
+        if len(xs) > 1999:
+            raise RuntimeError("separ_coor2_lim: ke > 1999 (DINA stops)")
+        st.memo["sep2_lim_xu"] = np.array(xs)
+        st.memo["sep2_lim_yu"] = np.array(ys)
+    xu, yu = st.memo["sep2_lim_xu"], st.memo["sep2_lim_yu"]
+    rmag, zmag = float(S.cont13e.rmag), float(S.cont13.zmag)
+    pmag = float(S.fluxc6.pmag)
+    psep2, rsep2, zsep2 = float(c2.psep2), float(c2.rsep2), float(c2.zsep2)
+    kex = int(S.eq2e.kex)
+    inside = caet2_many(rmag, zmag, xu, yu, S.eq2e.xue[:kex], S.eq2e.yue[:kex]) == 1
+    psi_lim = np.full(xu.size, 1.0e12)
+    for i in np.nonzero(inside)[0]:
+        psi_lim[i] = float(_boxd_psi(S, float(xu[i]), float(yu[i]))[0])
+    r_lim, z_lim = [], []
+    for i in range(1, xu.size):
+        p1, p2 = psi_lim[i - 1], psi_lim[i]
+        if abs(p1) > 5.0e11 or abs(p2) > 5.0e11:
+            continue
+        if (p1 - psep2) * (p2 - psep2) > 0.0:
+            continue
+        ps_1, ps_2 = p1, p2
+        xu_1, yu_1, xu_2, yu_2 = float(xu[i - 1]), float(yu[i - 1]), float(xu[i]), float(yu[i])
+        i_int = 0
+        while True:
+            urr = xu_1 + (psep2 - ps_1) / (ps_2 - ps_1) * (xu_2 - xu_1)
+            vrr = yu_1 + (psep2 - ps_1) / (ps_2 - ps_1) * (yu_2 - yu_1)
+            psep_2 = float(_boxd_psi(S, urr, vrr)[0])
+            if (ps_1 - psep2) * (psep_2 - psep2) <= 0.0:
+                ps_2, xu_2, yu_2 = psep_2, urr, vrr
+            else:
+                ps_1, xu_1, yu_1 = psep_2, urr, vrr
+            i_int += 1
+            if not (abs(psep_2 - psep2) > 1.0e-5 * pmag and i_int <= 5):
+                break
+        if vrr > zsep2:
+            r_lim.append(urr)
+            z_lim.append(vrr)
+    n_lim = len(r_lim)
+    if n_lim > cl.r_lim.size:
+        raise RuntimeError("separ_coor2_lim: more than 100 crossings")
+    cl.r_lim[:n_lim] = r_lim
+    cl.z_lim[:n_lim] = z_lim
+    cl.n_lim = n_lim
+    v8.rsep2_gr = v8.zsep2_gr = v8.rsep2_l = v8.zsep2_l = v8.rsep2_r = v8.zsep2_r = 0.0
+    if int(S.c_ge5.ksepa) == 1:
+        v8.rsep2_gr, v8.zsep2_gr = rsep2, zsep2
+        for r, z in zip(r_lim, z_lim):
+            if r <= rsep2 and z >= zsep2:
+                v8.rsep2_l, v8.zsep2_l = r, z
+        for r, z in zip(r_lim, z_lim):
+            if r >= rsep2 and z >= zsep2:
+                v8.rsep2_r, v8.zsep2_r = r, z
+
+
+def second_sep(S, st):
+    """``second_sep_c``: the upper (second) X-point, mirrored from the lower one through the axis."""
+    c2, v8 = S.c_ramp2, S.vic_008
+    v8.rsep2_r = v8.zsep2_r = 0.0
     if int(S.c_ge5.ksepa) == 0:
+        c2.zsep2 = c2.rsep2 = 0.0
         return
-    raise NotImplementedError("second_sep for a diverted plasma")
+    zs = 2.0 * float(S.cont13.zmag) - float(S.eq15.zsep)
+    rs = float(S.eq15.rsep)
+    rs, zs, ps, _ok = _spoint(S, rs, zs)
+    c2.rsep2, c2.zsep2, c2.psep2 = rs, zs, ps
+    if abs(ps) > 5.0e11:
+        c2.rsep2 = c2.zsep2 = 0.0
+    else:
+        separ_coor2_lim(S, st)
 
 
 # ---------------------------------------------------------------- boundary
@@ -621,7 +723,7 @@ def ptoke1(S, st, pptab, fptab):
     S.pol4.vm = S.cont13.zmag
     pom_lim(S)
     psi_b(S)
-    second_sep(S)
+    second_sep(S, st)
     S.point1.r0 = S.pol4.um
     S.point1.z0 = S.pol4.vm
     f6 = S.fluxc6

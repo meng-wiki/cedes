@@ -4,12 +4,13 @@ optional whole-state check and timing against DINA's own dumps.
     python tools/dmod_report.py --run /tmp/dmod_run1 --png docs/cedes-iter-dina-align-3s/x.png
     python tools/dmod_report.py --run ... --png ... --dina-dumps   # also whole state + timing
 
-DINA's history: ``cedes/dmod/data/dina_ref_5s.json``. Reference tables (dashed):
+DINA's history: ``cedes/dmod/data/dina_ref_50s.json.gz``. Reference tables (dashed):
 ``data/kmc/scr_data.dat`` (Ip) and ``data/ref/{g1..g6,elong_ref}.dat``.
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import glob
 import hashlib
 import json
@@ -25,7 +26,7 @@ import numpy as np  # noqa: E402
 from cedes.dmod.state import DState, compare  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cedes", "dmod", "data")
-REF = os.path.join(DATA, "dina_ref_5s.json")
+REF = os.path.join(DATA, "dina_ref_50s.json.gz")
 SCR = os.path.join(DATA, "kmc", "scr_data.dat")
 TABS = os.path.join(DATA, "ref")
 # relative-error denominators: max(|DINA|, floor)
@@ -43,7 +44,7 @@ def _dina_runs():
 
 
 def load_ref():
-    with open(REF) as fh:
+    with gzip.open(REF, "rt") as fh:
         cols = json.load(fh)
     ref = {k: np.asarray(cols[k], float) for k in ("time_ms", "ip_A", "xleft_m", "xright_m", "elong", "zmag_m")}
     ref["gaps_m"] = np.asarray(cols["gaps_m"], float)[:, :6]
