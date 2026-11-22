@@ -11,7 +11,8 @@ repository and writes
 ``--rev WORKTREE`` (default) takes ``t15_2.c`` from the working tree: the v8
 controller (``kmc_*`` globals: limiter kappa gain, divertor VS gain, VS3 z
 gain, Ip integrator) that the reference run's ``libs/v8/libdina.so`` was built
-from. ``--rev HEAD`` gives the original model (``libdina.base.so``).
+from, without the two "40 s" edits made after that run (``drop_after_reference``).
+``--rev HEAD`` gives the original model (``libdina.base.so``).
 
 Only needed when the C changes; the run uses the generated files.
 
@@ -368,6 +369,24 @@ class Translator:
             k += 1
 
 
+def drop_after_reference(c, head):
+    """Undo the two "40 s" edits made to ``t15_2.c`` after the reference run.
+
+    The reference run ended 2026-11-19 20:54 and ``t15_2.c`` was edited at
+    21:33: from 40 s the Ip reference stopped latching at CS1 end of burn
+    (S19) and the S15 ``c_eob`` gain was held at 1. The reference run shows the
+    latch (Ip ramps down after the CS1 end of burn at 47.192 s), so S19 is
+    taken from ``head`` and the S15 hold is dropped. Every other v8 edit stays.
+    """
+    s19 = head[head.index("  /* Switch: '<S19>/c_eob' */"):head.index("  /* Sum: '<S14>/Add1' */")]
+    a = c.index("  /* Before 40 s, S19 is unchanged")
+    b = c.index("  /* Sum: '<S14>/Add1' */", a)
+    c = c[:a] + s19 + c[b:]
+    a = c.index("  /* After 40 s, the u_e<1 branch")
+    b = c.index("  /* Product: '<S15>/Divide2' */", a)
+    return c[:a] + c[b:]
+
+
 def fix_else(src):
     """Generated C puts ``else`` / ``else if`` after ``}``; make them headers."""
     return re.sub(r"\}\s*else", "} else", src)
@@ -380,6 +399,8 @@ def main():
     args = ap.parse_args()
 
     c = git_show(args.dina, args.rev, f"{KMC}/t15_2.c")
+    if args.rev == "WORKTREE":
+        c = drop_after_reference(c, git_show(args.dina, "HEAD", f"{KMC}/t15_2.c"))
     h = git_show(args.dina, args.rev, f"{KMC}/t15_2.h")
     data = git_show(args.dina, args.rev, f"{KMC}/t15_2_data.c")
     layout = parse_structs(h)

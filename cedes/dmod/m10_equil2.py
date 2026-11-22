@@ -21,12 +21,16 @@ and every local keeps its value between calls (zero before the first call).
 Those locals live in ``st.memo['m10']``. ``write_prof0``/``write_surf`` and
 the ``print``/file output change no COMMON and are skipped.
 
-The CS1 end-of-burn test follows ``libdina.base.so`` (the reference build):
-``pf(3)/pf_turns(3)`` against ``CS1_eob``, latching ``tt_dw``.
+The CS1 end-of-burn test follows the v8 ``libdina.so`` of the reference run:
+``pf(3)/pf_turns(3)`` against ``CS1_eob``, and with ``pf_turns(3) <= 1`` (no
+``pf_turns.dat``: ``pf(3)`` is kA*turn) ``pf(3)`` over the CS1 ``n_turn`` of
+``control_init_1.dat`` (``cs1_nturn``), latching ``tt_dw``. The reference run
+latches at 47.192 s; ``libdina.base.so`` lacks ``cs1_nturn`` and latches at 22.456 s.
 """
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 
@@ -37,6 +41,22 @@ from cedes.dmod.m7_zerod import _s_inter3, _spread
 F = np.float64
 NPO = 310
 PNOR = 6.25e8
+
+
+def _cs1_nturn(M):
+    """``cs1_nturn`` (n_matlab_kav2.f): CS1 column of the ``!n_turn`` row of ``control_init_1.dat``."""
+    if "cs1_nturn" not in M:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kmc", "control_init_1.dat")
+        with open(path) as fh:
+            lines = fh.read().splitlines()
+        k = next(i for i, ln in enumerate(lines) if "!n_turn" in ln)
+        if lines[k].split()[2] != "CS1":
+            raise RuntimeError("cs1_nturn: column 3 is not CS1")
+        xnt = float(lines[k + 1].split()[2])
+        if xnt <= 0.0:
+            raise RuntimeError("cs1_nturn: bad CS1 n_turn")
+        M["cs1_nturn"] = xnt
+    return M["cs1_nturn"]
 
 
 def _pw(x, y):
@@ -236,13 +256,71 @@ def vic_dens_dt(S, st):
         M["vic_dens_dt.pcchp_end"] = float(S.c_pcchp_end_c15.pcchp_end_c15)
     ntay, tt = int(S.ge2.ntay), float(S.ge2.tt)
     tt_dw = float(S.vic_005.tt_dw)
+    dt_term_h = float(S.vic_014.dt_term_h)
+    eu, tpl, pi = float(S.ge7.eu), float(S.ge1e.tpl), float(S.ge1.pi)
+    dt, dt_1 = 100.e3, 4.e3
+    pcchp_end = M["vic_dens_dt.pcchp_end"]
     key_gamma = M.get("vic_dens_dt.key_gamma", 0)
-    if ntay > 30 and tt > tt_dw and key_gamma == 0:
-        raise NotImplementedError("vic_dens_dt density ramp-down (tt > tt_dw)")
+    if dt_term_h < 1.e-5:
+        if ntay > 30 and tt > tt_dw and key_gamma == 0:
+            key_gamma = 1
+            M["vic_dens_dt.pcchp_help"] = pcchp
+        if key_gamma == 1:
+            pcchp_help = M["vic_dens_dt.pcchp_help"]
+            pcchp = pcchp_help - (pcchp_help - pcchp_end) * (tt - tt_dw) / dt_1
+        if tt > tt_dw + dt_1 and key_gamma == 1:
+            key_gamma = 2
+            M["vic_dens_dt.gamma_mem"] = (pcchp / 10.) * pi * (eu * eu) * 1.e-4 / (tpl / 1.e3)
+        if key_gamma == 2:
+            pcchp = 10. * M["vic_dens_dt.gamma_mem"] * (tpl / 1.e3) / (pi * (eu * eu) * 1.e-4)
+    else:
+        if ntay > 30 and tt > tt_dw and key_gamma == 0:
+            key_gamma = 1
+            M["vic_dens_dt.gamma_end"] = 0.6
+            M["vic_dens_dt.gamma_beg"] = (pcchp / 10.) * pi * (eu * eu) * 1.e-4 / (tpl / 1.e3)
+        if key_gamma == 1:
+            gb, ge = M["vic_dens_dt.gamma_beg"], M["vic_dens_dt.gamma_end"]
+            M["vic_dens_dt.gamma_mem"] = (tt_dw + dt - tt) * (gb - ge) / dt + ge
+            pcchp = 10. * M["vic_dens_dt.gamma_mem"] * (tpl / 1.e3) / (pi * (eu * eu) * 1.e-4)
+        if key_gamma == 1 and int(S.vic_006.key_h_to_l) == 1:
+            M["vic_dens_dt.tt_1"] = tt
+            key_gamma = 2
+            M["vic_dens_dt.gamma_end"] = 0.05
+            M["vic_dens_dt.gamma_beg"] = M["vic_dens_dt.gamma_mem"]
+        if key_gamma == 2:
+            gb, ge = M["vic_dens_dt.gamma_beg"], M["vic_dens_dt.gamma_end"]
+            gm = (M.get("vic_dens_dt.tt_1", 0.0) + dt_1 - tt) * (gb - ge) / dt_1 + ge
+            if gm < ge:
+                gm = ge
+            M["vic_dens_dt.gamma_mem"] = gm
+            pcchp = 10. * gm * (tpl / 1.e3) / (pi * (eu * eu) * 1.e-4)
+    M["vic_dens_dt.key_gamma"] = key_gamma
     S.ge8e.pcchp = pcchp
     al1 = pcchp / (c.pd0_p + c.pt0_p)
     c.pd0_p = c.pd0_p * al1
     c.pt0_p = c.pt0_p * al1
+
+
+def vic_prof_chg1(S, st):
+    """``vic_prof_chg1_c`` (victor_imp_new1_H.f:2347): H-to-L density profile change over 500 ms."""
+    M = _M(st)
+    tt = float(S.ge2.tt)
+    if "vic_prof_chg1.tt_in" not in M:
+        M["vic_prof_chg1.tt_in"] = tt
+        M["vic_prof_chg1.tt_fin"] = tt + 500.
+    tt_in, tt_fin = M["vic_prof_chg1.tt_in"], M["vic_prof_chg1.tt_fin"]
+    alfa_fin, beta_fin, alfa_in, beta_in = 3., 1., 8., 0.5
+    if tt <= tt_fin:
+        alfa = alfa_in + (alfa_fin - alfa_in) * (tt - tt_in) / (tt_fin - tt_in)
+        beta = beta_in + (beta_fin - beta_in) * (tt - tt_in) / (tt_fin - tt_in)
+    else:
+        alfa, beta = alfa_fin, beta_fin
+    e = S.en2e
+    a, pd0, pt0 = S.ge3.a, S.en1.pd0, S.en1.pt0
+    for i in range(int(S.n_m.n)):
+        f = _pw(1. - _pw(float(a[i]), alfa), beta)
+        pd0[i] = e.pd0_b + f * (e.pd0_a - e.pd0_b)
+        pt0[i] = e.pt0_b + f * (e.pt0_a - e.pt0_b)
 
 
 def z_cur_calc(S, st=None):
@@ -1469,6 +1547,8 @@ def _main(S, st, R):
     pf3 = float(S.pf1.pf[2])
     pt3 = float(S.v_turn.pf_turns[2])
     cs1_help = pf3 / pt3
+    if pt3 <= 1.0:
+        cs1_help = pf3 / _cs1_nturn(M)
     if cs1_help < M["cs1_eob"] and M.get("k_cs1", 0) == 0 and tt > 0.0:
         M["k_cs1"] = 1
         M["tt_eob"] = tt - 1.e-3
@@ -1589,8 +1669,10 @@ def _main(S, st, R):
         break
     # label 5555
     R["bta"](S, st)
-    if float(S.ge2.tt) > float(S.vic_scen_data.tt_h) - 500. or float(S.ge2.tt) > M["tt_h_to_l"] - 500.:
+    if float(S.ge2.tt) > float(S.vic_scen_data.tt_h) - 500.:
         raise NotImplementedError("vic_prof_chg (H-mode profile change)")
+    if float(S.ge2.tt) > M["tt_h_to_l"] - 500.:
+        vic_prof_chg1(S, st)
     gamma_z_reads(S, st)
     dens_prog_dt(S, st)
     n = int(S.n_m.n)

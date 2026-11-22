@@ -3,9 +3,10 @@
 The reference run ``d15ma_flattop660_vsg025_zhold_vs1_ipint`` used the v8
 ``libdina.so`` (``t15_2.c`` with the ``kmc_*`` additions, limiter kappa gain 5)
 and wrote every applied coil voltage to ``output/kmc_voltages.dat``
-(``%.15e``). ``tools/dmod_tests/data/kmc_v8_volt_5s.npz`` holds those rows
-for 0-5 s as text. The port is fed the same history
-(``cedes/dmod/data/dina_ref_5s.json``) and its voltages, printed with
+(``%.15e``). ``tools/dmod_tests/data/kmc_v8_volt_50s.npz`` holds those rows
+for 0-50 s as text (the limiter-to-divertor switch at 11.268 s and the CS1
+end-of-burn Ip latch at 47.192 s are inside). The port is fed the same history
+(``cedes/dmod/data/dina_ref_50s.json.gz``) and its voltages, printed with
 ``%.15e``, must match the file character by character.
 
     python tools/dmod_tests/test_kmc.py            # compare
@@ -14,6 +15,7 @@ for 0-5 s as text. The port is fed the same history
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -23,15 +25,15 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
-FIXTURE = os.path.join(ROOT, "tools", "dmod_tests", "data", "kmc_v8_volt_5s.npz")
-HIST = os.path.join(ROOT, "cedes", "dmod", "data", "dina_ref_5s.json")
+FIXTURE = os.path.join(ROOT, "tools", "dmod_tests", "data", "kmc_v8_volt_50s.npz")
+HIST = os.path.join(ROOT, "cedes", "dmod", "data", "dina_ref_50s.json.gz")
 START = os.path.join(ROOT, "cedes", "dmod", "data", "start_t2ms.npz")
 REF_RUN = ("/home/ubuntu/mengwq/DINA-IMAS-standalone-workflow/python/runs/"
            "d15ma_flattop660_vsg025_zhold_vs1_ipint")
 
 
 def history():
-    with open(HIST) as fh:
+    with gzip.open(HIST, "rt") as fh:
         h = json.load(fh)
     keys = list(h)
     return [{k: h[k][i] for k in keys} for i in range(len(h["time_ms"]))]
@@ -41,7 +43,7 @@ def record():
     rows = []
     with open(os.path.join(REF_RUN, "output", "kmc_voltages.dat")) as fh:
         for line in fh:
-            if float(line.split()[0]) > 5000.0 + 1e-9:
+            if float(line.split()[0]) > 50000.0 + 1e-9:
                 break
             rows.append(line.split())
     np.savez_compressed(FIXTURE, rows=np.array(rows))

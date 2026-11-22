@@ -475,19 +475,15 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     else:
         B.u_e = tmin
     B.Memory1_i = DW.Memory1_PreviousInput_m
-    if (B.Times < 40.0)  and  (B.u_e < P.c_eob_Threshold_j):
-        B.c_eob = B.Memory1_i
-        B.Divide6 = B.c_eob * B.u_e
-    else:
+    if B.u_e >= P.c_eob_Threshold_j:
         for i in range(0, 500):
             B.DataStoreRead1_pg[i] = DW.scr_data[13 * i + 1]
             B.DataStoreRead_cq[i] = DW.scr_data[13 * i]
         B.Ipref = _lookup(B.DataStoreRead1_pg, 0, B.Times, B.DataStoreRead_cq, 0, 499)
         B.c_eob = B.Ipref
-        if B.Times < 40.0:
-            B.Divide6 = B.c_eob * B.u_e
-        else:
-            B.Divide6 = B.c_eob
+    else:
+        B.c_eob = B.Memory1_i
+    B.Divide6 = B.c_eob * B.u_e
     B.Add1_d = B.e6 - B.Divide6
     sfun(3)
     B.DataStoreRead1_f = DW.Ip_div
@@ -982,8 +978,6 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
                 B.Switch_lx = B.Sum1_c
             B.Switch2_o = B.Switch_lx
         B.c_eob_e2 = B.Switch2_o
-    if (B.Times >= 40.0)  and  (B.u_e < P.c_eob_Threshold_h):
-        B.c_eob_e2 = 1.0
     for i in range(0, 20):
         B.Divide2[i] = B.RelationalOperator1_h * B.u_c[i]
     _o_pCidx = 0
