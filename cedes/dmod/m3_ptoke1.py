@@ -5,20 +5,27 @@ Fortran routine of the same name does. ``st`` is ``cedes.dmod.static.Static``
 (start-up Green's matrices and DINA's ``save`` counters).
 
 Algorithm changes against DINA, all with the same inputs and outputs:
-* ``buneto`` (Buneman cyclic reduction) is a pre-factored sparse LU solve
-  of the same five-point system;
+* ``buneto`` (Buneman cyclic reduction) is a DST-I-in-Z, tridiagonal-in-R
+  solve of the same five-point system (``CEDES_DMOD_POISSON=superlu`` selects
+  the pre-factored sparse LU of ``cedes-iter-v1``);
 * point loops of ``boxd``, ``pl_integ``, ``psi_plb``, ``cur_dens``,
   ``pl_out`` and the Green's sums are vectorized.
 """
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 
 from cedes.dmod import _nb
 from cedes.dmod import geom
-from cedes.equilibrium.dina_picard import fp, solve_dirichlet
+from cedes.equilibrium.dina_picard import fp
+
+if os.environ.get("CEDES_DMOD_POISSON", "dst") == "superlu":
+    from cedes.equilibrium.dina_picard import solve_dirichlet
+else:
+    from cedes.dmod._poisson import solve_dirichlet
 
 PI = math.pi
 
