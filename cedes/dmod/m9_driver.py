@@ -16,6 +16,8 @@ import time
 
 import numpy as np
 
+from cedes.dmod import c1_accel
+
 
 class Timer:
     """Wall time per routine name (inclusive)."""
@@ -69,6 +71,7 @@ def free_step(S, st, R):
     if key_equil == 1:
         raise NotImplementedError("key_equil=1 skips the equilibrium (go to 2001)")
 
+    c1_accel.warm_start(S, memo)
     while True:  # label 2000
         S.c_avr1.int_2000 = int(S.c_avr1.int_2000) + 1
         S.c_eq_phasec_i.ntay1 = int(S.ge2.ntay) + 1
@@ -78,6 +81,7 @@ def free_step(S, st, R):
         S.ge4.eps2 = S.c_eq_phasec_r.eps20
         S.fluxc18.int_tok = 0
         tpl_help = float(S.ge1e.tpl)
+        c1_accel.loop_start(memo, int(S.c_avr1.int_2000) == 1, free=True)
         while True:  # label 2005
             S.fluxc18.int_tok = int(S.fluxc18.int_tok) + 1
             R["ptoke1"](S, st)
@@ -97,6 +101,7 @@ def free_step(S, st, R):
                 S.efit5.it1 = 1
             if int(S.efit5.it1) == 0:
                 break
+        c1_accel.loop_end(memo)
         S.ge1e.tpl = tpl_help
         R["ppx_pffx_save1"](S, st)
         S.pol4.um = S.cont13e.rmag

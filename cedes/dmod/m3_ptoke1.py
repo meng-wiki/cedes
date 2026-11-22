@@ -19,6 +19,7 @@ import os
 import numpy as np
 
 from cedes.dmod import _nb
+from cedes.dmod import c1_accel
 from cedes.dmod import geom
 from cedes.equilibrium.dina_picard import fp
 
@@ -811,6 +812,6 @@ def ptoke1(S, st, pptab, fptab):
     S.pol6.pffx[:n] *= al1
     pptab[:n] *= al1
     fptab[:n] *= al1
-    S.eq1.pspl[:] = 0.5 * (pspl_temp + S.eq1.pspl)
+    S.eq1.pspl[:] = c1_accel.mix(st.memo, pspl_temp, S.eq1.pspl.copy())
     S.eq1.psi[...] = S.eq1g.psi_g
     return errm, al1

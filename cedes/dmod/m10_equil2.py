@@ -35,6 +35,7 @@ import os
 import numpy as np
 
 from cedes.dmod import _nb
+from cedes.dmod import c1_accel
 from cedes.dmod import geom
 from cedes.dmod import m3_ptoke1 as m3
 from cedes.dmod import m7_dopp as m7d
@@ -1577,6 +1578,7 @@ def _main(S, st, R):
     R["shape_pfres"](S, st)
     S.c_avr1.int_2000 = 0
     tay = float(S.ge2.tay)
+    c1_accel.warm_start(S, st.memo)
     while True:  # label 2000
         S.c_avr1.int_2000 = int(S.c_avr1.int_2000) + 1
         ntay = int(S.ge2.ntay)
@@ -1592,6 +1594,7 @@ def _main(S, st, R):
         S.vic_int_2005.int_2005 = 0
         if int(S.con2.krref) == -3:
             raise NotImplementedError("krref = -3")
+        c1_accel.loop_start(st.memo, int(S.c_avr1.int_2000) == 1)
         while True:  # label 2005
             S.vic_int_2005.int_2005 = int(S.vic_int_2005.int_2005) + 1
             if int(S.c_force_vctrl.k_force_vctrl) == 1:
@@ -1626,6 +1629,7 @@ def _main(S, st, R):
                 M["zvel_tran"] = float(c13.zvel)
                 c13e.rvel = (c13e.rmag - c13e.rmag0) / tay
                 break
+        c1_accel.loop_end(st.memo)
         R["ppx_pffx_save1"](S, st)
         zvel = float(S.cont13.zvel)
         if abs(zvel - zvel_0) > (0.05 * abs(zvel) + 1.e-3) and int(S.c_avr1.int_2000) < 11:
