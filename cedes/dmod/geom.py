@@ -946,12 +946,66 @@ def _fluxcont_kernel(psi, x, y, aval, dacur, buf):
     n1, m1 = n - 1, m - 1
     cap = buf.shape[0] - 1
     cnt = 0
+    # Duplicate test is unchanged (``sqrt((dx)**2+(dy)**2) <= 0.01``).
+    # A point within 0.01 of the new one sits in the 3x3 of buckets of width
+    # 0.01. Dropped slots (the prefix shrinks when ``dup > 0``) stay out
+    # because their index is no longer ``< cnt``, and a later overwrite bumps
+    # ``ver`` so the stale node does not match.
+    H = 0.01
+    span = buf.shape[0]
+    ver = np.zeros(span, np.int32)
+    node_slot = np.empty(span, np.int32)
+    node_ver = np.empty(span, np.int32)
+    node_next = np.empty(span, np.int64)
+    nnode = np.zeros(1, np.int64)
+    head = numba.typed.Dict.empty(key_type=numba.types.int64, value_type=numba.types.int64)
+
+    def add(cnt, px, py):
+        dup = 0
+        finite = px == px and py == py
+        ix = 0
+        iy = 0
+        if finite:
+            ix = int(math.floor(px / H))
+            iy = int(math.floor(py / H))
+            for dx in range(-1, 2):
+                for dy in range(-1, 2):
+                    kk = np.int64(ix + dx) * np.int64(1000003) + np.int64(iy + dy)
+                    if kk not in head:
+                        continue
+                    node = head[kk]
+                    while node != np.int64(-1):
+                        sl = node_slot[node]
+                        if node_ver[node] == ver[sl] and sl < cnt:
+                            if math.sqrt((buf[sl, 0] - px) ** 2 + (buf[sl, 1] - py) ** 2) <= 0.01:
+                                dup += 1
+                        node = node_next[node]
+        else:
+            for q in range(cnt):
+                if math.sqrt((buf[q, 0] - px) ** 2 + (buf[q, 1] - py) ** 2) <= 0.01:
+                    dup += 1
+        buf[cnt, 0] = px
+        buf[cnt, 1] = py
+        ver[cnt] = ver[cnt] + 1
+        if dup == 0 and finite:
+            node = nnode[0]
+            nnode[0] = node + 1
+            node_slot[node] = cnt
+            node_ver[node] = ver[cnt]
+            kk = np.int64(ix) * np.int64(1000003) + np.int64(iy)
+            if kk in head:
+                node_next[node] = head[kk]
+            else:
+                node_next[node] = np.int64(-1)
+            head[kk] = node
+        return cnt + 1 - dup
+
     for j in range(m):
         for i in range(n):
             if psi[i, j] == aval:
                 if cnt >= cap:
                     return -1
-                cnt = _fc_add(buf, cnt, x[i], y[j])
+                cnt = add(cnt, x[i], y[j])
     tol = dacur * abs(aval)
     for j in range(m):
         for i in range(n - 1):
@@ -961,20 +1015,20 @@ def _fluxcont_kernel(psi, x, y, aval, dacur, buf):
                 return -1
             i1 = i + 1
             if abs(psi[i, j] - aval) <= tol:
-                cnt = _fc_add(buf, cnt, x[i], y[j])
+                cnt = add(cnt, x[i], y[j])
                 continue
             if abs(psi[i + 1, j] - aval) <= tol:
-                cnt = _fc_add(buf, cnt, x[i + 1], y[j])
+                cnt = add(cnt, x[i + 1], y[j])
                 continue
             if 1 < i1 < n1:
                 xr = _fit_nb(2, x[i - 1], x[i], x[i + 1], x[i + 2], psi[i - 1, j], psi[i, j], psi[i + 1, j], psi[i + 2, j], x[i], aval)[0]
-                cnt = _fc_add(buf, cnt, xr, y[j])
+                cnt = add(cnt, xr, y[j])
             if i1 == 1:
                 xr = _fit_nb(2, x[i], x[i + 1], x[i + 2], x[i + 3], psi[i, j], psi[i + 1, j], psi[i + 2, j], psi[i + 3, j], x[i], aval)[0]
-                cnt = _fc_add(buf, cnt, xr, y[j])
+                cnt = add(cnt, xr, y[j])
             if i1 == n1:
                 xr = _fit_nb(2, x[i - 2], x[i - 1], x[i], x[i + 1], psi[i - 2, j], psi[i - 1, j], psi[i, j], psi[i + 1, j], x[i], aval)[0]
-                cnt = _fc_add(buf, cnt, xr, y[j])
+                cnt = add(cnt, xr, y[j])
     for i in range(n):
         for j in range(m - 1):
             if not ((aval - psi[i, j + 1]) * (aval - psi[i, j]) < 0.0):
@@ -983,20 +1037,20 @@ def _fluxcont_kernel(psi, x, y, aval, dacur, buf):
                 return -1
             j1 = j + 1
             if abs(psi[i, j] - aval) <= tol:
-                cnt = _fc_add(buf, cnt, x[i], y[j])
+                cnt = add(cnt, x[i], y[j])
                 continue
             if abs(psi[i, j + 1] - aval) <= tol:
-                cnt = _fc_add(buf, cnt, x[i], y[j + 1])
+                cnt = add(cnt, x[i], y[j + 1])
                 continue
             if 1 < j1 < m1:
                 yr = _fit_nb(2, y[j - 1], y[j], y[j + 1], y[j + 2], psi[i, j - 1], psi[i, j], psi[i, j + 1], psi[i, j + 2], y[j], aval)[0]
-                cnt = _fc_add(buf, cnt, x[i], yr)
+                cnt = add(cnt, x[i], yr)
             if j1 == 1:
                 yr = _fit_nb(2, y[j], y[j + 1], y[j + 2], y[j + 3], psi[i, j], psi[i, j + 1], psi[i, j + 2], psi[i, j + 3], y[j], aval)[0]
-                cnt = _fc_add(buf, cnt, x[i], yr)
+                cnt = add(cnt, x[i], yr)
             if j1 == m1:
                 yr = _fit_nb(2, y[j - 2], y[j - 1], y[j], y[j + 1], psi[i, j - 2], psi[i, j - 1], psi[i, j], psi[i, j + 1], y[j], aval)[0]
-                cnt = _fc_add(buf, cnt, x[i], yr)
+                cnt = add(cnt, x[i], yr)
     return cnt
 
 
@@ -1033,23 +1087,140 @@ def _sort_kernel(pts, r0, z0, delta0, out):
     tail += 1
     used[kj] = True
     nused = 1
+    # The next point is the global nearest unused point, and it is kept only
+    # when that distance is <= delta0, so it lies in the 3x3 of buckets of
+    # width delta0. Equal distances keep the greater index, matching a
+    # forward scan that updates on ``<=``. NaN or a non-positive delta0
+    # falls back to that scan.
+    h = delta0
+    finite = h > 0.0
+    minx = np.inf
+    maxx = -np.inf
+    miny = np.inf
+    maxy = -np.inf
+    if finite:
+        for q in range(k):
+            x = pts[q, 0]
+            y = pts[q, 1]
+            if not (x == x and y == y):
+                finite = False
+                break
+            if x < minx:
+                minx = x
+            if x > maxx:
+                maxx = x
+            if y < miny:
+                miny = y
+            if y > maxy:
+                maxy = y
+    nx = 0
+    ny = 0
+    offs = np.zeros(1, np.int32)
+    slots = np.zeros(1, np.int32)
+    bof = np.zeros(k, np.int32)
+    if finite:
+        nx = int(math.floor((maxx - minx) / h)) + 1
+        ny = int(math.floor((maxy - miny) / h)) + 1
+        if nx > 4000 or ny > 4000 or nx * ny > 2000000:
+            finite = False
+    if finite:
+        nb = nx * ny
+        counts = np.zeros(nb, np.int32)
+        for q in range(k):
+            if q == kj:
+                bof[q] = -1
+                continue
+            ix = int(math.floor((pts[q, 0] - minx) / h))
+            iy = int(math.floor((pts[q, 1] - miny) / h))
+            if ix < 0:
+                ix = 0
+            if iy < 0:
+                iy = 0
+            if ix >= nx:
+                ix = nx - 1
+            if iy >= ny:
+                iy = ny - 1
+            b = ix + iy * nx
+            bof[q] = b
+            counts[b] += 1
+        offs = np.empty(nb + 1, np.int32)
+        offs[0] = 0
+        for b in range(nb):
+            offs[b + 1] = offs[b] + counts[b]
+        slots = np.empty(offs[nb], np.int32)
+        fill = offs.copy()
+        for q in range(k):
+            if q == kj:
+                continue
+            b = bof[q]
+            p = fill[b]
+            slots[p] = q
+            fill[b] = p + 1
+
+    def _take(px, py):
+        best = np.inf
+        kb = -1
+        if finite:
+            ix = int(math.floor((px - minx) / h))
+            iy = int(math.floor((py - miny) / h))
+            for dx in range(-1, 2):
+                i2 = ix + dx
+                if i2 < 0 or i2 >= nx:
+                    continue
+                for dy in range(-1, 2):
+                    j2 = iy + dy
+                    if j2 < 0 or j2 >= ny:
+                        continue
+                    b = i2 + j2 * nx
+                    for t in range(offs[b], offs[b + 1]):
+                        q = slots[t]
+                        if q < 0:
+                            continue
+                        dq = math.hypot(pts[q, 0] - px, pts[q, 1] - py)
+                        if dq < best or (dq == best and q > kb):
+                            best = dq
+                            kb = q
+            return kb, best
+        for q in range(k):
+            if used[q]:
+                dq = np.inf
+            else:
+                dq = math.hypot(pts[q, 0] - px, pts[q, 1] - py)
+            if dq <= best:
+                best = dq
+                kb = q
+        return kb, best
+
+    def _drop(q):
+        if not finite:
+            return
+        b = bof[q]
+        if b < 0:
+            return
+        for t in range(offs[b], offs[b + 1]):
+            if slots[t] == q:
+                slots[t] = -1
+                return
+
     while nused < k:
-        kj, dmin = _nearest_last(pts, used, buf[tail - 1, 0], buf[tail - 1, 1])
+        kj, dmin = _take(buf[tail - 1, 0], buf[tail - 1, 1])
         if not dmin <= delta0:
             break
         buf[tail, 0] = pts[kj, 0]
         buf[tail, 1] = pts[kj, 1]
         tail += 1
         used[kj] = True
+        _drop(kj)
         nused += 1
     while nused < k:
-        kj, dmin = _nearest_last(pts, used, buf[head, 0], buf[head, 1])
+        kj, dmin = _take(buf[head, 0], buf[head, 1])
         if not dmin <= delta0:
             break
         head -= 1
         buf[head, 0] = pts[kj, 0]
         buf[head, 1] = pts[kj, 1]
         used[kj] = True
+        _drop(kj)
         nused += 1
     nc = tail - head
     for q in range(nc):
