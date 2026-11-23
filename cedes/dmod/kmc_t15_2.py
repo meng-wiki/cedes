@@ -438,6 +438,12 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     DW.trd_ref = B.SFunction[5]
     DW.Time_stop = B.SFunction[8]
     B.Times = P.Times_Gain * U.In1[8]
+    # Shape references stay at the 47.192 s point when burnout is scheduled.
+    # g5.dat keeps falling until 75 s and that drop took kappa from 1.80 to 1.50
+    # on the first 90 s attempt, while Zmag stayed at 0. Ip still uses B.Times.
+    B.t_shape = B.Times
+    if _scenario_time.burn_scheduled() and B.Times > _scenario_time.REFERENCE_BURN_S + 1.0e-4:
+        B.t_shape = _scenario_time.REFERENCE_BURN_S
     B.Memory2 = DW.Memory2_PreviousInput
     B.u = P.u_Gain * U.In1[3]
     if B.u > P.Ip1e4_Threshold:
@@ -516,7 +522,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         for i in range(0, 50):
             B.Selector_m[i] = B.SFunction1_f[(i << 1) + 1]
             B.Selector1_e[i] = B.SFunction1_f[i << 1]
-        B.g1ref = _lookup(B.Selector_m, 0, B.Times, B.Selector1_e, 0, 49)
+        B.g1ref = _lookup(B.Selector_m, 0, B.t_shape, B.Selector1_e, 0, 49)
         B.c_eob1 = B.g1ref
     else:
         B.c_eob1 = B.Memory2_b
@@ -548,7 +554,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         for i in range(0, 50):
             B.Selector_m2[i] = B.SFunction1_c[(i << 1) + 1]
             B.Selector1_dx[i] = B.SFunction1_c[i << 1]
-        B.g2ref = _lookup(B.Selector_m2, 0, B.Times, B.Selector1_dx, 0, 49)
+        B.g2ref = _lookup(B.Selector_m2, 0, B.t_shape, B.Selector1_dx, 0, 49)
         B.c_eob1_d = B.g2ref
     else:
         B.c_eob1_d = B.Memory2_l
@@ -580,7 +586,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         for i in range(0, 50):
             B.Selector_ot[i] = B.SFunction1_of[(i << 1) + 1]
             B.Selector1_he[i] = B.SFunction1_of[i << 1]
-        B.g3ref = _lookup(B.Selector_ot, 0, B.Times, B.Selector1_he, 0, 49)
+        B.g3ref = _lookup(B.Selector_ot, 0, B.t_shape, B.Selector1_he, 0, 49)
         B.c_eob1_j = B.g3ref
     else:
         B.c_eob1_j = B.Memory2_o
@@ -612,7 +618,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         for i in range(0, 50):
             B.Selector_ao[i] = B.SFunction1_e[(i << 1) + 1]
             B.Selector1_fr[i] = B.SFunction1_e[i << 1]
-        B.g4ref = _lookup(B.Selector_ao, 0, B.Times, B.Selector1_fr, 0, 49)
+        B.g4ref = _lookup(B.Selector_ao, 0, B.t_shape, B.Selector1_fr, 0, 49)
         B.c_eob1_m = B.g4ref
     else:
         B.c_eob1_m = B.Memory2_i
@@ -647,7 +653,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         for i in range(0, 50):
             B.Selector_o[i] = B.SFunction1_n[(i << 1) + 1]
             B.Selector1_p[i] = B.SFunction1_n[i << 1]
-        B.g5ref = _lookup(B.Selector_o, 0, B.Times, B.Selector1_p, 0, 49)
+        B.g5ref = _lookup(B.Selector_o, 0, B.t_shape, B.Selector1_p, 0, 49)
         B.c_eob1_h = B.g5ref
     else:
         B.c_eob1_h = B.Memory2_g
@@ -679,7 +685,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         for i in range(0, 50):
             B.Selector_mp[i] = B.SFunction1_h[(i << 1) + 1]
             B.Selector1_f[i] = B.SFunction1_h[i << 1]
-        B.g6ref = _lookup(B.Selector_mp, 0, B.Times, B.Selector1_f, 0, 49)
+        B.g6ref = _lookup(B.Selector_mp, 0, B.t_shape, B.Selector1_f, 0, 49)
         B.c_eob1_g = B.g6ref
     else:
         B.c_eob1_g = B.Memory2_j

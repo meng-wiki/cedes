@@ -1247,7 +1247,12 @@ def _main(S, st, R):
     tt = float(S.ge2.tt)
     nxt = int(S.keys5.next)
     tt_rampup = float(S.vic_016.tt_rampup)
-    if tt > tt_rampup + 1100. and float(S.vic_018.r_lh_new) > 1. and M.get("key_help", 0) == 0:
+    # tt_rampup + 1.1 s is 76.1 s. That arms H-mode (vic_prof_chg, then
+    # vic_feed_aux and the Coppi branch of ENIT), which this port does not
+    # implement. The 50 s reference never reaches it. A scheduled burnout
+    # keeps tt_h at 1e8 so the same transport branch runs through 100 s.
+    if (not scenario_time.burn_scheduled() and tt > tt_rampup + 1100.
+            and float(S.vic_018.r_lh_new) > 1. and M.get("key_help", 0) == 0):
         M["key_help"] = 1
         S.vic_scen_data.tt_h = tt
     pf3 = float(S.pf1.pf[2])
