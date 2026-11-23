@@ -15,6 +15,9 @@ import math
 
 import numba as nb
 import numpy as np
+# Calling scipy.fft._duccfft.dst directly matched these bytes and was
+# 80.5 us versus 83.6 us for this public call (86x86, type 1, ortho).
+# That is about 0.1 ms/step, inside the step noise, so the public call stays.
 from scipy.fft import dst
 
 _CACHE = {}
