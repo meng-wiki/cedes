@@ -23,16 +23,35 @@ BURN_DESCENT_S = 10.0
 
 # Reference controller, then the values reached at 75 s and held after that.
 # See the notes in docs for why these particular numbers.
+# Vertical loop and the z-hold stay at the reference values. Raising them
+# spends VS3, which is already the coil that hits 575 V, and Zmag is already 0.
+# The extra gap weight only drives coils that are already on a rail.
 VS_GAIN_REF = 0.25
-VS_GAIN_FLAT = 0.45
+VS_GAIN_FLAT = 0.25
 Z_GAIN_REF = 1300.0
-Z_GAIN_FLAT = 2200.0
+Z_GAIN_FLAT = 1300.0
 GAP_SHAPE_REF = 1.0
-GAP_SHAPE_FLAT = 1.35
-# Added to divertor u_c[0] as gain * (kappa - 1.77). The limiter uses the same
-# sign with gain 5. 1.77 is elong_ref from 25 s through 100 s.
-KAPPA_TRIM = 2.0
+GAP_SHAPE_FLAT = 1.0
+# u_c[0] does not couple into elongation. Left at 0.
+KAPPA_TRIM = 0.0
 ELONG_REF_FLAT = 1.77
+# Output trims, V per turn, clipped to the coil table.
+# At 60 s CS2L, PF2, PF3, PF5 and PF6 are on the voltage rail and
+# CS3U, CS2U, CS1, PF1 are on the current rail. 2 s kicks from 50 s:
+# PF4 negative holds kappa, PF2 positive holds g1. VS3 either way lowers kappa.
+PF4_INDEX = 8
+PF2_INDEX = 6
+PF4_V_PER_TURN = 3150.0 / 169.9
+PF2_V_PER_TURN = 3150.0 / 115.2
+PF4_KAPPA_GAIN = 2500.0
+PF2_GAP_GAIN = 250.0
+# PF2 positive also raised kappa in the 50 s kicks. Added on top of the g1 term.
+PF2_KAPPA_GAIN = 400.0
+G1_HOLD_M = 0.2477
+# g4 at 47.192 s was 0.809 m. The dat-file reference is 0.23 m, and the
+# saturated shape loop walks the gap down toward that number. Hold the
+# reference at the operating point so that voltage is not spent on the walk.
+G4_HOLD_CM = 80.87
 V_MAX_REF = 100.0
 V_MAX_FLAT = 6000.0
 V_MAX_RAMP_END_S = 55.0
@@ -56,10 +75,11 @@ def burn_scheduled():
 def extension_gains(t_s):
     """``(vs_gain, z_gain, gap_shape, v_max)`` at time ``t_s``.
 
-    At and before 47.192 s the numbers are the reference controller. From
-    there to 75 s the vertical and gap weights rise linearly and then hold.
-    The wrapper voltage clip rises from 100 V to the coil-table maximum
-    between 47.192 s and 55 s.
+    At and before 47.192 s the numbers are the reference controller. The
+    vertical and gap gains stay there: those channels are already on a
+    rail after 47 s, and the shape trim is a voltage added outside them.
+    The wrapper clip still rises from 100 V to the coil-table maximum
+    between 47.192 s and 55 s so a coil command is not cut at 100 V.
     """
     if t_s <= REFERENCE_BURN_S + 1.0e-4:
         return (VS_GAIN_REF, Z_GAIN_REF, GAP_SHAPE_REF, V_MAX_REF)
@@ -143,6 +163,40 @@ def hold_density_flattop(S, M, tt):
     if tt < CS1_BURN_START_S * 1000.0 + float(S.ge2.tay):
         S.c_imas2.pd0_p = M["flat_pd0_p"]
         S.c_imas2.pt0_p = M["flat_pt0_p"]
+
+
+def held_g4_cm(times_s, value):
+    if not burn_scheduled() or times_s <= REFERENCE_BURN_S + 1.0e-4:
+        return value
+    return G4_HOLD_CM
+
+
+def _clip(x, lo, hi):
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
+
+def shape_voltage_trim(t_s, kappa, g1, v):
+    """Add PF4 / PF2 voltage on a scheduled shot after 47.192 s.
+
+    ``v`` is the controller output in V per turn. The default burn time
+    returns it unchanged. PF4 is driven negative when kappa is below 1.77.
+    PF2 is driven positive when g1 is above its 47.192 s value. Both are
+    clipped to the coil table so the request cannot exceed the supply.
+    """
+    if not burn_scheduled() or t_s <= REFERENCE_BURN_S + 1.0e-4:
+        return v
+    k_err = ELONG_REF_FLAT - float(kappa)
+    v[PF4_INDEX] = _clip(
+        float(v[PF4_INDEX]) - PF4_KAPPA_GAIN * k_err,
+        -PF4_V_PER_TURN, PF4_V_PER_TURN)
+    v[PF2_INDEX] = _clip(
+        float(v[PF2_INDEX]) + PF2_GAP_GAIN * (float(g1) - G1_HOLD_M) + PF2_KAPPA_GAIN * k_err,
+        -PF2_V_PER_TURN, PF2_V_PER_TURN)
+    return v
 
 
 def gate_cs1_current_latch(times_s, below_threshold):

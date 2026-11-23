@@ -515,5 +515,11 @@ class KMCController:
             vchopper[:] = 0.0
         if self.v_max > 0:
             vchopper = np.clip(vchopper, -self.v_max, self.v_max)
+        gaps = current_state.get("gaps_m")
+        g1 = float(gaps[0]) if gaps is not None and len(gaps) else 0.0
+        vchopper = scenario_time.shape_voltage_trim(
+            float(current_state.get("time_ms", 0.0)) * 1.0e-3,
+            float(current_state.get("elong", scenario_time.ELONG_REF_FLAT)),
+            g1, vchopper)
         self._last_output2 = output_2
         return vchopper

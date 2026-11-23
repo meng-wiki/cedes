@@ -95,8 +95,8 @@ def main():
     g_flat = sc.extension_gains(75.0)
     g_end = sc.extension_gains(100.0)
     assert g_ref == (0.25, 1300.0, 1.0, 100.0), g_ref
-    assert abs(g_flat[0] - 0.45) < 1e-12 and abs(g_flat[1] - 2200.0) < 1e-9
-    assert abs(g_flat[2] - 1.35) < 1e-12 and abs(g_end[3] - 6000.0) < 1e-9
+    assert abs(g_flat[0] - 0.25) < 1e-12 and abs(g_flat[1] - 1300.0) < 1e-6
+    assert abs(g_flat[2] - 1.0) < 1e-12 and abs(g_end[3] - 6000.0) < 1e-9
     assert sc.gate_cs1_current_latch(47.192, 1.0) == 0.0
     assert sc.gate_cs1_current_latch(90.0, 0.0) == 1.0
 
@@ -133,6 +133,9 @@ def main():
     loads = []
     ctrl_sum = 0.0
     vmax_seen = 0.0
+    coil_names = ["CS3U", "CS2U", "CS1", "CS2L", "CS3L", "PF1", "PF2", "PF3", "PF4", "PF5", "PF6", "VS3"]
+    coil_max = [0.0] * 12
+    coil_at = [0.0] * 12
     t_wall0 = time.perf_counter()
     stop = ""
     bad_maps, fds = audit()
@@ -151,6 +154,11 @@ def main():
                 ctrl_hist.append(cs)
                 if v is not None:
                     vmax_seen = max(vmax_seen, float(np.max(np.abs(v))))
+                    for i in range(min(12, len(v))):
+                        a = abs(float(v[i]))
+                        if a > coil_max[i]:
+                            coil_max[i] = a
+                            coil_at[i] = float(cs.get("time_ms", 0.0))
             ctrl_sum += cdt
             t0 = time.perf_counter()
             last = m9.dina2(S, st, R, pf_voltages=v)
@@ -226,6 +234,7 @@ def main():
         "tt_dw_final_ms": float(S.vic_005.tt_dw),
         "latches": latches,
         "vmax_V": vmax_seen,
+        "coil_max_V": {n: {"abs": coil_max[i], "at_ms": coil_at[i]} for i, n in enumerate(coil_names)},
         "errors": {},
         "samples": {},
         "loads": loads[:: max(1, len(loads) // 25)] if loads else [],
