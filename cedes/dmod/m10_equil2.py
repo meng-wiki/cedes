@@ -26,6 +26,8 @@ The CS1 end-of-burn test follows the v8 ``libdina.so`` of the reference run:
 ``pf_turns.dat``: ``pf(3)`` is kA*turn) ``pf(3)`` over the CS1 ``n_turn`` of
 ``control_init_1.dat`` (``cs1_nturn``), latching ``tt_dw``. The reference run
 latches at 47.192 s; ``libdina.base.so`` lacks ``cs1_nturn`` and latches at 22.456 s.
+``scenario_time.CS1_BURN_START_S`` (default 47.192 s) keeps that current test.
+Any other value latches at the scheduled time instead.
 """
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ from cedes.dmod import c1_accel
 from cedes.dmod import geom
 from cedes.dmod import m3_ptoke1 as m3
 from cedes.dmod import m7_dopp as m7d
+from cedes.dmod import scenario_time
 from cedes.dmod.m7_zerod import _s_inter3, _spread
 
 F = np.float64
@@ -1252,10 +1255,7 @@ def _main(S, st, R):
     cs1_help = pf3 / pt3
     if pt3 <= 1.0:
         cs1_help = pf3 / _cs1_nturn(M)
-    if cs1_help < M["cs1_eob"] and M.get("k_cs1", 0) == 0 and tt > 0.0:
-        M["k_cs1"] = 1
-        M["tt_eob"] = tt - 1.e-3
-        S.vic_005.tt_dw = M["tt_eob"]
+    scenario_time.latch_cs1(S, M, tt, cs1_help)
     if tt > M["time_to"] and tt <= M["time_back"] and M["i_lim"] == 0:
         raise NotImplementedError("new_lim")
     if tt > 30.e3:
@@ -1283,12 +1283,12 @@ def _main(S, st, R):
         raise NotImplementedError("avr/movem with i_c = 1")
     S.c_avr1.int_2000 = 0
     shape_emo(S, st)
-    if tt > tt_dw + float(S.vic_014.dt_term_h) + 20.:
-        S.en14.emoe = 0.
+    scenario_time.apply_heating_after_burn(S, tt)
     if ntay > 15 and int(S.vic_004.key_lh) == 1 and int(S.vic_006.key_h_to_l) == 0:
         raise NotImplementedError("vic_feed_aux")
     den_read_t(S, st)
     R["n_dd_read"](S, st)
+    scenario_time.hold_density_flattop(S, M, tt)
     vic_dens_dt(S, st)
     if float(S.ge1e.tpl) < -1000.:
         raise NotImplementedError("tpl < -1000")

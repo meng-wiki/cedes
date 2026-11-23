@@ -9,6 +9,8 @@ arithmetic order follow the C; ``B``/``DW``/``P``/``U``/``Y`` are ``t15_2_B``,
 # flake8: noqa
 import math
 
+from cedes.dmod import scenario_time as _scenario_time
+
 _sqrt = math.sqrt
 
 
@@ -407,7 +409,7 @@ _C306 = (3, 4, 5, 6, 7)
 _C307 = (3, 4, 5, 6, 7)
 _C308 = (3, 4, 5, 6, 7)
 SFUNCTIONS = [{'index': 0, 'function': 'pf_lookup3', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/S-Function1', 'param': 'SFunction1_P1', 'output': 'SFunction1'}, {'index': 1, 'function': 'read_volt', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/S-Function2', 'param': 'SFunction2_P1', 'output': 'SFunction2'}, {'index': 2, 'function': 'read_control_data2', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/S-Function', 'param': None, 'output': 'SFunction'}, {'index': 3, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/elong_ref.dat/S-Function1', 'param': 'SFunction1_P1_a', 'output': 'SFunction1_o'}, {'index': 4, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem6/S-Function1', 'param': 'SFunction1_P1_k', 'output': 'SFunction1_f'}, {'index': 5, 'function': 'read_gaps_term', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem6/g1_term,ref/S-Function1', 'param': 'SFunction1_P1_p', 'output': 'SFunction1_j'}, {'index': 6, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem1/S-Function1', 'param': 'SFunction1_P1_f', 'output': 'SFunction1_c'}, {'index': 7, 'function': 'read_gaps_term', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem1/g2_term,ref/S-Function1', 'param': 'SFunction1_P1_b', 'output': 'SFunction1_g'}, {'index': 8, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem2/S-Function1', 'param': 'SFunction1_P1_fk', 'output': 'SFunction1_of'}, {'index': 9, 'function': 'read_gaps_term', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem2/g3_term,ref/S-Function1', 'param': 'SFunction1_P1_j', 'output': 'SFunction1_oy'}, {'index': 10, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem3/S-Function1', 'param': 'SFunction1_P1_ag', 'output': 'SFunction1_e'}, {'index': 11, 'function': 'read_gaps_term', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem3/g4_term,ref/S-Function1', 'param': 'SFunction1_P1_g', 'output': 'SFunction1_fg'}, {'index': 12, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem4/S-Function1', 'param': 'SFunction1_P1_a2', 'output': 'SFunction1_n'}, {'index': 13, 'function': 'read_gaps_term', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem4/g5_term,ref/S-Function1', 'param': 'SFunction1_P1_am', 'output': 'SFunction1_d'}, {'index': 14, 'function': 'read_gaps', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem5/S-Function1', 'param': 'SFunction1_P1_m', 'output': 'SFunction1_h'}, {'index': 15, 'function': 'read_gaps_term', 'path': 't15_2/Pow. Supply MC 2/kavin_contr/Control inputs 1/g1-g6.dat,g1_term-g6_term.dat/Subsystem5/g6_term,ref/S-Function1', 'param': 'SFunction1_P1_kr', 'output': 'SFunction1_a'}, {'index': 16, 'function': 'read_tt_kavin2', 'path': 't15_2/Pow. Supply MC 2/S-Function', 'param': None, 'output': 'SFunction_n'}]
-KMC_GLOBALS = {'kmc_lim_kappa_gain': 1.0, 'kmc_div_vs_gain': 0.25, 'kmc_vs3_z_gain': 1300.0, 'kmc_z_sw': 0.0, 'kmc_z_sw_latched': 0, 'kmc_ipint': 0.0, 'kmc_ipint_tprev': -1.0, 'kmc_ipint_tlog': -1.0, 'kmc_ipint_frozen': 0, 'kmc_ipint_log': None, 'kmc_ipint_ti': 5.0, 'kmc_ipint_gdc': [5.131826860400871, 11.973042619861449, 20.180006713167923, 14.696115444562992, 0.0, 10.637674220710586, 25.151828365215998, 35.49110795190081, 29.335452928872943, 17.57151131340678, 9.563728984113215]}
+KMC_GLOBALS = {'kmc_lim_kappa_gain': 1.0, 'kmc_div_vs_gain': 0.25, 'kmc_vs3_z_gain': 1300.0, 'kmc_z_sw': 0.0, 'kmc_z_sw_latched': 0, 'kmc_gap_shape_gain': 1.0, 'kmc_ipint': 0.0, 'kmc_ipint_tprev': -1.0, 'kmc_ipint_tlog': -1.0, 'kmc_ipint_frozen': 0, 'kmc_ipint_log': None, 'kmc_ipint_ti': 5.0, 'kmc_ipint_gdc': [5.131826860400871, 11.973042619861449, 20.180006713167923, 14.696115444562992, 0.0, 10.637674220710586, 25.151828365215998, 35.49110795190081, 29.335452928872943, 17.57151131340678, 9.563728984113215]}
 
 
 def step(B, DW, P, U, Y, sfun, stop, K=None):
@@ -460,6 +462,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.DataStoreRead2 = DW.ntur[2]
     B.Product1 = B.e3 * B.DataStoreRead2
     B.RelationalOperator = (B.e6_e[2] < B.Product1)
+    # Scheduled burnout (scenario_time): keep Ip on scr_data until CS1_BURN_START_S.
+    B.RelationalOperator = _scenario_time.gate_cs1_current_latch(B.Times, B.RelationalOperator)
     B.Memory = DW.Memory_PreviousInput
     B.LogicalOperator = ((B.RelationalOperator != 0.0)  or  (B.Memory != 0.0))
     if B.LogicalOperator >= P.switch1_Threshold:
@@ -864,6 +868,15 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         B.u_c[17] = B.Add10
         B.u_c[18] = B.Add11
         B.u_c[19] = P.Constant4_Value_l
+    # Gap/shape weight. 1.0 is the reference and is not applied, so that path stays bitwise.
+    _gap_w = K.kmc_gap_shape_gain
+    if _gap_w != 1.0:
+        B.u_c[0] = B.u_c[0] * _gap_w
+        B.u_c[1] = B.u_c[1] * _gap_w
+        B.u_c[2] = B.u_c[2] * _gap_w
+        B.u_c[3] = B.u_c[3] * _gap_w
+        B.u_c[4] = B.u_c[4] * _gap_w
+        B.u_c[5] = B.u_c[5] * _gap_w
     B.Uk1 = DW.UD_DSTATE
     B.Diff = U.In1[0] - B.Uk1
     B.Uk1_p = DW.UD_DSTATE_i

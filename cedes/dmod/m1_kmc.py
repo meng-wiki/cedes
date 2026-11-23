@@ -22,6 +22,7 @@ from fractions import Fraction
 import numpy as np
 
 from cedes.dmod import kmc_t15_2 as t15
+from cedes.dmod import scenario_time
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "kmc")
 _FLOAT_RE = re.compile(r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|inf(?:inity)?|nan)", re.I)
@@ -483,7 +484,22 @@ class KMCController:
             kk += 1
         return input_1, input_2
 
+    def _apply_extension(self, time_ms):
+        """After 47.192 s on a scheduled burnout, raise vertical and gap authority.
+
+        At and before 47.192 s the gains and the 100 V clip stay at the
+        reference values. ``extension_gains`` documents the schedule.
+        """
+        if not scenario_time.burn_scheduled():
+            return
+        vs, z, gap, vmax = scenario_time.extension_gains(float(time_ms) * 1.0e-3)
+        self.kav.K.kmc_div_vs_gain = vs
+        self.kav.K.kmc_vs3_z_gain = z
+        self.kav.K.kmc_gap_shape_gain = gap
+        self.v_max = vmax
+
     def get_voltages(self, current_state, target_state=None):
+        self._apply_extension(current_state.get("time_ms", 0.0))
         input_1, input_2 = self.inputs(current_state)
         c1 = np.zeros(200)
         c2 = np.zeros(200)

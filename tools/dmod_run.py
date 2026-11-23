@@ -139,7 +139,7 @@ def main():
                 pickle.dump({"S": S, "hist": hist, "ctrl_hist": ctrl_hist, "ves3": st["ves3"],
                              "memo": dict(st.memo), "last": last,
                              "timer_t": timer.t, "timer_n": timer.n}, fh)
-        if rel > args.ip_stop:
+        if t <= float(ref["time_ms"][-1]) + 1e-9 and rel > args.ip_stop:
             stop = f"early stop: Ip rel {rel:.3f} > {args.ip_stop} at t={t} ms"
             break
         if t >= args.t_end - 1e-9:
