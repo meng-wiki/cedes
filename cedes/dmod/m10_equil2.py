@@ -34,6 +34,7 @@ import os
 
 import numpy as np
 
+from cedes.dmod import _energy_nb
 from cedes.dmod import _nb
 from cedes.dmod import c1_accel
 from cedes.dmod import geom
@@ -842,33 +843,15 @@ def energy(S, st):
         df = -(fmax1 - fmax0) / (fmax1 * tay)
     S.en11.nne = 0
     S.en7.nnt = 0
-    n1 = n - 1
-    paw1 = 5. / 3.
-    paw2 = 2. / 3.
-    alfa = 1.5
-    fko = 1.
     vi1 = np.zeros(n + 1)
     fz = np.zeros(n + 1)
     gg = np.zeros(n + 1)
     vu = np.zeros(n + 1)
     dh1 = np.zeros(n + 1)
     dh2 = np.zeros(n + 1)
-    i = 1
-    dh1[i] = 2. * ha[i] / (2. * ha[i] + ha[i + 1])
-    dh2[i] = ha[i + 1] / (2. * ha[i] + ha[i + 1])
-    for i in range(2, n1):
-        dh1[i] = ha[i] / (ha[i] + ha[i + 1])
-        dh2[i] = ha[i + 1] / (ha[i] + ha[i + 1])
-    for i in range(2, n):
-        vu[i] = vi[i]
-        vi1[i] = _pw(vi[i], paw1)
-        fz[i] = 1. / _pw(vi[i], paw2)
     fe = np.zeros(n + 1)
     fq = np.zeros(n + 1)
-    for i in range(1, n1):
-        fes = fko * (fz[i] * ggen[i] * dh2[i] + fz[i + 1] * ggen[i + 1] * dh1[i]) * alfa / tay
-        fe[i] = fes * ten[i]
-        fq[i] = fes * tqn[i]
+    _energy_nb.energy_prep(n, ha, vi, ggen, ten, tqn, tay, dh1, dh2, vu, vi1, fz, fe, fq)
     enit(S, st)
     ug[1] = 0.
     vg[1] = 0.
@@ -876,97 +859,16 @@ def energy(S, st):
     a = M.setdefault("energy.a", np.zeros(NPO + 1))
     b = M.setdefault("energy.b", np.zeros(NPO + 1))
     c = M.setdefault("energy.c", np.zeros(NPO + 1))
-    while True:  # label 1000
-        for i in range(1, n):
-            wu[i] = e4.wd0[i] + e4.wt0[i] + e4.wh0[i]
-        for i in range(2, n):
-            pp = 0.5 * (pd0[i] + pd0[i - 1] + pt0[i] + pt0[i - 1] + ph0[i] + ph0[i - 1])
-            ug[i] = wu[i] + (0.5 * kd2 * ai[i] * df + e4.vd[i]) * pp * vi[i]
-            gg[i] = vi1[i] * pp
-            vg[i] = -ug[i] / pp * ken2
-            hg[i] = pne[i]
-        hg[1] = pne[1]
-        if ntay == 0:
-            break
-        beta = 2.5
-        for i in range(2, n1):
-            w = 2. * ha2[i]
-            s = dh1[i] + dh2[i]
-            a[i] = -ug[i] / w * beta * s
-            b[i] = (ug[i + 1] - ug[i]) / w * beta * s
-            c[i] = ug[i + 1] / w * beta * s
-            b[i] = b[i] + alfa * (dh2[i] * fz[i] * gg[i] + dh1[i] * fz[i + 1] * gg[i + 1]) / tay
-            a[i] = a[i] - hg[i - 1] / ha[i] * vg[i] * dh2[i]
-            c[i] = c[i] + hg[i + 1] / ha[i + 1] * vg[i + 1] * dh1[i]
-            b[i] = b[i] + hg[i] / ha[i] * vg[i] * dh2[i] - hg[i] / ha[i + 1] * vg[i + 1] * dh1[i]
-        a[1] = 0.
-        i = 1
-        w = 2. * ha2[i]
-        s = dh1[i] + dh2[i]
-        b[i] = ug[i + 1] / w * beta * s
-        c[i] = ug[i + 1] / w * beta * s
-        b[i] = b[i] + alfa * (dh2[i] * fz[i] * gg[i] + dh1[i] * fz[i + 1] * gg[i + 1]) / tay
-        c[i] = c[i] + hg[i + 1] / ha[i + 1] * vg[i + 1] * dh1[i]
-        b[i] = b[i] - hg[i] / ha[i + 1] * vg[i + 1] * dh1[i]
-        AA, BB, CC, TT1, ALF, FF = e3.a, e3.b, e3.c, e3.tt1, e3.alf, e3.f
-        for i in range(1, n1):
-            AA[i, 0] = a[i]
-            AA[i, 1] = 0.
-            AA[i, 2] = 0.
-            AA[i, 3] = a[i]
-            CC[i, 0] = c[i]
-            CC[i, 1] = 0.
-            CC[i, 2] = 0.
-            CC[i, 3] = c[i]
-            dels = dl[i] * vu[i] * dh2[i] + dl[i + 1] * vu[i + 1] * dh1[i]
-            BB[i, 0] = b[i] + dels
-            BB[i, 3] = BB[i, 0]
-            BB[i, 1] = -dels
-            BB[i, 2] = -dels
-            pg = 0.5 * (pne[i] + pne[i + 1]) * vu[i + 1]
-            ALF[i + 1, 0] = -dxe[i + 1] / ha[i + 1] * pg
-            ALF[i + 1, 3] = -dxq[i + 1] / ha[i + 1] * pg
-            ALF[i + 1, 1] = 0.
-            ALF[i + 1, 2] = 0.
-            TT1[i, 0] = 1. / ha2[i]
-            TT1[i, 3] = TT1[i, 0]
-            TT1[i, 1] = 0.
-            TT1[i, 2] = 0.
-            FF[i, 0] = fe[i] + qe0[i] * vu[i] * dh2[i] + qe0[i + 1] * vu[i + 1] * dh1[i]
-            FF[i, 1] = fq[i] + qq0[i] * vu[i] * dh2[i] + qq0[i + 1] * vu[i + 1] * dh1[i]
-        T = e3.t
-        T[n - 1, 0] = te0[n - 1]
-        T[n - 1, 1] = tq0[n - 1]
-        progpm(S, n)
-        conv = True
-        for i in range(1, n):
-            if T[i, 0] < 2.:
-                T[i, 0] = 2.
-            if T[i, 1] < 2.:
-                T[i, 1] = 2.
-            if abs(T[i, 0] - te0[i]) > eps1 * abs(te0[i]) or abs(T[i, 1] - tq0[i]) > eps1 * abs(tq0[i]):
-                conv = False
-                break
-        if conv:
-            for i in range(1, n):
-                te0[i] = T[i, 0]
-                tq0[i] = T[i, 1]
-                we0[i] = e3.w[i, 0]
-                wq0[i] = e3.w[i, 1]
-            we0[0] = 0.
-            wq0[0] = 0.
-            break
-        for i in range(1, n):
-            te0[i] = T[i, 0]
-            tq0[i] = T[i, 1]
-        S.en11.nne = int(S.en11.nne) + 1
-        if int(S.en11.nne) > 200:
-            raise RuntimeError("ENERGY: nn > 200")
-    for i in range(1, n):
-        gge[i] = gg[i]
-    te0[0] = te0[1]
-    tq0[0] = tq0[1]
-    pne[0] = pne[1]
+    st_en, nne = _energy_nb.energy_loop(
+        n, ntay, tay, eps1, float(ken2), float(kd2), float(df), ha, ha2, ai, pne, pd0, pt0, ph0,
+        te0, tq0, we0, wq0, vi, gge, dxe, dxq, wu, ug, vg, qe0, qq0, dl,
+        e4.wd0, e4.wt0, e4.wh0, e4.vd, dh1, dh2, vu, vi1, fz, fe, fq, gg, hg, a, b, c,
+        e3.a, e3.b, e3.c, e3.tt1, e3.alf, e3.u, e3.t, e3.z, e3.w, e3.f)
+    S.en11.nne = nne
+    if st_en == 1:
+        raise FloatingPointError("OBR: singular 2x2")
+    if st_en == 2:
+        raise RuntimeError("ENERGY: nn > 200")
 
 
 # ------------------------------------------------------------------ DOPP_c
