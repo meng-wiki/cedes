@@ -34,6 +34,7 @@ import os
 
 import numpy as np
 
+from cedes.dmod import _bound_nb
 from cedes.dmod import _energy_nb
 from cedes.dmod import _enit_nb
 from cedes.dmod import _nb
@@ -914,8 +915,9 @@ def _dopp(S, st):
     S.vic_012.palf = palf
     S.v_t_edge.tec = tec
     if int(S.c_ge5.ksepa) == 1:
-        M["dopp.dist_min"], M["dopp.rdist_min"], M["dopp.zdist_min"] = min_dist(S, M)
-        M["dopp.dnb"] = min_dist_pfw(S)
+        pts = _bound_points(S)
+        M["dopp.dist_min"], M["dopp.rdist_min"], M["dopp.zdist_min"] = min_dist(S, M, pts)
+        M["dopp.dnb"] = min_dist_pfw(S, pts)
     S.igr.igr = 1
     S.igr.tgr[0] = tt
     S.c_temp5.ypsol = p_sep_a
@@ -995,19 +997,13 @@ def _include(S, st, L):
 
 def _bound_points(S, ds=1.0):
     """Boundary contour resampled every ``ds`` cm, segment by segment (``Rbb``, ``Zbb`` loops)."""
-    nb = int(S.eq8.jbound)
-    rb, zb = S.eq8.xbound[:nb], S.eq8.ybound[:nb]
-    rr, zz = [], []
-    for i in range(nb - 1):
-        dr, dz = rb[i + 1] - rb[i], zb[i + 1] - zb[i]
-        nd = int(math.sqrt(dr * dr + dz * dz) / ds)
-        jj = np.arange(nd, dtype=float)
-        rr.append(rb[i] + dr * jj / float(nd))
-        zz.append(zb[i] + dz * jj / float(nd))
-    return np.concatenate(rr), np.concatenate(zz)
+    nbnd = int(S.eq8.jbound)
+    rb = np.ascontiguousarray(S.eq8.xbound[:nbnd], dtype=np.float64)
+    zb = np.ascontiguousarray(S.eq8.ybound[:nbnd], dtype=np.float64)
+    return _bound_nb.resample(rb, zb, float(ds))
 
 
-def min_dist(S, M):
+def min_dist(S, M, pts=None):
     """``min_dist_c`` (min_distance_1cm_w.f): closest limiter point to the plasma boundary."""
     lim = M.get("min_dist.lim2")
     if lim is None:
@@ -1024,7 +1020,7 @@ def min_dist(S, M):
         zl.append(yu[ke - 1:ke])
         lim = M["min_dist.lim2"] = (np.concatenate(rl), np.concatenate(zl))
     rl, zl = lim
-    rb, zb = _bound_points(S)
+    rb, zb = _bound_points(S) if pts is None else pts
     k, d_min = _nb.argmin_dist(rb, zb, rl, zl)
     k, d_min = int(k), float(d_min)
     if not d_min < 1e8:
@@ -1069,7 +1065,7 @@ def _pfw_leg(S, psep, r1, z1, r2, z2):
     return 99999.0, 0.0, 99999.0
 
 
-def min_dist_pfw(S):
+def min_dist_pfw(S, pts=None):
     """``min_dist_c_pfw`` (min_distance_pfw_1cm.f): boundary gaps to 24 first-wall points and the
     two divertor-leg strike distances into ``c_grib2``."""
     x, y = S.eq1.x, S.eq1.y
@@ -1078,10 +1074,8 @@ def min_dist_pfw(S):
         g.rp1, g.zp1, g.dist1 = 99999.0, 0.0, 99999.0
         g.rp2, g.zp2, g.dist2 = 99999.0, 0.0, 99999.0
         return np.zeros(24)
-    rb, zb = _bound_points(S)
-    dr = rb[None, :] - _PFW_R[:, None]
-    dz = zb[None, :] - _PFW_Z[:, None]
-    dnb = np.minimum(1e8, np.sqrt(dr * dr + dz * dz).min(axis=1))
+    rb, zb = _bound_points(S) if pts is None else pts
+    dnb = _bound_nb.pfw_min(rb, zb, _PFW_R, _PFW_Z)
     psep = float(S.fluxc6.psep)
     g.rp1, g.zp1, g.dist1 = _pfw_leg(S, psep, 5.5642e2, -4.5743e2, 5.5642e2, -3.924e2)
     g.rp2, g.zp2, g.dist2 = _pfw_leg(S, psep, 4.1624e2, -3.9175e2, 4.4745e2, -3.2775e2)
