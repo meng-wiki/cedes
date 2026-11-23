@@ -21,6 +21,7 @@ import math
 import numpy as np
 
 from cedes.dmod import _nb
+from cedes.dmod import _surf_nb
 from cedes.dmod import geom
 
 NPO = 310
@@ -413,66 +414,18 @@ def midc(S, n, m, rs0):
     """``MIDC`` (diter_1.f:191): metric coefficients of the ``xpl/ypl`` surfaces.
 
     The boundary-flux estimate ``pll_e`` (``fpl_p``) is a local DINA does not
-    store, so it is not computed.
+    store, so it is not computed. The arithmetic is ``_surf_nb.midc_pass``:
+    the same expressions, summed left to right along the angle.
     """
-    pi = float(S.ge1.pi)
-    ha = S.ge3.ha[:n]
-    psi = S.dfm2.psi8[:n]
-    f = S.dfm4.f[:n]
-    rs = float(S.ge7.rout)
-    b0 = float(f[1]) * rs0 / float(S.pol4.um)
-    u1, ds, uc, g22 = _cells(S, n, m)
-    hi, psii, fi = ha[1:, None], psi[1:, None], f[1:, None]
-    gg = uc * ds
-    sg = np.sqrt(g22)
-    bp = sg / (2.0 * pi * gg)
-    bp = -bp * psii * hi
-    bt2 = (fi * rs0 / uc) ** 2
-    s = _ssum(ds)
-    vi = _ssum(uc * ds)
-    bsq = _ssum(b0 ** 2 / (bp ** 2 + bt2) * ds * uc)
-    bsqi = _ssum((bp ** 2 + bt2) / b0 ** 2 * ds * uc)
-    bav = _ssum(np.sqrt(bp ** 2 + bt2) * ds)
-    dl_b = _ssum(sg)
-    s_surf = _ssum(2.0 * pi * sg * uc)
-    bpb = _ssum(bp * sg * uc / rs)
-    c1 = _ssum(sg)
-    c2 = _ssum(g22 / (uc * ds))
-    c3 = _ssum(ds / uc)
-    gra2 = _ssum(uc / ds * g22)
-    gra1 = _ssum(uc * sg)
-    d1j = _ssum(ds / uc)
-    xmin = np.minimum(1.0e5, u1.min(axis=1))
-    xmax = np.maximum(-1.0e5, u1.max(axis=1))
-    bsq = bsq / vi
-    bsqi = 1.0 / (bsqi / vi)
-    a_m = 0.5 * (xmax - xmin)
-    r_m = 0.5 * (xmax + xmin)
-    epi = a_m / r_m
-    sl = slice(1, n)
-    S.mid7.bsq[sl] = bsq
-    S.mid7.bsqi[sl] = bsqi
-    S.mid7.fasp[sl] = 0.5 / np.sqrt(epi) * (bsq - bsqi)
-    S.mid6.a_m[sl] = a_m
-    S.mid6.r_m[sl] = r_m
-    S.mid6.bp_0[sl] = bpb / dl_b
-    S.mid4.ba[sl] = bav / s
-    S.maksim_04.s_surf[sl] = s_surf
-    S.mid5.d1 = float(_ssum(np.concatenate([[0.0], d1j])))
-    S.mid5.d2 = float(_ssum(np.concatenate([[0.0], d1j * f[1:] * rs0])))
-    h = ha[1:]
-    s = s / h
-    vi = vi / h
-    S.mid2.spo[sl] = s
-    S.mid2.vi[sl] = vi
-    S.mid1.c1[sl] = c1
-    S.mid1.c2[sl] = c2 * h / (2.0 * pi)
-    S.mid3.gra2[sl] = gra2 * h / vi
-    S.mid3.gra1[sl] = gra1 / vi
-    S.mid1.c3[sl] = c3 / (h * 2.0 * pi)
-    S.maksim_05.s_bound = float(s_surf[-1])
-    S.mid4.ba[0] = S.mid4.ba[1]
-    S.mid6.r_m[0] = S.eq4.xpl[0, 0]
+    d1, d2, sb = _surf_nb.midc_pass(
+        int(n), int(m), S.eq4.xpl, S.eq4.ypl, S.ge3.ha, S.dfm2.psi8, S.dfm4.f,
+        float(S.pol4.um), float(rs0), float(S.ge1.pi), float(S.ge7.rout),
+        S.mid7.bsq, S.mid7.bsqi, S.mid7.fasp, S.mid6.a_m, S.mid6.r_m, S.mid6.bp_0,
+        S.mid4.ba, S.maksim_04.s_surf, S.mid2.spo, S.mid2.vi,
+        S.mid1.c1, S.mid1.c2, S.mid1.c3, S.mid3.gra1, S.mid3.gra2)
+    S.mid5.d1 = d1
+    S.mid5.d2 = d2
+    S.maksim_05.s_bound = sb
 
 
 def _xpl_from_ro(S, n, mp):
@@ -487,41 +440,22 @@ def transf_b_tor(S):
 
     Up to 10 passes of (``xpl`` from ``ro``, ``MIDC``, toroidal flux ``dfmaxc``,
     ``ro`` at ``a`` by ``feet_p`` on ``sqrt(dfmaxc/dfmaxc(n))``), until both
-    relative changes are <= 1e-5. Then ``dfmax`` and ``q``.
+    relative changes are <= 1e-5. Then ``dfmax`` and ``q``. The loop is
+    ``_surf_nb.transf_loop`` (same expressions and the same ``feet_p_rows``).
     """
     n, mp = int(S.n_m.n), int(S.n_m.mp)
-    pi, rs0 = float(S.ge1.pi), float(S.ge1e.rs0)
-    ha, a = S.ge3.ha[:n], S.ge3.a[:n]
-    f, fx, pfi = S.dfm4.f, S.pol2.fx, S.dfm2.pfi
-    dfmaxc = S.dfm3e.dfmaxc
-    ro = S.pol1.ro
-    it_int = 0
-    while True:
-        it_int += 1
-        _xpl_from_ro(S, n, mp)
-        midc(S, n, mp, rs0)
-        S.dfm3.dfmax[0] = 0.0
-        fx[1:n] = f[1:n]
-        help_ = dfmaxc[1:n].copy()
-        pfi[1:n] = 2.0 * pi * rs0 * S.mid1.c3[1:n] * fx[1:n]
-        dfmaxc[0] = 0.0
-        dfmaxc[1:n] = np.cumsum(pfi[1:n] * ha[1:n])
-        fmax = float(dfmaxc[n - 1])
-        poa = np.zeros(n)
-        poa[1:] = np.sqrt(dfmaxc[1:n] / fmax)
-        qz = ro[:n, :mp].copy()
-        _nb.feet_p_rows(qz, poa, np.ascontiguousarray(a, dtype=np.float64), ro, n, mp)
-        err = float(np.max(np.abs(poa[1:] - a[1:]) / a[1:]))
-        errp = float(np.max(np.abs(help_ - dfmaxc[1:n]) / dfmaxc[1:n]))
-        if errp > 1.0e-5 and it_int < 10:
-            continue
-        if err > 1.0e-5 and it_int < 10:
-            continue
-        break
-    S.dfm3.dfmax[0] = 0.0
-    S.dfm3.dfmax[1:n] = dfmaxc[1:n]
-    S.dfm4.q[1:n] = -pfi[1:n] / S.dfm2.psi8[1:n]
-    return it_int
+    it, d1, d2, sb = _surf_nb.transf_loop(
+        n, mp, S.pol1.ro, S.eq4.xpl, S.eq4.ypl, S.pol4.uk, S.pol4.vk,
+        float(S.pol4.um), float(S.pol4.vm), S.ge3.ha, S.dfm2.psi8, S.dfm4.f, S.ge3.a,
+        float(S.ge1e.rs0), float(S.ge1.pi), float(S.ge7.rout),
+        S.mid7.bsq, S.mid7.bsqi, S.mid7.fasp, S.mid6.a_m, S.mid6.r_m, S.mid6.bp_0,
+        S.mid4.ba, S.maksim_04.s_surf, S.mid2.spo, S.mid2.vi,
+        S.mid1.c1, S.mid1.c2, S.mid1.c3, S.mid3.gra1, S.mid3.gra2,
+        S.pol2.fx, S.dfm2.pfi, S.dfm3e.dfmaxc, S.dfm3.dfmax, S.dfm4.q)
+    S.mid5.d1 = d1
+    S.mid5.d2 = d2
+    S.maksim_05.s_bound = sb
+    return it
 
 
 def dfmax_calc(S):
