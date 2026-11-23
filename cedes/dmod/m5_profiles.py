@@ -292,10 +292,33 @@ def feet_in_many_py(psi, x, avals, xp):
 
 
 # ---------------------------------------------------------------- map_ps
+# a_map depends only on delta0. Kept here, not in st.memo, so the memo digest
+# does not grow a new key. ps_map is a reused buffer filled with NaN each call.
+_A_MAP = {}
+_PS_MAP = {}
+
+
+def _a_map_table(delta0):
+    key = float(delta0).hex()
+    a = _A_MAP.get(key)
+    if a is None:
+        pocoef = 0.1 * float(delta0)
+        poi_list = [0.0]
+        poi = 0.0
+        while len(poi_list) < 1200:
+            dpo = 0.1 * pocoef if poi <= 2.0 * delta0 else pocoef
+            poi = poi + dpo
+            poi_list.append(poi)
+        a = np.array(poi_list)
+        _A_MAP[key] = a
+    return a
+
+
 def map_kav(S, memo=None):
     """``map_kav`` (map.f:1097): rays from the axis, ``x_map``/``y_map`` on the ``psval`` surfaces.
 
     ``k_map`` is 0 on entry (``map_ps`` sets it), so the ray table is always rebuilt.
+    The radii depend only on ``delta0`` and are cached by that value's bits.
     """
     memo = _memo(memo)
     x, y, dx, dy = _grid(S)
@@ -306,16 +329,12 @@ def map_kav(S, memo=None):
     um, vm = float(S.cont13e.rmag), float(S.cont13.zmag)
     delta0 = float(S.fluxc2.delta0)
     psval = S.eq11.psval
-    pocoef = 0.1 * delta0
-    n_map = 1200
-    poi_list = [0.0]
-    poi = 0.0
-    while len(poi_list) < n_map:
-        dpo = 0.1 * pocoef if poi <= 2.0 * delta0 else pocoef
-        poi = poi + dpo
-        poi_list.append(poi)
-    a_map = np.array(poi_list)
-    ps_map = np.full((n_map, m), np.nan)
+    a_map = _a_map_table(delta0)
+    ps_map = _PS_MAP.get(m)
+    if ps_map is None or ps_map.shape[1] != m:
+        ps_map = np.empty((1200, m))
+        _PS_MAP[m] = ps_map
+    ps_map.fill(np.nan)
     ps_map[0] = psval[0]
     index = np.ones(m, int)
     st_ = _nb.map_rays(psi, np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64), dx, dy, um, vm,
