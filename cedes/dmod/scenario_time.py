@@ -29,6 +29,10 @@ Z_GAIN_REF = 1300.0
 Z_GAIN_FLAT = 2200.0
 GAP_SHAPE_REF = 1.0
 GAP_SHAPE_FLAT = 1.35
+# Added to divertor u_c[0] as gain * (kappa - 1.77). The limiter uses the same
+# sign with gain 5. 1.77 is elong_ref from 25 s through 100 s.
+KAPPA_TRIM = 2.0
+ELONG_REF_FLAT = 1.77
 V_MAX_REF = 100.0
 V_MAX_FLAT = 6000.0
 V_MAX_RAMP_END_S = 55.0

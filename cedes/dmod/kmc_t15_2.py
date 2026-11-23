@@ -883,6 +883,11 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         B.u_c[3] = B.u_c[3] * _gap_w
         B.u_c[4] = B.u_c[4] * _gap_w
         B.u_c[5] = B.u_c[5] * _gap_w
+    # Direct kappa trim on the divertor shape channel. Gap references alone
+    # did not hold kappa once Ip kept rising: the same gaps at higher Ip sit
+    # at a lower elongation. Sign matches the limiter (kappa - elong_ref).
+    if _scenario_time.burn_scheduled() and B.t_shape < B.Times - 1.0e-6:
+        B.u_c[0] = B.u_c[0] + _scenario_time.KAPPA_TRIM * (float(U.In1[2]) - _scenario_time.ELONG_REF_FLAT)
     B.Uk1 = DW.UD_DSTATE
     B.Diff = U.In1[0] - B.Uk1
     B.Uk1_p = DW.UD_DSTATE_i
