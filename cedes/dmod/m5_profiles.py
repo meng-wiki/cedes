@@ -21,6 +21,7 @@ import math
 import numpy as np
 
 from cedes.dmod import _nb
+from cedes.dmod import _ppx_nb
 from cedes.dmod import _surf_nb
 from cedes.dmod import geom
 
@@ -553,9 +554,7 @@ def ppx_pffx(S):
     pff[n] = 0.0
     aiz[n] = 1.0
     ppx, pffx = S.pol6.ppx, S.pol6.pffx
-    for i in range(2, n):
-        ppx[i - 1] = feet_p(pp[:n + 1], aiz, float(a[i - 1]), ppx[i - 1])
-        pffx[i - 1] = feet_p(pff[:n + 1], aiz, float(a[i - 1]), pffx[i - 1])
+    _ppx_nb.ppx_pair(pp, pff, aiz, a, ppx, pffx, n)
     ppx[0] = ppx[1]
     pffx[0] = pffx[1]
     ppx[n - 1] = 0.0
