@@ -12,7 +12,7 @@ import math
 import numba as nb
 import numpy as np
 
-from cedes.dmod._nb import feet_p_rows
+from cedes.dmod._nb import _cpow, feet_p_rows
 
 
 @nb.njit(cache=True)
@@ -23,7 +23,8 @@ def midc_pass(n, m, xpl, ypl, ha, psi, f, um, rs0, pi, rs,
     Returns ``(d1, d2, s_bound)``. ``r_m[0]`` and ``ba[0]`` are set here too.
     """
     b0 = f[1] * rs0 / um
-    b0sq = b0 * b0
+    # Python ``float(f[1]) ** 2`` is libm pow, and that is not always ``b0 * b0``.
+    b0sq = _cpow(b0, 2.0)
     two_pi = 2.0 * pi
     d1 = 0.0
     d2 = 0.0
