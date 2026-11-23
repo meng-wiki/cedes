@@ -20,6 +20,7 @@ import math
 
 import numpy as np
 
+from cedes.dmod import _gaps_nb
 from cedes.dmod import _nb
 from cedes.dmod import geom
 
@@ -197,20 +198,14 @@ def get_gaps_2x(S, st):
     zmag = float(S.cont13.zmag)
     sp = S.sep_points
     n_sep = int(sp.n_sep)
-    d_min = 1.0e5
-    urr = vrr = None
-    for j in range(n_sep):
-        dist = math.sqrt((sp.y_sep[j] - zmag) ** 2)
-        if dist <= d_min and sp.x_sep[j] > rmag:
-            d_min, urr, vrr = dist, sp.x_sep[j], sp.y_sep[j]
-    if urr is None:
+    x2 = np.ascontiguousarray(S.sep_points2.x_sep2[:n_sep2], dtype=np.float64)
+    y2 = np.ascontiguousarray(S.sep_points2.y_sep2[:n_sep2], dtype=np.float64)
+    d_min2, found = _gaps_nb.gaps_2x_min(
+        np.ascontiguousarray(sp.x_sep[:n_sep], dtype=np.float64),
+        np.ascontiguousarray(sp.y_sep[:n_sep], dtype=np.float64),
+        x2, y2, rmag, zmag)
+    if not found:
         raise NotImplementedError("get_gaps_2x: no x_sep > rmag (DINA reads stale urr, vrr)")
-    x2, y2 = S.sep_points2.x_sep2[:n_sep2], S.sep_points2.y_sep2[:n_sep2]
-    d_min2 = 1.0e5
-    for j in range(n_sep2):
-        dist = math.sqrt((x2[j] - urr) ** 2 + (y2[j] - vrr) ** 2)
-        if dist <= d_min2:
-            d_min2 = dist
     if float(S.eq15.zsep) > 0.0:
         d_min2 = -d_min2
     if int(S.c_ge5.ksepa) != 1:
