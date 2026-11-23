@@ -138,7 +138,7 @@ def argmin_dist(rb, zb, rl, zl):
     return kbest, best
 
 
-@nb.njit
+@nb.njit(cache=True)
 def _bicoef(psi, i0, j0, F):
     """4x4 bicubic coefficients of ``boxd1`` at cell ``(i0, j0)``. Returns ``psi[i0, j0]``."""
     sp = psi[i0, j0]
@@ -182,7 +182,7 @@ def _bicoef(psi, i0, j0, F):
     return sp
 
 
-@nb.njit
+@nb.njit(cache=True)
 def boxd1(psi, r, z, dr, dz, xx, zz):
     """``geom.boxd1``: returns ``(status, p0, ..., p5)``."""
     a_i = (1.0 + ERRT) * (1.0 + (xx - r[0]) / dr)
@@ -231,7 +231,7 @@ def boxd1(psi, r, z, dr, dz, xx, zz):
     return OK, p0 + sp, p1 / dr, p2 / dz, p3 / dr / dz, p4 / dr / dr, p5 / dz / dz
 
 
-@nb.njit
+@nb.njit(cache=True)
 def spoint(psi, r, z, dr, dz, rw, zw):
     """``geom.spoint``: returns ``(status, r, z, psi, ok)``."""
     dxy = math.sqrt(dr * dr + dz * dz)
@@ -315,7 +315,7 @@ def pomin_m_rows(cos_t, sin_t, um, vm, eu_r, xu, yu, pom, lo):
         pom[lo + q] = min(2.0e5, best)
 
 
-@nb.njit
+@nb.njit(cache=True)
 def separatrix1(psi, r, z, dr, dz, i1, i2, i3, uk, vk, um, vm, pom, sinus, cosin, pocoef, psep):
     """``geom.separatrix1``: returns ``(status, found, psep, rsep, zsep, isep, ksep)``."""
     nr, nz = psi.shape
@@ -413,7 +413,7 @@ def z_cur_sums(n, m, rs0, coef, pp, pff, xpl, ypl):
     return z_cur, tok
 
 
-@nb.njit
+@nb.njit(cache=True)
 def _s_inter3_at(x, xx, y, dy, k):
     """Charge state ``k`` of ``m7_zerod._s_inter3``."""
     n = xx.size
@@ -450,7 +450,7 @@ def _s_inter3_at(x, xx, y, dy, k):
     return a + u * (b + u * (c + u * d))
 
 
-@nb.njit
+@nb.njit(cache=True)
 def areffm(nz, te, tem, sp):
     """``m10_equil2._areffm`` on the ``_spread`` tables: ``(Z1, Z2, Rad)``."""
     iy = nz + 1
@@ -484,7 +484,7 @@ def areffm(nz, te, tem, sp):
     return z1 / y, z2 / y, rad / y
 
 
-@nb.njit
+@nb.njit(cache=True)
 def feet_p_rows(qz, poa, a, ro, n, mp):
     """``ro[i-1, :mp] = feet_p(qz, poa, a[i-1], ro[i-1, :mp])`` for ``i = 2..n-1`` (``m5_profiles``)."""
     n1 = poa.size - 1
@@ -519,7 +519,7 @@ def feet_p_rows(qz, poa, a, ro, n, mp):
             ro[i - 1, c] = aak * xp * xp + bbk * xp + cck
 
 
-@nb.njit
+@nb.njit(cache=True)
 def map_rays(psi, x, y, dx, dy, um, vm, cosin, sinus, a_map, pbound, ps_map, index):
     """Ray march of ``m5_profiles.map_kav``.
 
@@ -591,7 +591,7 @@ def map_rays(psi, x, y, dx, dy, um, vm, cosin, sinus, a_map, pbound, ps_map, ind
     return OK
 
 
-@nb.njit
+@nb.njit(cache=True)
 def gaps_from_points(xs, ys, ks, rmag, zmag, xg, yg, delta0, gaps, znak, use_znak):
     """Loops of ``m9_gaps._gaps_from_points`` (scalar ``** 2`` is C ``pow``)."""
     n_sep = xs.size
@@ -643,7 +643,7 @@ def gaps_from_points(xs, ys, ks, rmag, zmag, xg, yg, delta0, gaps, znak, use_zna
                         znak[k - 1] = p / abs(p) * s_vecpro
 
 
-@nb.njit
+@nb.njit(cache=True)
 def _nearest_unused(px, py, used, x0, y0):
     """``m9_gaps._nearest``: last minimum of the distance over unused points; ``(-1, 1e10)`` if none <= 1e10."""
     n = px.size
@@ -672,7 +672,7 @@ def _nearest_unused(px, py, used, x0, y0):
     return jb, d[jb]
 
 
-@nb.njit
+@nb.njit(cache=True)
 def sort_curves(px, py, r0, z0, delta0, xp1, yp1, ind1, mu1):
     """``m9_gaps._sort`` for ``k > 0`` points; returns ``(status, n_curves, kj)``."""
     k = px.size
@@ -798,7 +798,7 @@ def caet2(um, vm, rt, zt, xu, yu, out):
         out[p] = 1 if k % 2 == 0 else 0
 
 
-@nb.njit
+@nb.njit(cache=True)
 def cell_ij(r0, z0, dr, dz, xx, zz, nr, nz, i0, j0):
     """``np.floor((1+ERRT)*(1+(x-x0)/h)).astype(int) - 1`` per point.
 
@@ -823,7 +823,7 @@ def cell_ij(r0, z0, dr, dz, xx, zz, nr, nz, i0, j0):
     return OK
 
 
-@nb.njit
+@nb.njit(cache=True)
 def cur_inside(psi, X, Y, zmin, zmax, xleft, xright, dx, dy, psep, pbound, pmag,
                ppm, pffm, rs0, f00, xi, yi, unor, f):
     """Inside-point current samples in C order. ``np.sum`` stays in Python on ``f00[:n]``."""
@@ -864,7 +864,7 @@ def cur_inside(psi, X, Y, zmin, zmax, xleft, xright, dx, dy, psep, pbound, pmag,
     return n
 
 
-@nb.njit
+@nb.njit(cache=True)
 def seq_accumulate(y, g, c):
     """``y[i] += sum_j g[i, j] * c[j]`` with j outer and i inner, multiply then add.
 

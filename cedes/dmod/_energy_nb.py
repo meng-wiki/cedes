@@ -7,7 +7,7 @@ import numba as nb
 import numpy as np
 
 
-@nb.njit
+@nb.njit(cache=True)
 def _obr(a0, a1, a2, a3):
     d = a0 * a3 - a1 * a2
     if abs(d) <= 1.0e-18:
@@ -15,7 +15,7 @@ def _obr(a0, a1, a2, a3):
     return 0, a3 / d, -a1 / d, -a2 / d, a0 / d
 
 
-@nb.njit
+@nb.njit(cache=True)
 def _progpm(n, A, B, C, TT1, ALF, U, T, Z, W, Fv):
     """``PROGPM`` 2x2 block sweep. Returns 1 if the 2x2 is singular."""
     for j in range(U.shape[1]):
@@ -148,7 +148,7 @@ def _progpm(n, A, B, C, TT1, ALF, U, T, Z, W, Fv):
     return 0
 
 
-@nb.njit
+@nb.njit(cache=True)
 def energy_prep(n, ha, vi, ggen, ten, tqn, tay, dh1, dh2, vu, vi1, fz, fe, fq):
     n1 = n - 1
     paw1 = 5.0 / 3.0
@@ -170,7 +170,7 @@ def energy_prep(n, ha, vi, ggen, ten, tqn, tay, dh1, dh2, vu, vi1, fz, fe, fq):
         fq[i] = fes * tqn[i]
 
 
-@nb.njit
+@nb.njit(cache=True)
 def energy_loop(n, ntay, tay, eps1, ken2, kd2, df, ha, ha2, ai, pne, pd0, pt0, ph0,
                 te0, tq0, we0, wq0, vi, gge, dxe, dxq, wu, ug, vg, qe0, qq0, dl,
                 wd0, wt0, wh0, vd, dh1, dh2, vu, vi1, fz, fe, fq, gg, hg, a, b, c,
