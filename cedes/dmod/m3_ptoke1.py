@@ -30,6 +30,10 @@ else:
 
 PI = math.pi
 
+# Label 2005 defer box. ``pl_integ`` has no ``st`` argument, so the flag lives here
+# as well as in ``st.memo["_lp_defer"]`` (removed before the step returns).
+_LP = None
+
 
 def _grid(S):
     e = S.eq1
@@ -325,6 +329,24 @@ def separ_coor2_lim(S, memo, snap):
 
 def second_sep(S, st):
     """``second_sep_c``: the upper (second) X-point, mirrored from the lower one through the axis."""
+    if _LP is not None and _LP.get("on"):
+        kex = int(S.eq2e.kex)
+        _LP["ss"] = {
+            "psi": np.array(S.eq1.psi, copy=True),
+            "ksepa": int(S.c_ge5.ksepa),
+            "zmag": float(S.cont13.zmag), "rmag": float(S.cont13e.rmag),
+            "zsep": float(S.eq15.zsep), "rsep": float(S.eq15.rsep),
+            "pmag": float(S.fluxc6.pmag), "kex": kex,
+            "xue": np.array(S.eq2e.xue[:kex], copy=True),
+            "yue": np.array(S.eq2e.yue[:kex], copy=True),
+        }
+        if _LP["ss"]["ksepa"] != 0:
+            _LP["ss_full"] = _LP["ss"]
+        return
+    _second_sep_now(S, st)
+
+
+def _second_sep_now(S, st):
     c2, v8 = S.c_ramp2, S.vic_008
     v8.rsep2_r = v8.zsep2_r = 0.0
     if int(S.c_ge5.ksepa) == 0:
@@ -396,6 +418,13 @@ def bound_coor(S):
 
 
 def pl_integ(S):
+    if _LP is not None and _LP.get("on"):
+        _LP["pli"] = _snap_bounds(S)
+        return
+    _pl_integ_now(S)
+
+
+def _pl_integ_now(S):
     x, y, dx, dy = _grid(S)
     nr, nz = x.size, y.size
     jb = int(S.eq8.jbound)
@@ -423,6 +452,13 @@ def pl_integ(S):
 
 
 def psi_plb(S):
+    if _LP is not None and _LP.get("on"):
+        _LP["plb"] = _snap_bounds(S)
+        return
+    _psi_plb_now(S)
+
+
+def _psi_plb_now(S):
     jb = int(S.eq8.jbound)
     xb = S.eq8.xbound[:jb]
     yb = S.eq8.ybound[:jb]
@@ -578,11 +614,79 @@ def _pl_diag(S, st, fv, coef1):
 
 
 def lp_defer_begin(st):
-    """Start deferring ``loopflux`` / ``probefield`` and their ``pl_out`` products.
+    """Start deferring diagnostics that label 2005 does not read.
 
-    Used at the entry of label 2005. Crossing and ``ptoke0`` do not call this.
+    ``loopflux`` / ``probefield`` (and the loop/probe part of ``pl_out``), plus
+    ``pl_integ``, ``psi_plb`` and ``second_sep``. Crossing and ``ptoke0`` do not
+    call this. The box is replayed by :func:`lp_defer_end` when the loop exits.
     """
-    st.memo["_lp_defer"] = {"on": True, "seq": 0, "pl": None, "lp": None, "fv": None, "coef1": None}
+    global _LP
+    box = {"on": True, "seq": 0, "pl": None, "lp": None, "fv": None, "coef1": None,
+           "pli": None, "plb": None, "ss": None, "ss_full": None}
+    st.memo["_lp_defer"] = box
+    _LP = box
+
+
+def _snap_bounds(S):
+    return {
+        "jb": int(S.eq8.jbound),
+        "xb": np.array(S.eq8.xbound, copy=True),
+        "yb": np.array(S.eq8.ybound, copy=True),
+        "psi": np.array(S.eq1.psi, copy=True),
+        "pspl": np.array(S.eq1.pspl, copy=True),
+        "psext": np.array(S.eq1e.psext, copy=True),
+        "coef": float(S.fluxc7.coef),
+        "tpl": float(S.ge1e.tpl),
+    }
+
+
+def _put_bounds(S, s):
+    S.eq8.jbound = s["jb"]
+    S.eq8.xbound[:] = s["xb"]
+    S.eq8.ybound[:] = s["yb"]
+    S.eq1.psi[...] = s["psi"]
+    S.eq1.pspl[:] = s["pspl"]
+    S.eq1e.psext[:] = s["psext"]
+    S.fluxc7.coef = s["coef"]
+    S.ge1e.tpl = s["tpl"]
+
+
+def _replay_bounds(S, snap, fn):
+    cur = _snap_bounds(S)
+    _put_bounds(S, snap)
+    fn(S)
+    _put_bounds(S, cur)
+
+
+def _replay_ss(S, st, snap):
+    cur_psi = np.array(S.eq1.psi, copy=True)
+    cur = (
+        int(S.c_ge5.ksepa), float(S.cont13.zmag), float(S.cont13e.rmag),
+        float(S.eq15.zsep), float(S.eq15.rsep), float(S.fluxc6.pmag), int(S.eq2e.kex),
+        np.array(S.eq2e.xue[:snap["kex"]], copy=True),
+        np.array(S.eq2e.yue[:snap["kex"]], copy=True),
+    )
+    S.eq1.psi[...] = snap["psi"]
+    S.c_ge5.ksepa = snap["ksepa"]
+    S.cont13.zmag = snap["zmag"]
+    S.cont13e.rmag = snap["rmag"]
+    S.eq15.zsep = snap["zsep"]
+    S.eq15.rsep = snap["rsep"]
+    S.fluxc6.pmag = snap["pmag"]
+    S.eq2e.kex = snap["kex"]
+    S.eq2e.xue[:snap["kex"]] = snap["xue"]
+    S.eq2e.yue[:snap["kex"]] = snap["yue"]
+    _second_sep_now(S, st)
+    S.eq1.psi[...] = cur_psi
+    S.c_ge5.ksepa = cur[0]
+    S.cont13.zmag = cur[1]
+    S.cont13e.rmag = cur[2]
+    S.eq15.zsep = cur[3]
+    S.eq15.rsep = cur[4]
+    S.fluxc6.pmag = cur[5]
+    S.eq2e.kex = cur[6]
+    S.eq2e.xue[:snap["kex"]] = cur[7]
+    S.eq2e.yue[:snap["kex"]] = cur[8]
 
 
 def lp_defer_end(S, st, force=False):
@@ -593,11 +697,25 @@ def lp_defer_end(S, st, force=False):
     checks: ``loop3`` then differs, because ``time_step`` has already copied
     ``psf1a`` into ``psf1a0``.
     """
+    global _LP
     if not force and os.environ.get("CEDES_DMOD_LP_DEFER") == "late":
         return
     d = st.memo.pop("_lp_defer", None)
+    _LP = None
     if not d or not d.get("on"):
         return
+    if d.get("pli") is not None:
+        _replay_bounds(S, d["pli"], _pl_integ_now)
+    if d.get("plb") is not None:
+        _replay_bounds(S, d["plb"], _psi_plb_now)
+    if d.get("ss_full") is not None:
+        _replay_ss(S, st, d["ss_full"])
+    ss = d.get("ss")
+    if ss is not None and ss["ksepa"] == 0:
+        S.c_ramp2.rsep2 = 0.0
+        S.c_ramp2.zsep2 = 0.0
+        S.vic_008.rsep2_r = 0.0
+        S.vic_008.zsep2_r = 0.0
     from cedes.dmod import m0_init as m0
 
     lp = d.get("lp")
