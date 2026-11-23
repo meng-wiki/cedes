@@ -28,6 +28,11 @@ def _b(x):
     return 1 if x else 0
 
 
+def _gmul(dst, gain, src):
+    """``gain * src[i]`` for i in 0..499. ``src`` is a list, so this stays a Python multiply."""
+    dst[0:500] = [gain * src[i] for i in range(500)]
+
+
 def _urand(DW):
     """``rt_urand_Upu32_Yd_f_pw_snf`` on ``DW.RandSeed`` (uint32 arithmetic)."""
     u = DW.RandSeed
@@ -476,9 +481,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         B.u_e = tmin
     B.Memory1_i = DW.Memory1_PreviousInput_m
     if B.u_e >= P.c_eob_Threshold_j:
-        for i in range(0, 500):
-            B.DataStoreRead1_pg[i] = DW.scr_data[13 * i + 1]
-            B.DataStoreRead_cq[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_pg[0:500] = DW.scr_data[1:6501:13]
+        B.DataStoreRead_cq[0:500] = DW.scr_data[0:6500:13]
         B.Ipref = _lookup(B.DataStoreRead1_pg, 0, B.Times, B.DataStoreRead_cq, 0, 499)
         B.c_eob = B.Ipref
     else:
@@ -705,9 +709,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.e2_h[5] = P.e2_Gain_b * B.Add6
     B.Memory2_d = DW.Memory2_PreviousInput_lr
     if B.u_e >= P.c_eob_Threshold_f:
-        for i in range(0, 500):
-            B.DataStoreRead1_ft[i] = DW.scr_data[13 * i + 2]
-            B.DataStoreRead_fx[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_ft[0:500] = DW.scr_data[2:6502:13]
+        B.DataStoreRead_fx[0:500] = DW.scr_data[0:6500:13]
         B.I1_ot = _lookup(B.DataStoreRead1_ft, 0, B.Times, B.DataStoreRead_fx, 0, 499)
         B.c_eob_fn = B.I1_ot
     else:
@@ -716,9 +719,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add3_e = B.e6_e[0] - B.Divide1
     B.Memory2_m = DW.Memory2_PreviousInput_c
     if B.u_e >= P.c_eob_Threshold_lg:
-        for i in range(0, 500):
-            B.DataStoreRead1_fj[i] = DW.scr_data[13 * i + 3]
-            B.DataStoreRead_az[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_fj[0:500] = DW.scr_data[3:6503:13]
+        B.DataStoreRead_az[0:500] = DW.scr_data[0:6500:13]
         B.I1_jk = _lookup(B.DataStoreRead1_fj, 0, B.Times, B.DataStoreRead_az, 0, 499)
         B.c_eob_l = B.I1_jk
     else:
@@ -727,9 +729,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add1_ce = B.e6_e[1] - B.Divide1_b
     B.Memory2_c = DW.Memory2_PreviousInput_dq
     if B.u_e >= P.c_eob_Threshold_jk:
-        for i in range(0, 500):
-            B.DataStoreRead1_d2u[i] = DW.scr_data[13 * i + 4]
-            B.DataStoreRead_e1[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_d2u[0:500] = DW.scr_data[4:6504:13]
+        B.DataStoreRead_e1[0:500] = DW.scr_data[0:6500:13]
         B.I1_o = _lookup(B.DataStoreRead1_d2u, 0, B.Times, B.DataStoreRead_e1, 0, 499)
         B.c_eob_j = B.I1_o
     else:
@@ -738,9 +739,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add2_p = B.e6_e[2] - B.Divide1_j
     B.Memory2_a = DW.Memory2_PreviousInput_j
     if B.u_e >= P.c_eob_Threshold_jy:
-        for i in range(0, 500):
-            B.DataStoreRead1_ax[i] = DW.scr_data[13 * i + 5]
-            B.DataStoreRead_de[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_ax[0:500] = DW.scr_data[5:6505:13]
+        B.DataStoreRead_de[0:500] = DW.scr_data[0:6500:13]
         B.I1_h = _lookup(B.DataStoreRead1_ax, 0, B.Times, B.DataStoreRead_de, 0, 499)
         B.c_eob_gf = B.I1_h
     else:
@@ -749,9 +749,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add4_k = B.e6_e[3] - B.Divide1_m
     B.Memory2_gs = DW.Memory2_PreviousInput_d0
     if B.u_e >= P.c_eob_Threshold_n:
-        for i in range(0, 500):
-            B.DataStoreRead1_d2[i] = DW.scr_data[13 * i + 6]
-            B.DataStoreRead_o0[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_d2[0:500] = DW.scr_data[6:6506:13]
+        B.DataStoreRead_o0[0:500] = DW.scr_data[0:6500:13]
         B.I1_ju = _lookup(B.DataStoreRead1_d2, 0, B.Times, B.DataStoreRead_o0, 0, 499)
         B.c_eob_k = B.I1_ju
     else:
@@ -760,9 +759,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add5_f = B.e6_e[4] - B.Divide1_k
     B.Memory2_p = DW.Memory2_PreviousInput_f3
     if B.u_e >= P.c_eob_Threshold_i:
-        for i in range(0, 500):
-            B.DataStoreRead1_fl[i] = DW.scr_data[13 * i + 7]
-            B.DataStoreRead_h5[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_fl[0:500] = DW.scr_data[7:6507:13]
+        B.DataStoreRead_h5[0:500] = DW.scr_data[0:6500:13]
         B.I1_j = _lookup(B.DataStoreRead1_fl, 0, B.Times, B.DataStoreRead_h5, 0, 499)
         B.c_eob_ib = B.I1_j
     else:
@@ -771,9 +769,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add6_p = B.e6_e[5] - B.Divide1_br
     B.Memory2_dz = DW.Memory2_PreviousInput_p
     if B.u_e >= P.c_eob_Threshold_dk:
-        for i in range(0, 500):
-            B.DataStoreRead1_l5[i] = DW.scr_data[13 * i + 8]
-            B.DataStoreRead_cu[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_l5[0:500] = DW.scr_data[8:6508:13]
+        B.DataStoreRead_cu[0:500] = DW.scr_data[0:6500:13]
         B.I1_e = _lookup(B.DataStoreRead1_l5, 0, B.Times, B.DataStoreRead_cu, 0, 499)
         B.c_eob_l4 = B.I1_e
     else:
@@ -782,9 +779,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add7 = B.e6_e[6] - B.Divide1_o
     B.Memory2_e = DW.Memory2_PreviousInput_i
     if B.u_e >= P.c_eob_Threshold_kh:
-        for i in range(0, 500):
-            B.DataStoreRead1_bf[i] = DW.scr_data[13 * i + 9]
-            B.DataStoreRead_py[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_bf[0:500] = DW.scr_data[9:6509:13]
+        B.DataStoreRead_py[0:500] = DW.scr_data[0:6500:13]
         B.I1_b = _lookup(B.DataStoreRead1_bf, 0, B.Times, B.DataStoreRead_py, 0, 499)
         B.c_eob_h = B.I1_b
     else:
@@ -793,9 +789,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add8 = B.e6_e[7] - B.Divide1_a
     B.Memory2_ii = DW.Memory2_PreviousInput_ic
     if B.u_e >= P.c_eob_Threshold_f5:
-        for i in range(0, 500):
-            B.DataStoreRead1_nh[i] = DW.scr_data[13 * i + 10]
-            B.DataStoreRead_nt[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_nh[0:500] = DW.scr_data[10:6510:13]
+        B.DataStoreRead_nt[0:500] = DW.scr_data[0:6500:13]
         B.I1 = _lookup(B.DataStoreRead1_nh, 0, B.Times, B.DataStoreRead_nt, 0, 499)
         B.c_eob_cs = B.I1
     else:
@@ -804,9 +799,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add9 = B.e6_e[8] - B.Divide1_h
     B.Memory2_dg = DW.Memory2_PreviousInput_hn
     if B.u_e >= P.c_eob_Threshold_d1:
-        for i in range(0, 500):
-            B.DataStoreRead1_nd[i] = DW.scr_data[13 * i + 11]
-            B.DataStoreRead_ne[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_nd[0:500] = DW.scr_data[11:6511:13]
+        B.DataStoreRead_ne[0:500] = DW.scr_data[0:6500:13]
         B.I1_g = _lookup(B.DataStoreRead1_nd, 0, B.Times, B.DataStoreRead_ne, 0, 499)
         B.c_eob_jo = B.I1_g
     else:
@@ -815,9 +809,8 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Add10 = B.e6_e[9] - B.Divide1_p
     B.Memory2_n = DW.Memory2_PreviousInput_bh
     if B.u_e >= P.c_eob_Threshold_dy:
-        for i in range(0, 500):
-            B.DataStoreRead1_i[i] = DW.scr_data[13 * i + 12]
-            B.DataStoreRead_eq[i] = DW.scr_data[13 * i]
+        B.DataStoreRead1_i[0:500] = DW.scr_data[12:6512:13]
+        B.DataStoreRead_eq[0:500] = DW.scr_data[0:6500:13]
         B.I1_a = _lookup(B.DataStoreRead1_i, 0, B.Times, B.DataStoreRead_eq, 0, 499)
         B.c_eob_g4 = B.I1_a
     else:
@@ -825,8 +818,7 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
     B.Divide1_c = B.c_eob_g4 * B.u_e
     B.Add11 = B.e6_e[10] - B.Divide1_c
     if B.LogicalOperator_f >= P._Threshold_f:
-        for i in range(0, 6):
-            B.u_c[i] = B.e2_h[i]
+        B.u_c[0:6] = B.e2_h[0:6]
         B.u_c[6] = P.Constant4_Value_l
         B.u_c[7] = B.Add1_d
         B.u_c[8] = B.Add3_e
@@ -1916,40 +1908,39 @@ def step(B, DW, P, U, Y, sfun, stop, K=None):
         B.u_o[0:0 + 11] = B.u_p[0:0 + 11]
     for i in range(0, 11):
         B.Divide14[i] = B.Saturation1 * B.u_o[i]
-    for i in range(0, 500):
-        B.DataStoreRead_lx[i] = DW.volt[20 * i]
-        B.u01[i] = P.u01_Gain * B.DataStoreRead_lx[i]
-        B.DataStoreRead1_g[i] = DW.volt[20 * i + 1]
-        B.DataStoreRead_h[i] = DW.volt[20 * i]
-        B.u01_p[i] = P.u01_Gain_a * B.DataStoreRead_h[i]
-        B.DataStoreRead1_m[i] = DW.volt[20 * i + 2]
-        B.DataStoreRead_it[i] = DW.volt[20 * i]
-        B.u01_d[i] = P.u01_Gain_f * B.DataStoreRead_it[i]
-        B.DataStoreRead1_k[i] = DW.volt[20 * i + 3]
-        B.DataStoreRead_i0[i] = DW.volt[20 * i]
-        B.u01_k[i] = P.u01_Gain_l * B.DataStoreRead_i0[i]
-        B.DataStoreRead1_c[i] = DW.volt[20 * i + 4]
-        B.DataStoreRead_e[i] = DW.volt[20 * i]
-        B.u01_e[i] = P.u01_Gain_o * B.DataStoreRead_e[i]
-        B.DataStoreRead1_o[i] = DW.volt[20 * i + 5]
-        B.DataStoreRead_c[i] = DW.volt[20 * i]
-        B.u01_f[i] = P.u01_Gain_fv * B.DataStoreRead_c[i]
-        B.DataStoreRead1_nc[i] = DW.volt[20 * i + 6]
-        B.DataStoreRead_o[i] = DW.volt[20 * i]
-        B.u01_k4[i] = P.u01_Gain_d * B.DataStoreRead_o[i]
-        B.DataStoreRead1_mq[i] = DW.volt[20 * i + 7]
-        B.DataStoreRead_ai[i] = DW.volt[20 * i]
-        B.u01_j[i] = P.u01_Gain_g * B.DataStoreRead_ai[i]
-        B.DataStoreRead1_b3[i] = DW.volt[20 * i + 8]
-        B.DataStoreRead_ee[i] = DW.volt[20 * i]
-        B.u01_m[i] = P.u01_Gain_e * B.DataStoreRead_ee[i]
-        B.DataStoreRead1_a1[i] = DW.volt[20 * i + 9]
-        B.DataStoreRead_hr[i] = DW.volt[20 * i]
-        B.u01_fe[i] = P.u01_Gain_n * B.DataStoreRead_hr[i]
-        B.DataStoreRead1_ky[i] = DW.volt[20 * i + 10]
-        B.DataStoreRead_av[i] = DW.volt[20 * i]
-        B.u01_h[i] = P.u01_Gain_fl * B.DataStoreRead_av[i]
-        B.DataStoreRead1_ab[i] = DW.volt[20 * i + 11]
+    B.DataStoreRead_lx[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01, P.u01_Gain, B.DataStoreRead_lx)
+    B.DataStoreRead1_g[0:500] = DW.volt[1:10001:20]
+    B.DataStoreRead_h[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_p, P.u01_Gain_a, B.DataStoreRead_h)
+    B.DataStoreRead1_m[0:500] = DW.volt[2:10002:20]
+    B.DataStoreRead_it[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_d, P.u01_Gain_f, B.DataStoreRead_it)
+    B.DataStoreRead1_k[0:500] = DW.volt[3:10003:20]
+    B.DataStoreRead_i0[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_k, P.u01_Gain_l, B.DataStoreRead_i0)
+    B.DataStoreRead1_c[0:500] = DW.volt[4:10004:20]
+    B.DataStoreRead_e[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_e, P.u01_Gain_o, B.DataStoreRead_e)
+    B.DataStoreRead1_o[0:500] = DW.volt[5:10005:20]
+    B.DataStoreRead_c[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_f, P.u01_Gain_fv, B.DataStoreRead_c)
+    B.DataStoreRead1_nc[0:500] = DW.volt[6:10006:20]
+    B.DataStoreRead_o[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_k4, P.u01_Gain_d, B.DataStoreRead_o)
+    B.DataStoreRead1_mq[0:500] = DW.volt[7:10007:20]
+    B.DataStoreRead_ai[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_j, P.u01_Gain_g, B.DataStoreRead_ai)
+    B.DataStoreRead1_b3[0:500] = DW.volt[8:10008:20]
+    B.DataStoreRead_ee[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_m, P.u01_Gain_e, B.DataStoreRead_ee)
+    B.DataStoreRead1_a1[0:500] = DW.volt[9:10009:20]
+    B.DataStoreRead_hr[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_fe, P.u01_Gain_n, B.DataStoreRead_hr)
+    B.DataStoreRead1_ky[0:500] = DW.volt[10:10010:20]
+    B.DataStoreRead_av[0:500] = DW.volt[0:10000:20]
+    _gmul(B.u01_h, P.u01_Gain_fl, B.DataStoreRead_av)
+    B.DataStoreRead1_ab[0:500] = DW.volt[11:10011:20]
     B.volt1 = _lookup(B.DataStoreRead1_g, 0, B.Times, B.u01, 0, 499)
     B.volt1_m = _lookup(B.DataStoreRead1_m, 0, B.Times, B.u01_p, 0, 499)
     B.volt1_o = _lookup(B.DataStoreRead1_k, 0, B.Times, B.u01_d, 0, 499)
