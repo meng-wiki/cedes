@@ -824,6 +824,47 @@ def cell_ij(r0, z0, dr, dz, xx, zz, nr, nz, i0, j0):
 
 
 @nb.njit
+def cur_inside(psi, X, Y, zmin, zmax, xleft, xright, dx, dy, psep, pbound, pmag,
+               ppm, pffm, rs0, f00, xi, yi, unor, f):
+    """Inside-point current samples in C order. ``np.sum`` stays in Python on ``f00[:n]``."""
+    nr, nz = psi.shape
+    n = 0
+    half_dy = 0.5 * dy
+    half_dx = 0.5 * dx
+    z0 = zmin - half_dy
+    z1 = zmax + half_dy
+    r0 = xleft - half_dx
+    r1 = xright + half_dx
+    for i in range(nr):
+        for j in range(nz):
+            edge = i == 0 or i == nr - 1 or j == 0 or j == nz - 1
+            yv = Y[i, j]
+            xv = X[i, j]
+            pv = psi[i, j]
+            out_z = (yv - z0) * (yv - z1) > 0.0
+            out_r = (xv - r0) * (xv - r1) > 0.0
+            skip = (pv > psep) and (out_z or out_r)
+            inside = (not edge) and (not skip) and ((pv - pbound) * (pv - pmag) <= 0.0)
+            if not inside:
+                unor[i, j] = 0.0
+                f[i, j] = 0.0
+                continue
+            u = (pv - pmag) / (pbound - pmag)
+            unor[i, j] = u
+            yy = 1.0 + math.sqrt(u) * 500.0
+            ie = int(yy)
+            pprime = (yy - ie) * (ppm[ie] - ppm[ie - 1]) + ppm[ie - 1]
+            fprime = (yy - ie) * (pffm[ie] - pffm[ie - 1]) + pffm[ie - 1]
+            val = -pprime * xv / rs0 + (-0.5 * fprime * rs0 / xv)
+            f[i, j] = val
+            f00[n] = val
+            xi[n] = xv
+            yi[n] = yv
+            n += 1
+    return n
+
+
+@nb.njit
 def seq_accumulate(y, g, c):
     """``y[i] += sum_j g[i, j] * c[j]`` with j outer and i inner, multiply then add.
 

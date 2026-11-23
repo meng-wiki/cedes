@@ -33,6 +33,8 @@ PI = math.pi
 # Label 2005 defer box. ``pl_integ`` has no ``st`` argument, so the flag lives here
 # as well as in ``st.memo["_lp_defer"]`` (removed before the step returns).
 _LP = None
+_CUR_XY = {}
+_CUR_BUF = {}
 
 
 def _grid(S):
@@ -543,31 +545,29 @@ def cur_dens(S):
     f6 = S.fluxc6
     pmag, pbound, psep = float(f6.pmag), float(f6.pbound), float(f6.psep)
     psi = S.eq1.psi
-    X, Y = np.meshgrid(x, y, indexing="ij")
-    out_z = (Y - (zmin - 0.5 * dy)) * (Y - (zmax + 0.5 * dy)) > 0.0
-    out_r = (X - (xleft - 0.5 * dx)) * (X - (xright + 0.5 * dx)) > 0.0
-    skip = (psi > psep) & (out_z | out_r)
-    inside = ~skip & ((psi - pbound) * (psi - pmag) <= 0.0)
-    inside[0, :] = inside[-1, :] = False
-    inside[:, 0] = inside[:, -1] = False
-    unor = np.zeros((nr, nz))
-    u = (psi - pmag) / (pbound - pmag)
-    unor[inside] = u[inside]
+    key = (x.tobytes(), y.tobytes())
+    xy = _CUR_XY.get(key)
+    if xy is None:
+        X, Y = np.meshgrid(x, y, indexing="ij")
+        _CUR_XY.clear()
+        _CUR_XY[key] = (X, Y)
+        X, Y = _CUR_XY[key]
+    else:
+        X, Y = xy
+    buf = _CUR_BUF.get((nr, nz))
+    if buf is None:
+        buf = (np.empty(nr * nz), np.empty(nr * nz), np.empty(nr * nz),
+               np.empty((nr, nz)), np.empty((nr, nz)))
+        _CUR_BUF[(nr, nz)] = buf
+    f00, xi, yi, unor, f = buf
+    n = _nb.cur_inside(np.ascontiguousarray(psi), X, Y, zmin, zmax, xleft, xright, dx, dy,
+                       psep, pbound, pmag, S.c_pp_pff.ppm, S.c_pp_pff.pffm, float(S.ge1e.rs0),
+                       f00, xi, yi, unor, f)
     S.c_grib1.u_nor[1:-1, 1:-1] = unor[1:-1, 1:-1]
-    ps = np.sqrt(unor[inside])
-    yy = 1.0 + ps * 500.0
-    ie = yy.astype(int)
-    ppm, pffm = S.c_pp_pff.ppm, S.c_pp_pff.pffm
-    pprime = (yy - ie) * (ppm[ie] - ppm[ie - 1]) + ppm[ie - 1]
-    fprime = (yy - ie) * (pffm[ie] - pffm[ie - 1]) + pffm[ie - 1]
-    rs0 = float(S.ge1e.rs0)
-    Xi = X[inside]
-    f00 = -pprime * Xi / rs0 + (-0.5 * fprime * rs0 / Xi)
-    f = np.zeros((nr, nz))
-    f[inside] = f00
-    tok = float(np.sum(f00))
-    S.vic_rz_cur.r_cur = float(np.sum(f00 * Xi)) / tok
-    S.vic_rz_cur.z_cur = float(np.sum(f00 * Y[inside])) / tok
+    f00v = f00[:n]
+    tok = float(np.sum(f00v))
+    S.vic_rz_cur.r_cur = float(np.sum(f00v * xi[:n])) / tok
+    S.vic_rz_cur.z_cur = float(np.sum(f00v * yi[:n])) / tok
     tok = tok * float(S.fluxc7.coef) * dx * dy
     al1 = float(S.ge1e.tpl) / tok
     S.eq8.xbound[jb] = S.eq8.xbound[1]
@@ -984,6 +984,6 @@ def ptoke1(S, st, pptab, fptab):
     S.pol6.pffx[:n] *= al1
     pptab[:n] *= al1
     fptab[:n] *= al1
-    S.eq1.pspl[:] = c1_accel.mix(st.memo, pspl_temp, S.eq1.pspl.copy())
+    S.eq1.pspl[:] = c1_accel.mix(st.memo, pspl_temp, S.eq1.pspl) if c1_accel.AA else 0.5 * (pspl_temp + S.eq1.pspl)
     S.eq1.psi[...] = S.eq1g.psi_g
     return errm, al1
