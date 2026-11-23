@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from cedes.dmod import _nb
 from cedes.dmod import geom
 from cedes.dmod import m7_dopp as m7
 
@@ -42,8 +43,8 @@ def psi_tot_br(S, st):
     npf, ncam = int(S.pf1.npf), int(S.ves2.ncam)
     api = 1.0 / (2.0 * float(S.ge1.pi))
     S.fluxc7.api = api
-    ps = st["eq3"].fluxarr[:, :npf] @ S.pf1.pf[:npf]
-    pscam = st["eq10"].vesarr[:, :ncam] @ S.ves1.tcam[:ncam]
+    ps = _nb.cols(st["eq3"].fluxarr, npf) @ S.pf1.pf[:npf]
+    pscam = _nb.cols(st["eq10"].vesarr, ncam) @ S.ves1.tcam[:ncam]
     S.eq1e.psext[:] = (ps + pscam) * api
 
 

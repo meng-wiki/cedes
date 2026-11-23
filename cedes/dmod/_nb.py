@@ -32,8 +32,8 @@ OK, OUT_OF_GRID, ZERO_DET, INDEX, NAN, RAY = 0, 1, 2, 3, 4, 5
 
 
 @nb.njit(cache=True)
-def argmin_dist(rb, zb, rl, zl):
-    """``np.argmin(np.sqrt(dr*dr + dz*dz))`` over ``dr = rb[:,None] - rl[None,:]``; returns (k, d)."""
+def _argmin_dist_full(rb, zb, rl, zl):
+    """Full scan: first strict minimum of the flattened distance, NaN returned where it is met."""
     best = math.inf
     kbest = 0
     nl = rl.size
@@ -52,25 +52,95 @@ def argmin_dist(rb, zb, rl, zl):
     return kbest, best
 
 
+@nb.njit(cache=True)
+def argmin_dist(rb, zb, rl, zl):
+    """``np.argmin`` of the point-to-limiter distance.
+
+    Limiter points are blocked by 32. The distance to a block's bounding box is a
+    strict lower bound, so a block whose bound is already >= the current minimum
+    cannot contain a new strict minimum and is skipped. The scan order and the
+    first-minimum rule are unchanged. NaN inputs take the full scan.
+    """
+    nb_b = rb.size
+    nl = rl.size
+    if nb_b * nl == 0:
+        return 0, np.nan
+    for i in range(nb_b):
+        if rb[i] != rb[i] or zb[i] != zb[i]:
+            return _argmin_dist_full(rb, zb, rl, zl)
+    for j in range(nl):
+        if rl[j] != rl[j] or zl[j] != zl[j]:
+            return _argmin_dist_full(rb, zb, rl, zl)
+    bs = 32
+    nblk = (nl + bs - 1) // bs
+    r0 = np.empty(nblk)
+    r1 = np.empty(nblk)
+    z0 = np.empty(nblk)
+    z1 = np.empty(nblk)
+    for b in range(nblk):
+        j0 = b * bs
+        j1 = j0 + bs
+        if j1 > nl:
+            j1 = nl
+        lo_r = rl[j0]
+        hi_r = rl[j0]
+        lo_z = zl[j0]
+        hi_z = zl[j0]
+        for j in range(j0 + 1, j1):
+            v = rl[j]
+            if v < lo_r:
+                lo_r = v
+            if v > hi_r:
+                hi_r = v
+            v = zl[j]
+            if v < lo_z:
+                lo_z = v
+            if v > hi_z:
+                hi_z = v
+        r0[b] = lo_r
+        r1[b] = hi_r
+        z0[b] = lo_z
+        z1[b] = hi_z
+    best = math.inf
+    kbest = 0
+    for i in range(nb_b):
+        ri = rb[i]
+        zi = zb[i]
+        for b in range(nblk):
+            er = r0[b] - ri
+            if er < 0.0:
+                er = 0.0
+            tmp = ri - r1[b]
+            if tmp > er:
+                er = tmp
+            ez = z0[b] - zi
+            if ez < 0.0:
+                ez = 0.0
+            tmp = zi - z1[b]
+            if tmp > ez:
+                ez = tmp
+            ell = math.sqrt(er * er + ez * ez)
+            if not ell < best:
+                continue
+            j0 = b * bs
+            j1 = j0 + bs
+            if j1 > nl:
+                j1 = nl
+            for j in range(j0, j1):
+                dr = ri - rl[j]
+                dz = zi - zl[j]
+                d = math.sqrt(dr * dr + dz * dz)
+                if d < best:
+                    best = d
+                    kbest = i * nl + j
+                elif d != d:
+                    return i * nl + j, d
+    return kbest, best
+
+
 @nb.njit
-def boxd1(psi, r, z, dr, dz, xx, zz):
-    """``geom.boxd1``: returns ``(status, p0, ..., p5)``."""
-    a_i = (1.0 + ERRT) * (1.0 + (xx - r[0]) / dr)
-    a_j = (1.0 + ERRT) * (1.0 + (zz - z[0]) / dz)
-    nr, nz = psi.shape
-    if a_i != a_i or a_j != a_j:
-        return NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    if not (abs(a_i) < 9.0e18 and abs(a_j) < 9.0e18):
-        return OUT_OF_GRID, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    ival = int(a_i)
-    jval = int(a_j)
-    if ival < 1 or ival >= nr or jval < 1 or jval >= nz:
-        return OUT_OF_GRID, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    i0, j0 = ival - 1, jval - 1
-    if i0 < 1 or j0 < 1 or i0 + 2 >= nr or j0 + 2 >= nz:
-        return INDEX, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    xp = (xx - r[i0]) / dr
-    zp = (zz - z[j0]) / dz
+def _bicoef(psi, i0, j0, F):
+    """4x4 bicubic coefficients of ``boxd1`` at cell ``(i0, j0)``. Returns ``psi[i0, j0]``."""
     sp = psi[i0, j0]
     v = np.empty((4, 4))
     for q in range(4):
@@ -93,7 +163,6 @@ def boxd1(psi, r, z, dr, dz, xx, zz):
     r2 = v[3, 1] - v[2, 1] - v[2, 3] - (f12 + f13)
     r3 = v[3, 2] - v[2, 2] - 2.0 * (f02 + f12) - 3.0 * (f03 + f13)
     r4 = v[3, 3] - v[2, 3] - 2.0 * f12 - 3.0 * f13
-    F = np.empty((4, 4))
     F[0, 0] = 0.0
     F[0, 1] = f01
     F[0, 2] = f02
@@ -110,6 +179,30 @@ def boxd1(psi, r, z, dr, dz, xx, zz):
     F[3, 1] = f31
     F[3, 2] = -6.0 * r1 + 3.0 * r2 + 2.0 * r3 - r4
     F[3, 3] = 4.0 * r1 - 2.0 * r2 - 2.0 * r3 + r4
+    return sp
+
+
+@nb.njit
+def boxd1(psi, r, z, dr, dz, xx, zz):
+    """``geom.boxd1``: returns ``(status, p0, ..., p5)``."""
+    a_i = (1.0 + ERRT) * (1.0 + (xx - r[0]) / dr)
+    a_j = (1.0 + ERRT) * (1.0 + (zz - z[0]) / dz)
+    nr, nz = psi.shape
+    if a_i != a_i or a_j != a_j:
+        return NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    if not (abs(a_i) < 9.0e18 and abs(a_j) < 9.0e18):
+        return OUT_OF_GRID, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    ival = int(a_i)
+    jval = int(a_j)
+    if ival < 1 or ival >= nr or jval < 1 or jval >= nz:
+        return OUT_OF_GRID, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    i0, j0 = ival - 1, jval - 1
+    if i0 < 1 or j0 < 1 or i0 + 2 >= nr or j0 + 2 >= nz:
+        return INDEX, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    xp = (xx - r[i0]) / dr
+    zp = (zz - z[j0]) / dz
+    F = np.empty((4, 4))
+    sp = _bicoef(psi, i0, j0, F)
     px = np.empty(4)
     pz = np.empty(4)
     px[0] = 1.0
@@ -428,21 +521,66 @@ def feet_p_rows(qz, poa, a, ro, n, mp):
 
 @nb.njit
 def map_rays(psi, x, y, dx, dy, um, vm, cosin, sinus, a_map, pbound, ps_map, index):
-    """Ray march of ``m5_profiles.map_kav``: fills ``ps_map[1:index[c], c]``; returns a status."""
+    """Ray march of ``m5_profiles.map_kav``.
+
+    Only ``p0`` is stored. The 4x4 bicubic coefficients depend on the cell, so
+    they are recomputed only when the cell changes; each step then accumulates
+    ``p0`` in the same k-outer, l-inner order as ``boxd1``. The out-of-grid,
+    NaN and stencil checks stay in ``boxd1``'s order.
+    """
     nr, nz = psi.shape
     n_map = a_map.size
+    F = np.empty((4, 4))
+    px = np.empty(4)
+    pz = np.empty(4)
     for c in range(cosin.size):
         done = False
+        prev_i = -1
+        prev_j = -1
+        sp = 0.0
+        cc = cosin[c]
+        ss = sinus[c]
         for k in range(1, n_map):
-            re = um + a_map[k] * cosin[c]
-            ze = vm + a_map[k] * sinus[c]
-            iv = math.floor((1.0 + ERRT) * (1.0 + (re - x[0]) / dx))
-            jv = math.floor((1.0 + ERRT) * (1.0 + (ze - y[0]) / dy))
+            re = um + a_map[k] * cc
+            ze = vm + a_map[k] * ss
+            a_i = (1.0 + ERRT) * (1.0 + (re - x[0]) / dx)
+            a_j = (1.0 + ERRT) * (1.0 + (ze - y[0]) / dy)
+            iv = math.floor(a_i)
+            jv = math.floor(a_j)
             if not ((iv >= 1) and (iv < nr) and (jv >= 1) and (jv < nz)):
                 return OUT_OF_GRID
-            s, p0, p1, p2, p3, p4, p5 = boxd1(psi, x, y, dx, dy, re, ze)
-            if s != OK:
-                return s
+            if a_i != a_i or a_j != a_j:
+                return NAN
+            if not (abs(a_i) < 9.0e18 and abs(a_j) < 9.0e18):
+                return OUT_OF_GRID
+            ival = int(a_i)
+            jval = int(a_j)
+            if ival < 1 or ival >= nr or jval < 1 or jval >= nz:
+                return OUT_OF_GRID
+            i0 = ival - 1
+            j0 = jval - 1
+            if i0 < 1 or j0 < 1 or i0 + 2 >= nr or j0 + 2 >= nz:
+                return INDEX
+            if i0 != prev_i or j0 != prev_j:
+                sp = _bicoef(psi, i0, j0, F)
+                prev_i = i0
+                prev_j = j0
+            xp = (re - x[i0]) / dx
+            zp = (ze - y[j0]) / dy
+            px[0] = 1.0
+            px[1] = xp
+            px[2] = xp * xp
+            px[3] = _cpow(xp, 3.0)
+            pz[0] = 1.0
+            pz[1] = zp
+            pz[2] = zp * zp
+            pz[3] = _cpow(zp, 3.0)
+            p0 = 0.0
+            for kk in range(4):
+                for ll in range(4):
+                    pkl = px[kk] * pz[ll]
+                    p0 += pkl * F[kk, ll]
+            p0 = p0 + sp
             ps_map[k, c] = p0
             if p0 <= pbound:
                 index[c] = k + 1
@@ -658,3 +796,64 @@ def caet2(um, vm, rt, zt, xu, yu, out):
                     if math.sqrt(dr * dr + dz * dz) <= 0.01:
                         k -= 1
         out[p] = 1 if k % 2 == 0 else 0
+
+
+@nb.njit
+def cell_ij(r0, z0, dr, dz, xx, zz, nr, nz, i0, j0):
+    """``np.floor((1+ERRT)*(1+(x-x0)/h)).astype(int) - 1`` per point.
+
+    NaN is reported before the out-of-grid check, matching ``astype`` failing
+    on the whole array before the bounds test. Returns a status code.
+    """
+    n = xx.shape[0]
+    for p in range(n):
+        ai = (1.0 + ERRT) * (1.0 + (xx[p] - r0) / dr)
+        aj = (1.0 + ERRT) * (1.0 + (zz[p] - z0) / dz)
+        if ai != ai or aj != aj:
+            return NAN
+    for p in range(n):
+        ai = (1.0 + ERRT) * (1.0 + (xx[p] - r0) / dr)
+        aj = (1.0 + ERRT) * (1.0 + (zz[p] - z0) / dz)
+        ival = int(math.floor(ai))
+        jval = int(math.floor(aj))
+        if ival < 1 or ival >= nr or jval < 1 or jval >= nz:
+            return OUT_OF_GRID
+        i0[p] = ival - 1
+        j0[p] = jval - 1
+    return OK
+
+
+@nb.njit
+def seq_accumulate(y, g, c):
+    """``y[i] += sum_j g[i, j] * c[j]`` with j outer and i inner, multiply then add.
+
+    Same order as the Python ``y = y + g[:, j] * c[j]`` loop. ``fastmath`` is off,
+    so this is not contracted into an FMA.
+    """
+    nrow = y.shape[0]
+    ncol = g.shape[1]
+    for j in range(ncol):
+        cj = c[j]
+        for i in range(nrow):
+            y[i] = y[i] + g[i, j] * cj
+    return y
+
+
+_COL_KEEP = {}
+
+
+def cols(a, k):
+    """C-contiguous ``a[:, :k]``, cached by ``(id(a), k)``.
+
+    Green matrices are built once and then only read. OpenBLAS gemv's blocking
+    depends on the shape, not on ``lda``, so the product matches the strided slice.
+    The cache holds ``a`` so a recycled ``id`` cannot hit a stale copy.
+    """
+    k = int(k)
+    key = (id(a), k)
+    hit = _COL_KEEP.get(key)
+    if hit is not None and hit[0] is a:
+        return hit[2]
+    c = np.ascontiguousarray(a[:, :k])
+    _COL_KEEP[key] = (a, k, c)
+    return c

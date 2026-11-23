@@ -19,6 +19,19 @@ ERRT = 1.0e-14
 
 
 def _cell(psi, r, z, dr, dz, xx, zz):
+    xx_a = np.asarray(xx)
+    if _nb is not None and xx_a.ndim == 1:
+        zz_a = np.ascontiguousarray(np.broadcast_to(np.asarray(zz), xx_a.shape), dtype=np.float64)
+        xx_c = np.ascontiguousarray(xx_a, dtype=np.float64)
+        i0 = np.empty(xx_c.shape[0], dtype=np.int64)
+        j0 = np.empty(xx_c.shape[0], dtype=np.int64)
+        st = _nb.cell_ij(float(r[0]), float(z[0]), float(dr), float(dz), xx_c, zz_a,
+                         int(psi.shape[0]), int(psi.shape[1]), i0, j0)
+        if st == _nb.NAN:
+            raise ValueError("cannot convert float NaN to integer")
+        if st == _nb.OUT_OF_GRID:
+            raise FloatingPointError("boxd: point out of grid")
+        return i0, j0
     ival = np.floor((1.0 + ERRT) * (1.0 + (xx - r[0]) / dr)).astype(int)
     jval = np.floor((1.0 + ERRT) * (1.0 + (zz - z[0]) / dz)).astype(int)
     nr, nz = psi.shape

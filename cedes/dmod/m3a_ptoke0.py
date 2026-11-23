@@ -29,6 +29,7 @@ here: ``write_data_in_time_kav``, ``time_out_kav``, ``write_fc``,
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 
@@ -767,6 +768,9 @@ def crossing_step(S, st, R):
     ``i_gen = 0`` -> ``gen`` (yes).
     """
     mm = _memo(st)
+    if os.environ.get("CEDES_DMOD_LP_DEFER") == "late":
+        # Trap: defer the crossing step's loop/probe products until after time_step.
+        m3.lp_defer_begin(st)
     if float(S.ge2.tt) > float(S.c_eq_block1.time_end):
         raise NotImplementedError("equil_c label 3323 (tt > time_end)")
     if int(S.c_eq_state.i_en2) > 1:

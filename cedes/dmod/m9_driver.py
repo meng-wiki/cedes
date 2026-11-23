@@ -82,25 +82,30 @@ def free_step(S, st, R):
         S.fluxc18.int_tok = 0
         tpl_help = float(S.ge1e.tpl)
         c1_accel.loop_start(memo, int(S.c_avr1.int_2000) == 1, free=True)
-        while True:  # label 2005
-            S.fluxc18.int_tok = int(S.fluxc18.int_tok) + 1
-            R["ptoke1"](S, st)
-            R["shape_pfres"](S, st)
-            R["gen"](S, st)
-            R["loopflux"](S, st)
-            R["probefield"](S, st)
-            if int(S.fluxc18.int_tok) > 5:
-                S.ge4.eps2 = S.ge4.eps2 * 2.0
-            c13, c13e = S.cont13, S.cont13e
-            c13.delzmag = c13.zmag - S.c_eq_phasec_r.zmag_in
-            c13.delrmag = c13e.rmag - S.c_eq_phasec_r.rmag_in
-            tay = float(S.ge2.tay)
-            c13.zvel = (c13.zmag - c13e.zmag0) / tay
-            c13e.rvel = (c13e.rmag - c13e.rmag0) / tay
-            if int(S.fluxc18.int_tok) <= 3:
-                S.efit5.it1 = 1
-            if int(S.efit5.it1) == 0:
-                break
+        from cedes.dmod import m3_ptoke1 as _m3
+        _m3.lp_defer_begin(st)
+        try:
+            while True:  # label 2005
+                S.fluxc18.int_tok = int(S.fluxc18.int_tok) + 1
+                R["ptoke1"](S, st)
+                R["shape_pfres"](S, st)
+                R["gen"](S, st)
+                R["loopflux"](S, st)
+                R["probefield"](S, st)
+                if int(S.fluxc18.int_tok) > 5:
+                    S.ge4.eps2 = S.ge4.eps2 * 2.0
+                c13, c13e = S.cont13, S.cont13e
+                c13.delzmag = c13.zmag - S.c_eq_phasec_r.zmag_in
+                c13.delrmag = c13e.rmag - S.c_eq_phasec_r.rmag_in
+                tay = float(S.ge2.tay)
+                c13.zvel = (c13.zmag - c13e.zmag0) / tay
+                c13e.rvel = (c13e.rmag - c13e.rmag0) / tay
+                if int(S.fluxc18.int_tok) <= 3:
+                    S.efit5.it1 = 1
+                if int(S.efit5.it1) == 0:
+                    break
+        finally:
+            _m3.lp_defer_end(S, st)
         c1_accel.loop_end(memo)
         S.ge1e.tpl = tpl_help
         R["ppx_pffx_save1"](S, st)
@@ -221,6 +226,7 @@ def dina2(S, st, R, pf_voltages=None, tpl_target=0.0, tt_dw=0.0):
         S.eq12.omega = 1.0
         equil(S, st, R)
     from cedes.dmod import m3_ptoke1 as m3
+    m3.lp_defer_end(S, st, force=True)
     m3.flush_ptoke1(S, st.memo)
     if float(S.ge2.tt) > float(S.ge2e.t_end) + float(S.ge2.tay):
         R["separ_coor"](S, st)

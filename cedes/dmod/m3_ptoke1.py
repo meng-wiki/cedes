@@ -84,8 +84,8 @@ def psi_tot(S, st):
     ncam = int(S.ves2.ncam)
     api = float(S.fluxc7.api)
     coef = float(S.fluxc7.coef)
-    fl = st["eq3"].fluxarr[:, :npf]
-    ves = st["eq10"].vesarr[:, :ncam]
+    fl = _nb.cols(st["eq3"].fluxarr, npf)
+    ves = _nb.cols(st["eq10"].vesarr, ncam)
     ps_pf = fl @ S.pf1.pf[:npf]
     ps0 = ps_pf + ves @ S.ves1.tcam[:ncam]
     psext = ps0 * api
@@ -278,8 +278,13 @@ def separ_coor2_lim(S, memo, snap):
     idx = np.nonzero(inside)[0]
     psi_lim[idx] = geom.boxd_psi_many(psi, x, y, dx, dy, xu[idx], yu[idx])
     r_lim, z_lim = [], []
-    for i in range(1, xu.size):
-        p1, p2 = psi_lim[i - 1], psi_lim[i]
+    p1a = psi_lim[:-1]
+    p2a = psi_lim[1:]
+    # Same two filters as the scalar loop. NaN comparisons are false, so a NaN
+    # segment is not dropped here and still runs the original test below.
+    drop = (np.abs(p1a) > 5.0e11) | (np.abs(p2a) > 5.0e11) | ((p1a - psep2) * (p2a - psep2) > 0.0)
+    for i in np.nonzero(~drop)[0] + 1:
+        p1, p2 = float(psi_lim[i - 1]), float(psi_lim[i])
         if abs(p1) > 5.0e11 or abs(p2) > 5.0e11:
             continue
         if (p1 - psep2) * (p2 - psep2) > 0.0:
@@ -545,17 +550,65 @@ def pl_out(S, st, f):
     fi = np.zeros_like(f2)
     fi[1:-1, 1:-1] = f2[1:-1, 1:-1]
     fv = fi.ravel()
+    d = st.memo.get("_lp_defer")
+    defer = d is not None and d.get("on")
+    if not defer:
+        _pl_diag(S, st, fv, coef1)
+    npf = int(S.pf1.npf)
+    S.pf7.plasma[:npf] = (fv @ _nb.cols(st["eq3"].fluxarr, npf)) * coef1
+    ncam = int(S.ves2.ncam)
+    S.ves1.psp[:ncam] = (fv @ _nb.cols(st["eq10"].vesarr, ncam)) * coef1
+    if defer:
+        d["seq"] += 1
+        fv_c = np.array(fv, dtype=np.float64, copy=True)
+        d["fv"] = fv_c
+        d["coef1"] = coef1
+        d["pl"] = {"fv": fv_c, "coef1": coef1, "seq": d["seq"]}
+    st.memo.setdefault("pl_out_pending", []).append((f.copy(), coef, coef1))
+
+
+def _pl_diag(S, st, fv, coef1):
+    """Loop and probe Green's products of ``pl_out`` (the two wide slices)."""
     kl = int(S.loop1.kloop)
     if kl > 0:
-        S.loop6.psloopp[:kl] = (fv @ st["loop5"].pslgreen[:, :kl]) * coef1
+        S.loop6.psloopp[:kl] = (fv @ _nb.cols(st["loop5"].pslgreen, kl)) * coef1
     kp = int(S.probe1.kprobe)
     if kp > 0:
-        S.probe5.bprobep[:kp] = (fv @ st["probe4"].bprgreen[:, :kp]) * coef1
-    npf = int(S.pf1.npf)
-    S.pf7.plasma[:npf] = (fv @ st["eq3"].fluxarr[:, :npf]) * coef1
-    ncam = int(S.ves2.ncam)
-    S.ves1.psp[:ncam] = (fv @ st["eq10"].vesarr[:, :ncam]) * coef1
-    st.memo.setdefault("pl_out_pending", []).append((f.copy(), coef, coef1))
+        S.probe5.bprobep[:kp] = (fv @ _nb.cols(st["probe4"].bprgreen, kp)) * coef1
+
+
+def lp_defer_begin(st):
+    """Start deferring ``loopflux`` / ``probefield`` and their ``pl_out`` products.
+
+    Used at the entry of label 2005. Crossing and ``ptoke0`` do not call this.
+    """
+    st.memo["_lp_defer"] = {"on": True, "seq": 0, "pl": None, "lp": None, "fv": None, "coef1": None}
+
+
+def lp_defer_end(S, st, force=False):
+    """Replay the last deferred call. ``force`` ignores the step-end trap switch.
+
+    ``CEDES_DMOD_LP_DEFER=late`` keeps the record until ``dina2`` asks with
+    ``force=True`` (after ``time_step``). That is the bug the 1.202 s regression
+    checks: ``loop3`` then differs, because ``time_step`` has already copied
+    ``psf1a`` into ``psf1a0``.
+    """
+    if not force and os.environ.get("CEDES_DMOD_LP_DEFER") == "late":
+        return
+    d = st.memo.pop("_lp_defer", None)
+    if not d or not d.get("on"):
+        return
+    from cedes.dmod import m0_init as m0
+
+    lp = d.get("lp")
+    pl = d.get("pl")
+    if lp is not None:
+        if lp.get("fv") is not None:
+            _pl_diag(S, st, lp["fv"], lp["coef1"])
+        m0.loopflux_at(S, lp["tcam"], lp["pf"], lp["tay"], lp["psf1a0"])
+        m0.probefield_at(S, lp["tcam"], lp["pf"])
+    if pl is not None and (lp is None or pl["seq"] > lp["seq"]):
+        _pl_diag(S, st, pl["fv"], pl["coef1"])
 
 
 _PL_OUT_XY = {}
@@ -682,38 +735,39 @@ def bound_pet(S, st):
     gb = green_b(S, st)
     nbnd = gb.shape[0]
     d = np.zeros(nbnd + 1)
-    ib = 0
-    d[ib] = 0.0
+    d[0] = 0.0
     g[0, 0] = 0.0
-    for i in range(1, ni - 1):
-        ib += 1
-        d[ib] = g[i, 1] / (dz * x[i])
-        g[i, 0] = 0.0
-    ib += 1
-    d[ib] = 0.0
+    # Four edges. Reads are interior nodes, writes are the boundary, so the
+    # per-element ``g / (dz * x)`` (or ``dr * r12``) does not depend on order.
+    nbot = ni - 2
+    d[1:1 + nbot] = g[1:ni - 1, 1] / (dz * x[1:ni - 1])
+    g[1:ni - 1, 0] = 0.0
+    p = 1 + nbot
+    d[p] = 0.0
     g[ni - 1, 0] = 0.0
+    p += 1
     r12 = 0.5 * (x[ni - 1] + x[ni - 2])
-    for j in range(1, nj - 1):
-        ib += 1
-        d[ib] = g[ni - 2, j] / (dr * r12)
-        g[ni - 1, j] = 0.0
-    ib += 1
-    d[ib] = 0.0
+    nright = nj - 2
+    d[p:p + nright] = g[ni - 2, 1:nj - 1] / (dr * r12)
+    g[ni - 1, 1:nj - 1] = 0.0
+    p += nright
+    d[p] = 0.0
     g[ni - 1, nj - 1] = 0.0
-    for i in range(ni - 2, 0, -1):
-        ib += 1
-        d[ib] = g[i, nj - 2] / (dz * x[i])
-        g[i, nj - 1] = 0.0
-    ib += 1
-    d[ib] = 0.0
+    p += 1
+    itop = np.arange(ni - 2, 0, -1)
+    d[p:p + itop.size] = g[itop, nj - 2] / (dz * x[itop])
+    g[itop, nj - 1] = 0.0
+    p += itop.size
+    d[p] = 0.0
     g[0, nj - 1] = 0.0
+    p += 1
     r12 = 0.5 * (x[0] + x[1])
-    for j in range(nj - 2, 0, -1):
-        ib += 1
-        d[ib] = g[1, j] / (dr * r12)
-        g[0, j] = 0.0
-    ib += 1
-    d[ib] = 0.0
+    jleft = np.arange(nj - 2, 0, -1)
+    d[p:p + jleft.size] = g[1, jleft] / (dr * r12)
+    g[0, jleft] = 0.0
+    p += jleft.size
+    d[p] = 0.0
+    ib = p
     S.c_bound3.dgdn[:ib + 1] = d[:ib + 1]
     dg = (d[:nbnd] + d[1:nbnd + 1]) * 0.5
     S.c_bound3.dgdn[:nbnd] = dg

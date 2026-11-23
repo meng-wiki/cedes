@@ -143,24 +143,75 @@ def _feet_many_kernel(psi, x, avals, xp):
     n = psi.shape[0]
     n1 = n - 1
     out = np.empty(avals.shape[0])
+    bs = 32
+    has_nan = False
+    for i in range(n):
+        if psi[i] != psi[i]:
+            has_nan = True
+            break
+    nblk = (n1 + bs - 1) // bs
+    if nblk < 1:
+        nblk = 1
+    blo = np.empty(nblk)
+    bhi = np.empty(nblk)
+    for b in range(nblk):
+        s0 = b * bs
+        s1 = s0 + bs
+        if s1 > n1:
+            s1 = n1
+        lo = psi[s0]
+        hi = lo
+        for i in range(s0 + 1, s1 + 1):
+            v = psi[i]
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+        blo[b] = lo
+        bhi[b] = hi
     for k in range(avals.shape[0]):
         av = avals[k]
         near = False
-        for i in range(n1):
-            if abs(psi[i] - av) <= 1.0e-5 * abs(av):
-                near = True
         nbr = 0
         ib = -1
         il = n1 - 1
         has_lin = False
-        for i in range(n1):
-            if not ((av - psi[i + 1]) * (av - psi[i]) >= 0.0):
-                nbr += 1
-                if ib < 0:
-                    ib = i
-            if (psi[i + 1] - av) * (psi[i] - av) <= 0.0:
-                has_lin = True
-                il = i
+        tol = 1.0e-5 * abs(av)
+        full = has_nan or abs(av) < 1.0e-100
+        if full:
+            for i in range(n1):
+                if abs(psi[i] - av) <= 1.0e-5 * abs(av):
+                    near = True
+            for i in range(n1):
+                if not ((av - psi[i + 1]) * (av - psi[i]) >= 0.0):
+                    nbr += 1
+                    if ib < 0:
+                        ib = i
+                if (psi[i + 1] - av) * (psi[i] - av) <= 0.0:
+                    has_lin = True
+                    il = i
+        else:
+            for b in range(nblk):
+                s0 = b * bs
+                s1 = s0 + bs
+                if s1 > n1:
+                    s1 = n1
+                lo = blo[b]
+                hi = bhi[b]
+                outside = (av < lo) or (av > hi)
+                near_no = ((hi - av) < -tol) or ((lo - av) > tol)
+                if outside and near_no:
+                    continue
+                for i in range(s0, s1):
+                    if abs(psi[i] - av) <= 1.0e-5 * abs(av):
+                        near = True
+                    if not ((av - psi[i + 1]) * (av - psi[i]) >= 0.0):
+                        nbr += 1
+                        if ib < 0:
+                            ib = i
+                    if (psi[i + 1] - av) * (psi[i] - av) <= 0.0:
+                        has_lin = True
+                        il = i
         if near or nbr > 1:
             if has_lin:
                 u1 = psi[il] - av
@@ -183,8 +234,32 @@ try:
     import numba
 
     _feet_many_nb = numba.njit(cache=True)(_feet_many_kernel) if geom._fit_nb is not None else None
+
+    def _map_feet_impl(ps_map, a_map, index, avals, xp, cosin, sinus, um, vm, xm, ym):
+        """All rays of ``map_kav``: ``xp`` passes from one ray to the next, unchanged."""
+        ns = avals.shape[0]
+        for i in range(cosin.shape[0]):
+            ix = index[i]
+            psi = np.empty(ix)
+            xx = np.empty(ix)
+            for t in range(ix):
+                psi[t] = ps_map[t, i]
+                xx[t] = a_map[t]
+            xps = _feet_many_nb(psi, xx, avals, xp)
+            xp = xps[ns - 1]
+            c = cosin[i]
+            s = sinus[i]
+            xm[0, i] = um
+            ym[0, i] = vm
+            for t in range(ns):
+                xm[t + 1, i] = um + xps[t] * c
+                ym[t + 1, i] = vm + xps[t] * s
+        return xp
+
+    _map_feet_nb = numba.njit(cache=True)(_map_feet_impl) if _feet_many_nb is not None else None
 except ImportError:  # pragma: no cover
     _feet_many_nb = None
+    _map_feet_nb = None
 
 
 def feet_in_many_py(psi, x, avals, xp):
@@ -252,15 +327,25 @@ def map_kav(S, memo=None):
         geom._raise(st_)
     xm, ym = S.c_map1.x_map, S.c_map1.y_map
     xp = float(memo.get("map_kav.xp", 0.0))
-    avals = np.asarray(psval[1:n], dtype=float)
-    for i in range(m):
-        ix = index[i]
-        xm[0, i] = um
-        ym[0, i] = vm
-        xps = feet_in_many(ps_map[:ix, i], a_map[:ix], avals, xp)
-        xp = float(xps[-1])
-        xm[1:n, i] = um + xps * cosin[i]
-        ym[1:n, i] = vm + xps * sinus[i]
+    avals = np.asarray(psval[1:n], dtype=np.float64)
+    if _map_feet_nb is not None:
+        xp = float(_map_feet_nb(
+            np.ascontiguousarray(ps_map, dtype=np.float64),
+            np.ascontiguousarray(a_map, dtype=np.float64),
+            np.ascontiguousarray(index, dtype=np.int64),
+            avals, xp,
+            np.ascontiguousarray(cosin, dtype=np.float64),
+            np.ascontiguousarray(sinus, dtype=np.float64),
+            um, vm, xm, ym))
+    else:
+        for i in range(m):
+            ix = index[i]
+            xm[0, i] = um
+            ym[0, i] = vm
+            xps = feet_in_many(ps_map[:ix, i], a_map[:ix], avals, xp)
+            xp = float(xps[-1])
+            xm[1:n, i] = um + xps * cosin[i]
+            ym[1:n, i] = vm + xps * sinus[i]
     memo["map_kav.xp"] = xp
 
 

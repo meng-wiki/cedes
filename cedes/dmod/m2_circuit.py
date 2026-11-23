@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from cedes.dmod import _nb
+
 try:
     import jax
     import jax.numpy as jnp
@@ -29,9 +31,8 @@ except Exception:  # pragma: no cover
 
 
 def _seq_matvec(m, v):
-    y = np.zeros(m.shape[0])
-    for j in range(m.shape[1]):
-        y = y + m[:, j] * v[j]
+    y = np.zeros(m.shape[0], dtype=np.float64)
+    _nb.seq_accumulate(y, np.asarray(m, dtype=np.float64), np.asarray(v, dtype=np.float64))
     return y
 
 

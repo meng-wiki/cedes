@@ -398,35 +398,63 @@ def _accumulate(y0, g, c):
     """``y(i) = y0(i) + sum_j g(i,j)*c(j)`` summed in DINA's order (j ascending).
 
     ``vloop`` differences two such sums of nearly equal size, so the
-    summation order of BLAS would show up at 1e-9 there.
+    summation order of BLAS would show up at 1e-9 there. The compiled loop is
+    the same multiply-then-add, j outer and i inner.
     """
-    y = np.array(y0, dtype=float)
-    for j in range(g.shape[1]):
-        y = y + g[:, j] * c[j]
+    from cedes.dmod import _nb
+
+    y = np.array(y0, dtype=np.float64)
+    _nb.seq_accumulate(y, np.asarray(g, dtype=np.float64), np.asarray(c, dtype=np.float64))
     return y
 
 
 def loopflux(S, st=None):
     """``loopflux``: flux loops from plasma + vessel + PF (V s / 2 pi), ``psf1a``, ``vloop``."""
-    k = int(S.loop1.kloop)
     ncam, npf = int(S.ves2.ncam), int(S.pf1.npf)
-    pi, tay = float(S.ge1.pi), float(S.ge2.tay)
+    tcam = np.asarray(S.ves1.tcam[:ncam], dtype=np.float64)
+    pf = np.asarray(S.pf1.pf[:npf], dtype=np.float64)
+    tay = float(S.ge2.tay)
+    psf1a0 = float(S.loop3.psf1a0)
+    d = st.memo.get("_lp_defer") if st is not None else None
+    if d is not None and d.get("on"):
+        d["seq"] += 1
+        d["lp"] = {
+            "tcam": np.array(tcam, copy=True), "pf": np.array(pf, copy=True),
+            "tay": tay, "psf1a0": psf1a0, "fv": d.get("fv"), "coef1": d.get("coef1"),
+            "seq": d["seq"],
+        }
+        return
+    loopflux_at(S, tcam, pf, tay, psf1a0)
+
+
+def loopflux_at(S, tcam, pf, tay, psf1a0):
+    k = int(S.loop1.kloop)
+    pi = float(S.ge1.pi)
     l2 = S.loop2
-    ps = _accumulate(S.loop6.psloopp[:k], l2.vesgreen[:k, :ncam], S.ves1.tcam[:ncam])
-    ps = _accumulate(ps, l2.pfgreen[:k, :npf], S.pf1.pf[:npf])
+    ps = _accumulate(S.loop6.psloopp[:k], l2.vesgreen[:k, :tcam.shape[0]], tcam)
+    ps = _accumulate(ps, l2.pfgreen[:k, :pf.shape[0]], pf)
     S.loop1.psloop[:k] = ps * 1.0e-5 / (2.0 * pi)
     l3 = S.loop3
     l3.psf1a = S.loop1.psloop[0]
-    l3.vloop = 2.0 * pi * (l3.psf1a - l3.psf1a0) / (tay * 1.0e-3)
+    l3.vloop = 2.0 * pi * (float(l3.psf1a) - psf1a0) / (tay * 1.0e-3)
 
 
 def probefield(S, st=None):
     """``probefield``: magnetic probes from plasma + PF + vessel, in tesla."""
-    k = int(S.probe1.kprobe)
     ncam, npf = int(S.ves2.ncam), int(S.pf1.npf)
+    tcam = np.asarray(S.ves1.tcam[:ncam], dtype=np.float64)
+    pf = np.asarray(S.pf1.pf[:npf], dtype=np.float64)
+    d = st.memo.get("_lp_defer") if st is not None else None
+    if d is not None and d.get("on"):
+        return
+    probefield_at(S, tcam, pf)
+
+
+def probefield_at(S, tcam, pf):
+    k = int(S.probe1.kprobe)
     p2 = S.probe2
-    b = _accumulate(S.probe5.bprobep[:k], p2.pfprobe[:k, :npf], S.pf1.pf[:npf])
-    b = _accumulate(b, p2.vesprobe[:k, :ncam], S.ves1.tcam[:ncam])
+    b = _accumulate(S.probe5.bprobep[:k], p2.pfprobe[:k, :pf.shape[0]], pf)
+    b = _accumulate(b, p2.vesprobe[:k, :tcam.shape[0]], tcam)
     S.probe1.bprobe[:k] = b * 0.1
 
 

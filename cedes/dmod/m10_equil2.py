@@ -1595,40 +1595,44 @@ def _main(S, st, R):
         if int(S.con2.krref) == -3:
             raise NotImplementedError("krref = -3")
         c1_accel.loop_start(st.memo, int(S.c_avr1.int_2000) == 1)
-        while True:  # label 2005
-            S.vic_int_2005.int_2005 = int(S.vic_int_2005.int_2005) + 1
-            if int(S.c_force_vctrl.k_force_vctrl) == 1:
-                S.con1.kzref = 1
-                S.con2.krref = 0
-                S.con1.zref = S.c_force_vctrl.zref_force
-            R["ptoke1"](S, st)
-            R["loopflux"](S, st)
-            R["probefield"](S, st)
-            R["index_calc"](S, st)
-            S.cont13e.rmag = S.pol4.um
-            S.cont13.zmag = S.pol4.vm
-            if ntay > nxt:
-                S.cont9.brad = 0.
-                S.con2.bvert = 0.
-            if tt >= 70.e6:
-                S.pf2.vchopper[:] = 0.
-            R["shape_pfres"](S, st)
-            R["gen"](S, st)
-            c13, c13e = S.cont13, S.cont13e
-            c13.zvel = (c13.zmag - c13e.zmag0) / tay
-            if abs(float(c13.zvel)) > M["zv_max"]:
-                raise NotImplementedError("zv_max vertical-velocity clamp")
-            if int(S.vic_int_2005.int_2005) > 10:
-                S.ge4.eps2 = S.ge4.eps2 * 1.5
-            if int(S.vic_int_2005.int_2005) > 50:
-                break
-            if int(S.efit5.it1) == 0:
-                c13.delzmag = c13.zmag - M.get("zmag_in", 0.)
-                c13.delrmag = c13e.rmag - M.get("rmag_in", 0.)
+        m3.lp_defer_begin(st)
+        try:
+            while True:  # label 2005
+                S.vic_int_2005.int_2005 = int(S.vic_int_2005.int_2005) + 1
+                if int(S.c_force_vctrl.k_force_vctrl) == 1:
+                    S.con1.kzref = 1
+                    S.con2.krref = 0
+                    S.con1.zref = S.c_force_vctrl.zref_force
+                R["ptoke1"](S, st)
+                R["loopflux"](S, st)
+                R["probefield"](S, st)
+                R["index_calc"](S, st)
+                S.cont13e.rmag = S.pol4.um
+                S.cont13.zmag = S.pol4.vm
+                if ntay > nxt:
+                    S.cont9.brad = 0.
+                    S.con2.bvert = 0.
+                if tt >= 70.e6:
+                    S.pf2.vchopper[:] = 0.
+                R["shape_pfres"](S, st)
+                R["gen"](S, st)
+                c13, c13e = S.cont13, S.cont13e
                 c13.zvel = (c13.zmag - c13e.zmag0) / tay
-                M["zvel_tran"] = float(c13.zvel)
-                c13e.rvel = (c13e.rmag - c13e.rmag0) / tay
-                break
+                if abs(float(c13.zvel)) > M["zv_max"]:
+                    raise NotImplementedError("zv_max vertical-velocity clamp")
+                if int(S.vic_int_2005.int_2005) > 10:
+                    S.ge4.eps2 = S.ge4.eps2 * 1.5
+                if int(S.vic_int_2005.int_2005) > 50:
+                    break
+                if int(S.efit5.it1) == 0:
+                    c13.delzmag = c13.zmag - M.get("zmag_in", 0.)
+                    c13.delrmag = c13e.rmag - M.get("rmag_in", 0.)
+                    c13.zvel = (c13.zmag - c13e.zmag0) / tay
+                    M["zvel_tran"] = float(c13.zvel)
+                    c13e.rvel = (c13e.rmag - c13e.rmag0) / tay
+                    break
+        finally:
+            m3.lp_defer_end(S, st)
         c1_accel.loop_end(st.memo)
         R["ppx_pffx_save1"](S, st)
         zvel = float(S.cont13.zvel)
