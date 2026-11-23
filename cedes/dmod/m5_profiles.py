@@ -20,6 +20,7 @@ import math
 
 import numpy as np
 
+from cedes.dmod import _bta_nb
 from cedes.dmod import _nb
 from cedes.dmod import _ppx_nb
 from cedes.dmod import _surf_nb
@@ -542,11 +543,7 @@ def pff_calc(S):
     f, pff, psi, ha = S.dfm4.f, S.dfm4.pff, S.dfm2.psi8, S.ge3.ha
     f[n - 1] = S.dfm7.bt0
     fsqrt0 = float(f[n - 1]) ** 2
-    for i in range(n, 1, -1):
-        fprime = -float(pff[i - 1])
-        fhelp = fprime * (float(psi[i - 1]) / (2.0 * pi * rs0))
-        fsqrt0 = fsqrt0 - fhelp * float(ha[i - 1])
-        f[i - 2] = math.sqrt(fsqrt0)
+    _bta_nb.fsqrt_back(n, f, pff, psi, ha, pi, rs0, fsqrt0)
     fx = S.pol2.fx
     fx[1:n] = 0.5 * (f[1:n] + f[0:n - 1])
     fx[0] = fx[1]
@@ -762,34 +759,9 @@ def bta(S, n=None, m=None, rs0=None):
     psi, ha = S.dfm2.psi8[:n], S.ge3.ha[:n]
     p, f, pp, pff = S.dfm4.p[:n], S.dfm4.f[:n], S.dfm4.pp[:n], S.dfm4.pff[:n]
     pcoef = 1.0e6 / (4.0 * pi)
-    _, ds, uc, g22 = _cells(S, n, m)
-    psii, hi, fi = psi[1:, None], ha[1:, None], f[1:, None]
-    sg = np.sqrt(g22)
-    gg = uc * ds
-    bpj = sg / (2.0 * pi * gg)
-    bpol = -bpj * psii * hi * 1.0e3
-    dl_b = _ssum(sg)
-    bpb = _ssum(bpol * sg)
-    epol = float(_ssum((bpol ** 2 * ds * uc / (8.0 * pi)).ravel()))
-    dlint = float(_ssum((bpol ** 2 * ds * uc).ravel()))
-    si = _ssum(ds)
-    vi = _ssum(ds * uc)
-    dbsi = _ssum(ds / uc ** 2)
-    dbvi = _ssum(ds / uc)
-    s = float(_ssum(si))
-    v = float(_ssum(vi))
-    pc = 0.5 * (p[1:] + p[:-1])
-    fc = (f[1:] * rs0 * 1.0e3) ** 2
-    ppc = -pp[1:] / rs0
-    pffc = -pff[1:] * 0.5 * rs0
-    p0c = float(_ssum(pc * vi))
-    f0c = float(_ssum(fc * dbvi))
-    p1c = float(_ssum(pc * si))
-    f1c = float(_ssum(fc * dbsi))
+    bp_0, epol, dlint, s, v, p0c, f0c, p1c, f1c, tkp, tkf = _bta_nb.bta_sums(
+        n, m, S.eq4.xpl, S.eq4.ypl, psi, ha, f, p, pp, pff, rs0, pi)
     p2c = p1c
-    tkp = float(_ssum(ppc * vi))
-    tkf = float(_ssum(pffc * dbvi))
-    bp_0 = bpb / dl_b
     S.mid6.bp_0[1:n] = bp_0
     bpbound1 = float(bp_0[-1])
     bpbound = bpbound1 * 1.0e-3
