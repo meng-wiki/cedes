@@ -1,8 +1,8 @@
-"""CEDES solid, this shot's control targets dashed. Axes sit on the drawn data.
+"""CEDES solid, this shot's ref dashed. Axes sit on the drawn curves.
 
-The dashed curves are the references this shot commands, from
-``cedes/dmod/data/ref/shot_100s_references.json``. A panel with no target
-in that file is drawn solid only. This is not the DINA closed-loop history.
+Solid curves come from the CEDES history. Dashed curves come from
+``cedes/dmod/data/ref/shot_100s_references.json``. A panel with no ref
+is drawn solid only.
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def main():
         ys = [y]
         if key is not None:
             yr = np.interp(t, tr, np.asarray(ref[key], float))
-            ax.plot(t, yr, "--", color="0.25", lw=1.0, label="target", zorder=2)
+            ax.plot(t, yr, "--", color="0.25", lw=1.0, label="ref", zorder=2)
             ys.append(yr)
         ax.axvline(75.0, color="0.75", lw=0.6, zorder=1)
         ax.axvline(90.0, color="0.75", lw=0.6, zorder=1)
@@ -65,7 +65,7 @@ def main():
         ax.grid(alpha=0.25)
         ax.legend(fontsize=7, loc="best")
     axs[11].axis("off")
-    fig.suptitle("CEDES solid. This shot's control target dashed. No target, no dashed line.")
+    fig.suptitle("CEDES solid, ref dashed. No ref, no dashed line.")
     fig.tight_layout()
     os.makedirs(os.path.dirname(os.path.abspath(args.png)), exist_ok=True)
     fig.savefig(args.png, dpi=120, facecolor="white")
