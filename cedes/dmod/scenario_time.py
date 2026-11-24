@@ -48,6 +48,15 @@ PF2_GAP_GAIN = 250.0
 # PF2 positive also raised kappa in the 50 s kicks. Added on top of the g1 term.
 PF2_KAPPA_GAIN = 400.0
 G1_HOLD_M = 0.2477
+# Descent only, and only while kappa is above 1.77. Chosen from the 90 s
+# checkpoint: CS3L reaches +2100 V once kappa is 0.01 above 1.77, and PF2
+# loses 1800 V/turn per unit of that excess. 100 s then sits near 1.79
+# instead of 1.84, and the 91 s minimum stays 1.665.
+CS3L_INDEX = 4
+CS3L_V_PER_TURN = 2100.0 / 554.0
+EOB_CS3L_SPAN = 0.01
+EOB_PF2_GAIN = 1800.0
+EOB_TRIM_S = 90.0
 # g4 at 47.192 s was 0.809 m. The dat-file reference is 0.23 m, and the
 # saturated shape loop walks the gap down toward that number. Hold the
 # reference at the operating point so that voltage is not spent on the walk.
@@ -196,6 +205,17 @@ def shape_voltage_trim(t_s, kappa, g1, v):
     v[PF2_INDEX] = _clip(
         float(v[PF2_INDEX]) + PF2_GAP_GAIN * (float(g1) - G1_HOLD_M) + PF2_KAPPA_GAIN * k_err,
         -PF2_V_PER_TURN, PF2_V_PER_TURN)
+    # After 90 s, if kappa has gone past 1.77, PF4 is already on its positive
+    # rail. CS3L and an extra negative PF2 are the coils that still move it
+    # back. This block is off through the flattop.
+    if t_s >= EOB_TRIM_S and float(kappa) > ELONG_REF_FLAT:
+        excess = float(kappa) - ELONG_REF_FLAT
+        v[CS3L_INDEX] = _clip(
+            CS3L_V_PER_TURN * min(1.0, excess / EOB_CS3L_SPAN),
+            -CS3L_V_PER_TURN, CS3L_V_PER_TURN)
+        v[PF2_INDEX] = _clip(
+            float(v[PF2_INDEX]) - EOB_PF2_GAIN * excess,
+            -PF2_V_PER_TURN, PF2_V_PER_TURN)
     return v
 
 
