@@ -47,6 +47,12 @@ PF4_KAPPA_GAIN = 2500.0
 PF2_GAP_GAIN = 250.0
 # PF2 positive also raised kappa in the 50 s kicks. Added on top of the g1 term.
 PF2_KAPPA_GAIN = 400.0
+# PF5 still has voltage left after PF4 has sat at -3150 V. Positive PF5
+# raises kappa (the 70 s kicks). 800 V/turn per unit of (1.77 - kappa)
+# held the 80–90 s scan near 1.75 without putting PF5 on its rail.
+PF5_INDEX = 9
+PF5_V_PER_TURN = 3150.0 / 216.8
+PF5_KAPPA_GAIN = 800.0
 G1_HOLD_M = 0.2477
 # Descent only, and only while kappa is above 1.77. Chosen from the 90 s
 # checkpoint: CS3L reaches +2100 V once kappa is 0.01 above 1.77, and PF2
@@ -193,18 +199,33 @@ def shape_voltage_trim(t_s, kappa, g1, v):
 
     ``v`` is the controller output in V per turn. The default burn time
     returns it unchanged. PF4 is driven negative when kappa is below 1.77.
-    PF2 is driven positive when g1 is above its 47.192 s value. Both are
-    clipped to the coil table so the request cannot exceed the supply.
+    Before 90 s it is not driven positive, because that request saturates
+    PF4 at +3150 V and kappa falls through 1.77. PF5 takes the remaining
+    elongation error while PF4 is on the negative rail. PF2 is driven
+    positive when g1 is above its 47.192 s value. Every request is clipped
+    to the coil table.
     """
     if not burn_scheduled() or t_s <= REFERENCE_BURN_S + 1.0e-4:
         return v
     k_err = ELONG_REF_FLAT - float(kappa)
-    v[PF4_INDEX] = _clip(
-        float(v[PF4_INDEX]) - PF4_KAPPA_GAIN * k_err,
-        -PF4_V_PER_TURN, PF4_V_PER_TURN)
+    # Positive PF4 lowers kappa. Before 90 s, adding it while kappa is still
+    # above 1.77 slams the coil to +3150 V and the elongation falls through
+    # the target, so that request is left with the shape loop. Below 1.77,
+    # and again after 90 s, PF4 is driven toward the rail that opposes the error.
+    if k_err >= 0.0 or t_s >= EOB_TRIM_S:
+        v[PF4_INDEX] = _clip(
+            float(v[PF4_INDEX]) - PF4_KAPPA_GAIN * k_err,
+            -PF4_V_PER_TURN, PF4_V_PER_TURN)
     v[PF2_INDEX] = _clip(
         float(v[PF2_INDEX]) + PF2_GAP_GAIN * (float(g1) - G1_HOLD_M) + PF2_KAPPA_GAIN * k_err,
         -PF2_V_PER_TURN, PF2_V_PER_TURN)
+    # PF4 is on -3150 V whenever kappa is a few hundredths below 1.77, and
+    # raising that gain does not move it further. PF5 is the coil that still
+    # has room and whose positive voltage raises kappa.
+    if k_err > 0.0:
+        v[PF5_INDEX] = _clip(
+            float(v[PF5_INDEX]) + PF5_KAPPA_GAIN * k_err,
+            -PF5_V_PER_TURN, PF5_V_PER_TURN)
     # After 90 s, if kappa has gone past 1.77, PF4 is already on its positive
     # rail. CS3L and an extra negative PF2 are the coils that still move it
     # back. This block is off through the flattop.
