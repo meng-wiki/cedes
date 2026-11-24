@@ -1,0 +1,17 @@
+{
+ "n": 133241,
+ "stop": "exception at tt=266482.0: NotImplementedError: mag_ax: axis jumped further than eu",
+ "wall_s": 5958.454695281107,
+ "latch_ms": 199999.999,
+ "tt_dw_final_ms": 199999.999,
+ "dtpl_term_l_s": 70.0,
+ "cip_end_kA": 1.5,
+ "burn_start_s": 200.0,
+ "t_end_ms": 266482.0,
+ "ip_A": 1208058.7316951535,
+ "rmin_m": 5.664203898934424,
+ "rmax_m": 6.730599294577658,
+ "kappa": 1.7804557561865497,
+ "zmag_m": -9.134732483255199e-16,
+ "out": "/tmp/cedes-100s/cedes/dmod/data/timing/cedes-dmod-200s.npz"
+}
