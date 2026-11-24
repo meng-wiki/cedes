@@ -16,20 +16,54 @@ from cedes.dmod.commons import _NP, decode, layouts
 
 
 class Block(dict):
+    """COMMON block. Reads go through the instance dict, which is this mapping.
+
+    Writes keep the original conversion: arrays are filled in place, scalars
+    are stored as ``type(current)(value)``. ``__getstate__`` stores a plain
+    dict so old and new pickles do not recurse through ``__dict__ is self``.
+    """
+
+    def __new__(cls, *args, **kwargs):
+        # Pickle restores a dict subclass with NEWOBJ + SETITEMS and does not
+        # call __init__. Bind the instance dict here so those objects, and
+        # objects built in the usual way, both read attributes from the mapping.
+        obj = dict.__new__(cls)
+        object.__setattr__(obj, "__dict__", obj)
+        return obj
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
     def __getattr__(self, k):
+        # An old pickle may have replaced __dict__ with a plain dict. The first
+        # missed lookup rebinds it; the value itself still lives in the mapping.
         try:
-            return self[k]
+            value = dict.__getitem__(self, k)
         except KeyError as e:
             raise AttributeError(k) from e
+        if object.__getattribute__(self, "__dict__") is not self:
+            object.__setattr__(self, "__dict__", self)
+        return value
 
     def __setattr__(self, k, v):
-        if k not in self:
-            raise AttributeError(f"no variable {k}")
-        cur = self[k]
+        if k == "__dict__":
+            object.__setattr__(self, "__dict__", v)
+            return
+        try:
+            cur = self[k]
+        except KeyError as e:
+            raise AttributeError(f"no variable {k}") from e
         if isinstance(cur, np.ndarray):
             cur[...] = v
         else:
             self[k] = type(cur)(v)
+
+    def __getstate__(self):
+        return dict(self)
+
+    def __setstate__(self, state):
+        self.update(state)
+        object.__setattr__(self, "__dict__", self)
 
 
 class DState:

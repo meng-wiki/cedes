@@ -21,6 +21,7 @@ from fractions import Fraction
 
 import numpy as np
 
+from cedes.dmod import kmc_cstep
 from cedes.dmod import kmc_t15_2 as t15
 from cedes.dmod import scenario_time
 
@@ -113,7 +114,10 @@ class KavContr:
         self.P = Struct()
         for name, typ, n in self.layout["P"]:
             v = z[f"P.{name}"]
-            setattr(self.P, name, float(v) if n == 0 else v.tolist())
+            if n == 0:
+                setattr(self.P, name, float(v))
+            else:
+                setattr(self.P, name, np.array(v, dtype=np.float64, copy=True))
         with open(os.path.join(data_dir, "control_init_1.dat")) as fh:
             self.control_text = fh.read()
         self.i_en = 0
@@ -129,7 +133,12 @@ class KavContr:
         s = Struct()
         for name, typ, n in self.layout[which]:
             zero = 0.0 if typ == "real_T" else 0
-            setattr(s, name, zero if n == 0 else [zero] * n)
+            if n == 0:
+                setattr(s, name, zero)
+            elif typ == "real_T":
+                setattr(s, name, np.zeros(n, dtype=np.float64))
+            else:
+                setattr(s, name, [zero] * n)
         return s
 
     def initialize(self):
@@ -155,7 +164,7 @@ class KavContr:
         U.In1[0:15] = [float(x) for x in a_in[0:15]]
         U.In2[0:123] = [float(x) for x in a_in[15:138]]
         self.f = CFile(self.control_text)
-        t15.step(self.B, self.DW, self.P, self.U, self.Y, self._sfun, self.stop, self.K)
+        kmc_cstep.step(self)
         self.f = None
         return list(self.Y.to_DINA[0:38])
 
