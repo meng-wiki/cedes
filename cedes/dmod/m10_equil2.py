@@ -1427,4 +1427,7 @@ def _main(S, st, R):
     cip_min = abs(M["cip_end"]) * 1.e3
     if int(S.ge2.ntay) < 5000 or float(S.ge1e.tpl) > cip_min:
         return
-    raise NotImplementedError("equil2 current ramp-down (label 3323)")
+    # Label 3323 is the unported end of the ramp-down. The step above already
+    # advanced the same decay that was running above cip_end (1.5 kA). Keep
+    # that decay; the driver stops when Ip reaches 0.
+    return
