@@ -92,8 +92,10 @@ def psi_tot(S, st):
     coef = float(S.fluxc7.coef)
     fl = _nb.cols(st["eq3"].fluxarr, npf)
     ves = _nb.cols(st["eq10"].vesarr, ncam)
-    ps_pf = fl @ S.pf1.pf[:npf]
-    ps0 = ps_pf + ves @ S.ves1.tcam[:ncam]
+    from cedes.dmod.jax_kernels import at
+
+    ps_pf = at(fl, S.pf1.pf[:npf])
+    ps0 = ps_pf + at(ves, S.ves1.tcam[:ncam])
     psext = ps0 * api
     S.eq1e.psext[:] = psext
     fj = S.v_jp.f_jp
@@ -590,10 +592,12 @@ def pl_out(S, st, f):
     defer = d is not None and d.get("on")
     if not defer:
         _pl_diag(S, st, fv, coef1)
+    from cedes.dmod.jax_kernels import at
+
     npf = int(S.pf1.npf)
-    S.pf7.plasma[:npf] = (fv @ _nb.cols(st["eq3"].fluxarr, npf)) * coef1
+    S.pf7.plasma[:npf] = at(fv, _nb.cols(st["eq3"].fluxarr, npf)) * coef1
     ncam = int(S.ves2.ncam)
-    S.ves1.psp[:ncam] = (fv @ _nb.cols(st["eq10"].vesarr, ncam)) * coef1
+    S.ves1.psp[:ncam] = at(fv, _nb.cols(st["eq10"].vesarr, ncam)) * coef1
     if defer:
         d["seq"] += 1
         fv_c = np.array(fv, dtype=np.float64, copy=True)
@@ -605,12 +609,14 @@ def pl_out(S, st, f):
 
 def _pl_diag(S, st, fv, coef1):
     """Loop and probe Green's products of ``pl_out`` (the two wide slices)."""
+    from cedes.dmod.jax_kernels import at
+
     kl = int(S.loop1.kloop)
     if kl > 0:
-        S.loop6.psloopp[:kl] = (fv @ _nb.cols(st["loop5"].pslgreen, kl)) * coef1
+        S.loop6.psloopp[:kl] = at(fv, _nb.cols(st["loop5"].pslgreen, kl)) * coef1
     kp = int(S.probe1.kprobe)
     if kp > 0:
-        S.probe5.bprobep[:kp] = (fv @ _nb.cols(st["probe4"].bprgreen, kp)) * coef1
+        S.probe5.bprobep[:kp] = at(fv, _nb.cols(st["probe4"].bprgreen, kp)) * coef1
 
 
 def lp_defer_begin(st):
@@ -889,7 +895,9 @@ def bound_pet(S, st):
     S.c_bound3.dgdn[:ib + 1] = d[:ib + 1]
     dg = (d[:nbnd] + d[1:nbnd + 1]) * 0.5
     S.c_bound3.dgdn[:nbnd] = dg
-    psib = dg @ gb
+    from cedes.dmod.jax_kernels import at
+
+    psib = at(dg, gb)
     S.c_bound3.psi_bound[:nbnd] = psib
     ui = S.c_pet2.ui
     k = 0

@@ -43,8 +43,10 @@ def psi_tot_br(S, st):
     npf, ncam = int(S.pf1.npf), int(S.ves2.ncam)
     api = 1.0 / (2.0 * float(S.ge1.pi))
     S.fluxc7.api = api
-    ps = _nb.cols(st["eq3"].fluxarr, npf) @ S.pf1.pf[:npf]
-    pscam = _nb.cols(st["eq10"].vesarr, ncam) @ S.ves1.tcam[:ncam]
+    from cedes.dmod.jax_kernels import at
+
+    ps = at(_nb.cols(st["eq3"].fluxarr, npf), S.pf1.pf[:npf])
+    pscam = at(_nb.cols(st["eq10"].vesarr, ncam), S.ves1.tcam[:ncam])
     S.eq1e.psext[:] = (ps + pscam) * api
 
 

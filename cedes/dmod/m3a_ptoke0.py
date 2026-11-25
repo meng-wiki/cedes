@@ -102,7 +102,9 @@ def ptoke0(S, st):
     pspl2[1:-1, 1:-1] = -out[1:-1, 1:-1]
 
     npf, ncam = int(S.pf1.npf), int(S.ves2.ncam)
-    ps0 = st["eq3"].fluxarr[:, :npf] @ S.pf1.pf[:npf] + st["eq10"].vesarr[:, :ncam] @ S.ves1.tcam[:ncam]
+    from cedes.dmod.jax_kernels import at
+
+    ps0 = at(st["eq3"].fluxarr[:, :npf], S.pf1.pf[:npf]) + at(st["eq10"].vesarr[:, :ncam], S.ves1.tcam[:ncam])
     S.eq1e.psext[:] = ps0 * float(S.fluxc7.api)
     psi = pspl2 + S.eq1e.psext.reshape(nr, nz)
     S.eq1.psi[...] = psi

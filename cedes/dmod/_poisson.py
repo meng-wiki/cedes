@@ -86,6 +86,10 @@ def _setup(R, Z):
 
 def solve_dirichlet(R, Z, sib, boundary):
     """Drop-in for ``dina_picard.solve_dirichlet``."""
+    from cedes.dmod.jax_kernels import enabled, solve_dirichlet as solve_jax
+
+    if enabled():
+        return solve_jax(R, Z, sib, boundary)
     ap, am, _api, ami, cp, inv = _setup(R, Z)
     boundary = np.asarray(boundary, dtype=np.float64)
     sib = np.asarray(sib, dtype=np.float64)

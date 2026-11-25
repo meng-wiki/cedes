@@ -56,7 +56,12 @@ def gen(S, use_jax=False):
     dpsp = S.gen4.psp_gen[:n] - S.gen4.psp_gen0[:n]
     u = np.zeros(n)
     u[ncam:ncam + npf] = S.cont1.vchopper[:npf] * 100.0 * tay
-    if use_jax and jax is not None:
+    from cedes.dmod.jax_kernels import enabled, seq_gemv
+
+    if enabled():
+        fu = seq_gemv(a, t0) - dpsp + u
+        t = seq_gemv(a1, fu)
+    elif use_jax and jax is not None:
         t = np.asarray(_solve_jax(a1, a, t0, dpsp, u))
     else:
         # gen.f's j-ascending sums: loopflux's vloop differences two nearly
