@@ -40,7 +40,7 @@ import dmod_run as D  # noqa: E402
 
 COLS = (
     "time_ms", "ip_A", "rmin_m", "rmax_m", "rmag_m", "zmag_m", "kappa",
-    "q0", "q95", "li", "wen2", "beta_p", "te0_eV", "ti0_eV",
+    "q0", "q95", "li", "wen2", "beta_p", "te0_eV", "ti0_eV", "ne0",
 )
 T_RESUME_MS = 20000.0
 T_FIRST_MS = 20002.0
@@ -66,6 +66,8 @@ def _sample(last, S):
         "beta_p": float(S.dfm12.betj),
         "te0_eV": float(S.en2.te0[0]),
         "ti0_eV": float(S.en2.tq0[0]),
+        # Same index as te0. ENERGY copies pne[0] from pne[1]. Unit is 1e19 m^-3.
+        "ne0": float(S.en1.pne[0]),
         "psloop": np.array(S.loop1.psloop[:24], dtype=np.float64, copy=True),
         "bprobe": np.array(S.probe1.bprobe[:48], dtype=np.float64, copy=True),
     }
