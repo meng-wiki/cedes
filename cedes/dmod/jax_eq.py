@@ -197,8 +197,16 @@ def build_static(S, st):
         "tpl_dir": jnp.float64(S.c_interface1.tpl_dir),
         "coef_efit": jnp.float64(S.efit4.coef_efit),
         "poa": jnp.asarray(np.asarray(S.ge3.a[: int(S.n_m.n)], np.float64)),
+        "ha": jnp.asarray(np.asarray(S.ge3.ha[: int(S.n_m.n)], np.float64)),
+        "ha2": jnp.asarray(np.asarray(S.ge3.ha2[: int(S.n_m.n)], np.float64)),
+        "ai": jnp.asarray(np.asarray(S.ge3.ai[: int(S.n_m.n)], np.float64)),
         "pf_turns": jnp.asarray(np.asarray(S.v_turn.pf_turns[:npf], np.float64)),
         "ncam_f": jnp.float64(ncam),
+        "sig0": jnp.float64(S.dfm1.sig0),
+        "eps0": jnp.float64(S.ge4.eps0),
+        "bt0": jnp.float64(S.dfm7.bt0),
+        "pi": jnp.float64(S.ge1.pi),
+        "next_step": jnp.float64(S.keys5.next),
     }
 
 
@@ -252,6 +260,31 @@ def pack_shot(S):
         "vchop": jnp.asarray(np.asarray(S.cont1.vchopper[:npf], np.float64)),
         "pom": jnp.asarray(np.asarray(S.fluxc2.pom[:m], np.float64)),
         "gaps": jnp.asarray(np.asarray(S.cont20.gaps[:6], np.float64)),
+        "ro": jnp.asarray(np.asarray(S.pol1.ro[:n, :m], np.float64)),
+        "f_s": jnp.asarray(np.asarray(S.dfm4.f[:n], np.float64)),
+        "psi8": jnp.asarray(np.asarray(S.dfm2.psi8[:n], np.float64)),
+        "c2": jnp.asarray(np.asarray(S.mid1.c2[:n], np.float64)),
+        "c3": jnp.asarray(np.asarray(S.mid1.c3[:n], np.float64)),
+        "dm0": jnp.asarray(np.asarray(S.dfm2.dm0[:n], np.float64)),
+        "dmn": jnp.asarray(np.asarray(S.dfm2.dmn[:n], np.float64)),
+        "dfmax": jnp.asarray(np.asarray(S.dfm3.dfmax[:n], np.float64)),
+        "dfmax0": jnp.asarray(np.asarray(S.dfm3.dfmax0[:n], np.float64)),
+        "pp": jnp.asarray(np.asarray(S.dfm4.pp[:n], np.float64)),
+        "pff": jnp.asarray(np.asarray(S.dfm4.pff[:n], np.float64)),
+        "te0": jnp.asarray(np.asarray(S.en2.te0[:n], np.float64)),
+        "tq0": jnp.asarray(np.asarray(S.en2.tq0[:n], np.float64)),
+        "pne": jnp.asarray(np.asarray(S.en1.pne[:n], np.float64)),
+        "zeff": jnp.asarray(np.asarray(S.ge6.zeff[:n], np.float64)),
+        "ajb": jnp.asarray(np.asarray(S.dfm8.ajb[:n], np.float64)),
+        "aj0": jnp.asarray(np.asarray(S.dfm9.aj0[:n], np.float64)),
+        "sigk": jnp.asarray(np.asarray(S.dfm8.sigk[:n], np.float64)),
+        "spo": jnp.asarray(np.asarray(S.mid2.spo[:n], np.float64)),
+        "vi": jnp.asarray(np.asarray(S.mid2.vi[:n], np.float64)),
+        "pll": jnp.float64(S.eq15.pll),
+        "fdd": jnp.float64(S.fluxc9.fdd),
+        "pll0": jnp.float64(S.eq15e.pll0),
+        "fdd0": jnp.float64(S.fluxc9.fdd0),
+        "tpl0": jnp.float64(S.eq15e.tpl0),
     }
 
 
@@ -312,16 +345,6 @@ def cur_dens(shot, static, pbound):
     tet = static["tetq"]
     cs, sn = jnp.cos(tet), jnp.sin(tet)
 
-    def radius(rad0, th_c, th_s):
-        """Nudge the previous boundary radius onto the pbound surface."""
-        def body(rad, _k):
-            p0 = boxd_one(psi, x, y, dx, dy, rmag + rad * th_c, zmag + rad * th_s)[0]
-            # A quarter-centimetre step toward the pbound value. Psi falls outward.
-            step = jnp.where(p0 > pbound, jnp.float64(0.25), jnp.float64(-0.25))
-            return rad + step, None
-        rad, _ = lax.scan(body, rad0, jnp.arange(4))
-        return rad
-
     def limiter_radius(th_c, th_s):
         """Distance from the axis to the limiter along one ray."""
         x1 = static["xu"][:-1]
@@ -333,15 +356,39 @@ def cur_dens(shot, static, pbound):
         t = ((x1 - rmag) * vy - (y1 - zmag) * vx) / safe
         u = (th_s * (x1 - rmag) - th_c * (y1 - zmag)) / safe
         hit = (jnp.abs(den) >= 1.0e-8) & (t > 1.0) & (u >= -1.0e-5) & (u <= 1.0 + 1.0e-5)
-        return jnp.min(jnp.where(hit, t, jnp.float64(1.0e6)))
+        return jnp.minimum(jnp.min(jnp.where(hit, t, jnp.float64(1.0e6))), jnp.float64(400.0))
 
-    rad = jnp.minimum(jax.vmap(radius)(shot["pom"], cs, sn), jax.vmap(limiter_radius)(cs, sn))
+    def radius(th_c, th_s, rad_lim):
+        """Binary search of the pbound level set, not past the limiter."""
+        def body(carry, _k):
+            lo, hi = carry
+            mid = 0.5 * (lo + hi)
+            p0 = boxd_one(psi, x, y, dx, dy, rmag + mid * th_c, zmag + mid * th_s)[0]
+            # Psi falls with radius. A value still above pbound is inside the surface.
+            lo2 = jnp.where(p0 > pbound, mid, lo)
+            hi2 = jnp.where(p0 > pbound, hi, mid)
+            return (lo2, hi2), None
+        (_lo, hi), _ = lax.scan(body, (jnp.float64(1.0), rad_lim), jnp.arange(20))
+        return hi
+
+    rad_lim = jax.vmap(limiter_radius)(cs, sn)
+    rad = jax.vmap(radius)(cs, sn, rad_lim)
+    # Close the angle table the way bound_coor copies the repeated end points.
+    rad = rad.at[0].set(rad[rad.shape[0] - 2]).at[-1].set(rad[1])
     xb = rmag + rad * cs
     yb = zmag + rad * sn
-    xleft = jnp.min(xb)
-    xright = jnp.max(xb)
     zmax = jnp.max(yb)
     zmin = jnp.min(yb)
+    # xleft is the leftmost vertical grid line the nodal pbound contour crosses
+    # inside the ray box. That is the curve ``sort`` keeps; bicubic on the
+    # midplane ray sits half a centimetre inboard of it.
+    col = psi - pbound
+    cross = col[:, :-1] * col[:, 1:] < 0.0
+    zc = y[:-1] + (y[1:] - y[:-1]) * (-col[:, :-1]) / (col[:, 1:] - col[:, :-1])
+    band = cross & (zc >= zmin - dy) & (zc <= zmax + dy)
+    xleft_n = jnp.min(jnp.where(jnp.any(band, axis=1), x, jnp.float64(1.0e9)))
+    xleft = jnp.where(xleft_n < 1.0e8, xleft_n, jnp.min(xb))
+    xright = jnp.max(xb)
     eu = 0.5 * (xright - xleft)
     elong = (0.5 * (zmax - zmin)) / jnp.maximum(eu, 1e-6)
     ppm = _ppm(shot["ppx"], static["poa"])
@@ -425,46 +472,86 @@ def gen(shot, static):
     }
 
 
-def picard_once(shot, static):
-    shot = psi_tot(shot, static)
-    psep = shot["pmag"]  # updated below from the boundary sample
-    # Separatrix: the maximum of psi along each ray, then the global max.
+def _segment_peak(psi, x, y, dx, dy, x0, y0, x1, y1):
+    """Highest bicubic psi on one limiter segment."""
+    t = jnp.linspace(0.0, 1.0, 64)
+    rr = x0 + t * (x1 - x0)
+    zz = y0 + t * (y1 - y0)
+    p = jax.vmap(lambda r, z: boxd_one(psi, x, y, dx, dy, r, z)[0])(rr, zz)
+    k = jnp.argmax(p)
+    return p[k], rr[k], zz[k]
+
+
+def limiter_psep(shot, static):
+    """psep on a limited discharge: the hottest point on the wall segment at the contact.
+
+    ``psi_b`` with ``ksepa = 0`` raises the separatrix to that wall value.
+    Searching the whole limiter, or walking off it with ``spoint``, moves Rmax
+    out to the far wall.
+    """
+    xu, yu = static["xu"], static["yu"]
+    d2 = (xu - shot["rsep"]) ** 2 + (yu - shot["zsep"]) ** 2
+    i0 = xu.shape[0] - 1 - jnp.argmin(jnp.flip(d2))
+    ia = jnp.clip(i0 - 1, 0, xu.shape[0] - 2)
+    ib = jnp.clip(i0, 0, xu.shape[0] - 2)
+    x, y = static["x"], static["y"]
+    dx, dy = static["dx"], static["dy"]
+    psi = shot["psi"]
+    p1, r1, z1 = _segment_peak(psi, x, y, dx, dy, xu[ia], yu[ia], xu[ia + 1], yu[ia + 1])
+    p2, r2, z2 = _segment_peak(psi, x, y, dx, dy, xu[ib], yu[ib], xu[ib + 1], yu[ib + 1])
+    use2 = p2 > p1
+    return jnp.where(use2, p2, p1), jnp.where(use2, r2, r1), jnp.where(use2, z2, z1)
+
+
+def _boundary_flux(shot, static):
+    """``pl_integ``: mean plasma and external flux on the boundary rays."""
     x, y = static["x"], static["y"]
     dx, dy = static["dx"], static["dy"]
     cs, sn = static["cosin"], static["sinus"]
-    # separatrix1 samples the previous boundary (pom) and keeps the highest psi.
-    rr_b = shot["rmag"] + shot["pom"] * cs
-    zz_b = shot["zmag"] + shot["pom"] * sn
-    bp = jax.vmap(lambda rr, zz: boxd_one(shot["psi"], x, y, dx, dy, rr, zz)[0])(rr_b, zz_b)
-    k = jnp.argmax(bp)
-    psep = bp[k]
-    rsep, zsep = rr_b[k], zz_b[k]
-    # Limited discharge: keep this boundary sample. spoint walks off the
-    # limiter contact into a nearby critical point.
+    sl = slice(1, cs.shape[0] - 1)
+    xb = shot["rmag"] + shot["pom"][sl] * cs[sl]
+    yb = shot["zmag"] + shot["pom"][sl] * sn[sl]
+    sample = lambda field, rr, zz: boxd_one(field, x, y, dx, dy, rr, zz)[0]
+    fpl = jnp.mean(jax.vmap(lambda r, z: sample(shot["pspl"], r, z))(xb, yb))
+    pse = shot["psext"].reshape(shot["psi"].shape)
+    fext = jnp.mean(jax.vmap(lambda r, z: sample(pse, r, z))(xb, yb))
+    pll = fpl * (2.0 * PI) / shot["tpl"]
+    fdd = (2.0 * PI) * fext
+    return pll, fdd
+
+
+def picard_once(shot, static):
+    shot = psi_tot(shot, static)
+    psep, rsep, zsep = limiter_psep(shot, static)
     shot = {**shot, "psep": psep, "rsep": rsep, "zsep": zsep}
     pbound = psep + static["e_sep"] * (shot["pmag"] - psep)
     pspl_old = shot["pspl"]
     shot, al1, f = cur_dens(shot, static, pbound)
+    pll, fdd = _boundary_flux(shot, static)
+    shot = {**shot, "pll": pll, "fdd": fdd}
+    psi_map = shot["psi"]
     shot = pl_out_currents(shot, static, f, al1)
     shot, errm = g_calc_psi_pl(shot, static, al1, f)
-    # Under-relax the plasma flux, then put the external field back, as ptoke1 does.
+    # Under-relax the plasma flux. The map and the next pass read the
+    # pre-update psi, which is what ptoke1 restores from psi_g.
     pspl = 0.5 * (pspl_old + shot["pspl"])
-    shot = {**shot, "pspl": pspl, "psi_g": shot["psi"]}
+    shot = {**shot, "pspl": pspl, "psi": psi_map, "psi_g": psi_map}
     return shot, errm
 
 
 def picard(shot, static):
     def cond(carry):
         _shot, errm, it, eps = carry
-        return (it < 12) & ((it < 1) | (errm > eps))
+        # eps doubles after the 6th pass, and again after every later pass.
+        # The pass that just finished is still judged with the old tolerance.
+        grown = eps * jnp.where(it > 6, jnp.float64(2.0) ** jnp.float64(it - 6), jnp.float64(1.0))
+        return (it < 12) & ((it < 4) | (errm > grown))
 
     def body(carry):
         shot, _errm, it, eps = carry
         shot, errm = picard_once(shot, static)
         shot = gen(shot, static)
-        it = it + 1
-        eps = jnp.where(it > 5, eps * 2.0, eps)
-        return shot, errm, it, eps
+        return shot, errm, it + 1, eps
 
     shot, errm, it, _eps = lax.while_loop(
         cond, body, (shot, jnp.float64(1.0), jnp.int32(0), static["eps20"])
@@ -473,27 +560,50 @@ def picard(shot, static):
 
 
 def transport_ip(shot, static):
-    """Plasma current after the ray map.
-
-    ``tpl_cal`` replaces ``tpl`` only once ``ntay`` is past ``keys5.next``.
-    On this shot that is the second free-boundary step. Until the diffusion
-    profile is carried on device, the ramp current is kept: the first free
-    step matches the CPU current, and later steps are checked against it.
-    """
-    del static
-    return shot
+    """``map_ps`` geometry, ``transf_b_tor`` (c2) and ``tpl_cal`` (psi8, Ip)."""
+    from cedes.dmod.jax_surf import step_profiles
+    return step_profiles(shot, static)
 
 
 def advance(shot):
+    """Clock, and the copies ``time_step`` makes for the next diffusion step."""
     return {**shot, "tt": shot["tt"] + shot["tay"], "ntay": shot["ntay"] + 1.0,
-            "t_gen0": shot["t_gen"], "psp0": shot["psp"]}
+            "t_gen0": shot["t_gen"], "psp0": shot["psp"],
+            "dmn": shot["dm0"], "dfmax0": shot["dfmax"],
+            "pll0": shot["pll"], "fdd0": shot["fdd"], "tpl0": shot["tpl"]}
 
 
 def equilibrium_step(shot, static, vchop):
-    """Picard, separatrix, a ray sample of the boundary, transport Ip, circuit."""
+    """Picard, the pbound contour, then c2·psi8.
+
+    When the edge current moves by more than 1e-3, the free-boundary loop
+    rebuilds p' and ff' and takes another Picard pass, as ``equil`` does.
+    """
+    from cedes.dmod.jax_surf import ppx_from_profiles
+
+    def once(shot):
+        tpl_in = shot["tpl"]
+        shot = ppx_from_profiles(shot, static)
+        shot, _errm, _nit = picard(shot, static)
+        # The Picard pass scales the profiles but does not own tpl.
+        shot = {**shot, "tpl": tpl_in}
+        shot = transport_ip(shot, static)
+        rel = jnp.abs(shot["tpl"] - tpl_in) / jnp.maximum(jnp.abs(shot["tpl"]), jnp.float64(1.0e-6))
+        return shot, rel
+
+    def cond(carry):
+        _shot, it, rel = carry
+        return (it < 6) & ((it < 1) | (rel > 1.0e-3))
+
+    def body(carry):
+        shot, it, _rel = carry
+        shot, rel = once(shot)
+        return shot, it + 1, rel
+
     shot = {**shot, "vchop": vchop}
-    shot, _errm, _it = picard(shot, static)
-    shot = transport_ip(shot, static)
+    shot, _it, _rel = lax.while_loop(
+        cond, body, (shot, jnp.int32(0), jnp.float64(1.0))
+    )
     return advance(shot)
 
 
