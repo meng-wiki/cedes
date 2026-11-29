@@ -179,6 +179,8 @@ def build_static(S, st):
     return {
         "x": x, "y": y,
         "dx": jnp.float64(S.eq1.dx), "dy": jnp.float64(S.eq1.dy),
+        "dz_bun": jnp.float64(S.bunemn.dz),
+        "green_b": jnp.asarray(np.asarray(_green_b(S, st), np.float64)),
         "ap": jnp.asarray(ap), "am": jnp.asarray(am),
         "cp": jnp.asarray(cp), "inv": jnp.asarray(inv), "ami": jnp.asarray(ami),
         "flux": jnp.asarray(np.ascontiguousarray(st["eq3"].fluxarr[:, :npf], np.float64)),
@@ -424,12 +426,60 @@ def cur_dens(shot, static, pbound):
     }, al1, f
 
 
+def _green_b(S, st):
+    """``bndmat_c`` matrix. Mesh-only, so it is built once with the other static arrays."""
+    from cedes.dmod.m3_ptoke1 import green_b
+
+    return green_b(S, st)
+
+
+def _edge_from_current(static, al1, f):
+    """``g_calc`` + ``bound_pet`` + ``b_temp``: Dirichlet data on the mesh edge.
+
+    ``g_calc`` solves with a zero edge. ``bound_pet`` turns the first interior
+    ring into a boundary integral, and ``b_temp`` writes that value onto
+    ``pspl`` before ``psi_pl``. Without it the first Picard pass leaves the
+    boundary plasma flux about 2% low, and the 1/2 mix keeps the deficit.
+    """
+    x = static["x"]
+    nr, nz = x.shape[0], static["y"].shape[0]
+    dr = static["dx"]
+    dz = static["dz_bun"]
+    work = -f.reshape(nr, nz) * al1 * x[:, None]
+    sib = jnp.zeros((nr, nz), dtype=jnp.float64)
+    sib = sib.at[1:-1, 1:-1].set(0.5 * work[1:-1, 1:-1] * dz ** 2)
+    g = -_buneto(static, sib)
+    z = jnp.zeros((1,), dtype=jnp.float64)
+    d_bot = g[1:nr - 1, 1] / (dz * x[1:nr - 1])
+    d_right = g[nr - 2, 1:nz - 1] / (dr * (0.5 * (x[nr - 1] + x[nr - 2])))
+    itop = jnp.arange(nr - 2, 0, -1)
+    d_top = g[itop, nz - 2] / (dz * x[itop])
+    jleft = jnp.arange(nz - 2, 0, -1)
+    d_left = g[1, jleft] / (dr * (0.5 * (x[0] + x[1])))
+    d = jnp.concatenate([z, d_bot, z, d_right, z, d_top, z, d_left, z])
+    dg = 0.5 * (d[:-1] + d[1:])
+    # ``at(dg, green_b)`` is the row-vector product ``dg @ green_b``.
+    psib = static["green_b"].T @ dg
+    ui = jnp.zeros((nr, nz), dtype=jnp.float64)
+    ui = ui.at[:, 0].set(psib[:nr])
+    k = nr
+    ui = ui.at[nr - 1, 1:].set(psib[k:k + nz - 1])
+    k = k + nz - 1
+    ui = ui.at[jnp.arange(nr - 2, -1, -1), nz - 1].set(psib[k:k + nr - 1])
+    k = k + nr - 1
+    ui = ui.at[0, jnp.arange(nz - 2, 0, -1)].set(psib[k:k + nz - 2])
+    return ui
+
+
 def g_calc_psi_pl(shot, static, al1, f):
     x = static["x"]
     nr, nz = shot["psi"].shape
     dz = static["dy"]
-    work = -f.reshape(nr, nz) * al1 * x[:, None]
+    ui = _edge_from_current(static, al1, f)
     p2 = shot["pspl"]
+    p2 = p2.at[:, 0].set(ui[:, 0]).at[:, -1].set(ui[:, -1])
+    p2 = p2.at[0, :].set(ui[0, :]).at[-1, :].set(ui[-1, :])
+    work = -f.reshape(nr, nz) * al1 * x[:, None]
     sib = jnp.zeros((nr, nz), dtype=jnp.float64)
     sib = sib.at[:, 0].set(-p2[:, 0]).at[:, -1].set(-p2[:, -1])
     sib = sib.at[0, :].set(-p2[0, :]).at[-1, :].set(-p2[-1, :])
