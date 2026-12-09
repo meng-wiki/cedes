@@ -9,7 +9,7 @@ import pytest
 
 from cedes.config import Config
 from cedes.coupling.ip_fit import (
-    area_fraction, fit_spec, poloidal_area, uniform_enclosed, uniform_source,
+    FitState, area_fraction, fit_spec, fit_update, fitted_ni, poloidal_area, uniform_enclosed, uniform_source,
 )
 from cedes.transport.ni_current import NIParams
 
@@ -46,7 +46,61 @@ def test_fit_spec_eccd_defaults():
     cfg = Config(raw={"ip_fit": {"scalar": "eccd", "tau_ms": 5}}, root=Path("."))
     sp = fit_spec(cfg, 600.0)
     assert sp.scalar == "eccd" and sp.lo == 0.0 and sp.hi == 1.0 and sp.x_init == 0.0
-    assert sp.sigma_base == 1.0
+    assert sp.sigma_base == 1.0 and sp.profile == "uniform"
+
+
+def test_eccd_refuses_a_negative_floor():
+    raw = {"ip_fit": {"scalar": "eccd", "min": -0.1, "max": 1.0}}
+    with pytest.raises(ValueError, match="min must be"):
+        fit_spec(Config(raw=raw, root=Path(".")), 0.0)
+
+
+def test_by_scalar_overrides_flat_limits():
+    raw = {"ip_fit": {
+        "scalar": "eccd", "min": 0.3, "max": 4.0, "rate_per_ms": 0.3, "tau_ms": 10,
+        "by_scalar": {
+            "eccd": {"tau_ms": 5, "rate_per_ms": 0.02, "min": 0.0, "max": 1.0},
+            "sigma_corr": {"tau_ms": 5, "rate_per_ms": 0.3, "min": 0.3, "max": 4.0},
+        },
+    }}
+    sp = fit_spec(Config(raw=raw, root=Path(".")), 0.0)
+    assert sp.lo == 0.0 and sp.hi == 1.0 and sp.rate_per_ms == pytest.approx(0.02)
+    assert sp.ti_ms == pytest.approx(20.0)
+    sig = fit_spec(Config(raw={**raw, "ip_fit": {**raw["ip_fit"], "scalar": "sigma_corr"}}, root=Path(".")), 0.0)
+    assert sig.lo == pytest.approx(0.3) and sig.hi == pytest.approx(4.0)
+    assert sig.rate_per_ms == pytest.approx(0.3)
+
+
+def test_gauss_profile_conserves_current_on_both_arrays():
+    cfg = Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "gauss",
+                                 "ni_rho0": 0.25, "ni_width": 0.30}}, root=Path("."))
+    sp = fit_spec(cfg, 0.0)
+    assert sp.profile == "gauss" and sp.rho0 == pytest.approx(0.25) and sp.width == pytest.approx(0.30)
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 3.0e4
+    enc, src = fitted_ni(sp, rho, F, V, R, I)
+    assert enc[-1] == pytest.approx(I)
+    assert float(np.sum(src * F)) == pytest.approx(I)
+    with pytest.raises(ValueError, match="eccd_profile"):
+        fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "area"}}, root=Path(".")), 0.0)
+
+
+def test_ecrh_gate_ramps_down_instead_of_clearing():
+    from types import SimpleNamespace
+    from cedes.coupling.step import _ecrh_gate
+    t = np.arange(0.0, 100.0, 1.0)
+    uk = np.zeros((t.size, 4))
+    ua = np.zeros((t.size, 4))
+    e = SimpleNamespace(t_ms=t, ecrh_uk=uk, ecrh_ua=ua)
+    spec = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "ecrh_channels": [0, 3],
+                                           "rate_per_ms": 0.02, "max": 1.0}}, root=Path(".")), 0.0)
+    gated = _ecrh_gate(spec, e, 70.0)
+    assert gated.hi == 0.0 and gated.rate_per_ms == pytest.approx(spec.rate_per_ms)
+    st = FitState(0.40, 0.0)
+    nxt = fit_update(gated, st, 1.0, 1.0)
+    assert nxt.x == pytest.approx(0.40 - spec.rate_per_ms)
+    assert nxt.x > 0.0
 
 
 def test_ecrh_gate():
@@ -78,6 +132,60 @@ def test_ts_drop_window_bridges_linearly(tmp_path):
     assert np.isnan(s.Te_eV[2]) and np.all(np.isfinite(s.ne))
     assert sample_ts(s, 550.0)["Te_eV"] == pytest.approx(400.0, rel=0.05)
     assert sample_ts(load_ts(str(p), 1), 550.0)["Te_eV"] < 200.0
+
+
+def test_sigma_profile_matches_uniform_when_sigma_is_constant_and_conserves_current():
+    from cedes.coupling.ip_fit import sigma_enclosed, sigma_source
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 4.0e4
+    sigma = np.full(rho.size, 1.7e6)
+    assert np.allclose(sigma_enclosed(rho, V, R, sigma, I), uniform_enclosed(rho, V, R, I), rtol=1e-12, atol=0.0)
+    assert np.allclose(sigma_source(rho, F, V, R, sigma, I), uniform_source(rho, F, V, R, I), rtol=1e-12, atol=0.0)
+    sigma = np.linspace(3.0, 0.2, rho.size)
+    enc, src = sigma_enclosed(rho, V, R, sigma, I), sigma_source(rho, F, V, R, sigma, I)
+    assert enc[-1] == pytest.approx(I)
+    assert float(np.sum(src * F)) == pytest.approx(I)
+    sp = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "sigma"}}, root=Path(".")), 0.0)
+    assert sp.profile == "sigma"
+    got_enc, got_src = fitted_ni(sp, rho, F, V, R, I, sigma=sigma)
+    assert got_enc[-1] == pytest.approx(I) and float(np.sum(got_src * F)) == pytest.approx(I)
+    with pytest.raises(ValueError, match="sigma"):
+        fitted_ni(sp, rho, F, V, R, I)
+    with pytest.raises(ValueError, match="eccd_profile"):
+        fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "area"}}, root=Path(".")), 0.0)
+
+
+def test_current_profile_matches_uniform_on_an_area_shape_and_drops_negative_increments():
+    from cedes.coupling.ip_fit import shaped_enclosed, shaped_source
+    rho, V, R, _ = _circle()
+    F = np.linspace(0.6, 0.55, rho.size)
+    I = 4.0e4
+    enc_shape = I * area_fraction(V, R)
+    assert np.allclose(shaped_enclosed(enc_shape, I), uniform_enclosed(rho, V, R, I), rtol=1e-12, atol=1e-12)
+    assert np.allclose(shaped_source(rho, F, enc_shape, I), uniform_source(rho, F, V, R, I), rtol=1e-12, atol=1e-12)
+    dipped = enc_shape.copy()
+    dipped[25] = dipped[10]
+    got = shaped_enclosed(dipped, I)
+    assert np.all(np.diff(got) >= -1e-9)
+    assert got[-1] == pytest.approx(I)
+    sp = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "eccd_profile": "current"}}, root=Path(".")), 0.0)
+    assert sp.profile == "current"
+    enc, src = fitted_ni(sp, rho, F, V, R, I, enc_shape=enc_shape)
+    assert enc[-1] == pytest.approx(I) and float(np.sum(src * F)) == pytest.approx(I)
+    with pytest.raises(ValueError, match="current"):
+        fitted_ni(sp, rho, F, V, R, I)
+
+
+def test_empty_ecrh_channels_do_not_gate():
+    from types import SimpleNamespace
+    from cedes.coupling.step import _ecrh_gate
+    t = np.arange(0.0, 100.0, 1.0)
+    e = SimpleNamespace(t_ms=t, ecrh_uk=np.zeros((t.size, 4)), ecrh_ua=np.zeros((t.size, 4)))
+    spec = fit_spec(Config(raw={"ip_fit": {"scalar": "eccd", "ecrh_channels": [],
+                                           "max": 1.0}}, root=Path(".")), 0.0)
+    gated = _ecrh_gate(spec, e, 70.0)
+    assert gated.hi == spec.hi and gated.ecrh_channels == ()
 
 
 def test_ni_params_apply_flag():

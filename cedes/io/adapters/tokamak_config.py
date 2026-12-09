@@ -9,9 +9,11 @@ import numpy as np
 from cedes.machine.schema import (
     Circuit,
     Coil,
+    FluxLoop,
     GridSpec,
     Limiter,
     MachineDescription,
+    MagneticProbe,
     PassiveElement,
     filamentize_rectangle,
 )
@@ -25,7 +27,7 @@ def _next(lines: list[str], i: int) -> tuple[int, str]:
     return i + 1, lines[i].strip()
 
 
-def parse_gridrange(path: Path) -> GridSpec:
+def parse_gridrange(path: Path, nR: int = 65, nZ: int = 129) -> GridSpec:
     vals = [float(x) for x in Path(path).read_text().split() if x.strip()]
     if len(vals) >= 6:
         zmin, zmax, rmin, rmax = vals[2], vals[3], vals[4], vals[5]
@@ -33,10 +35,11 @@ def parse_gridrange(path: Path) -> GridSpec:
         zmin, zmax, rmin, rmax = vals[0], vals[1], vals[2], vals[3]
     else:
         raise ValueError(f"unrecognised grid file: {path}")
-    return GridSpec(Rmin=rmin, Rmax=rmax, Zmin=zmin, Zmax=zmax, nR=65, nZ=129)
+    return GridSpec(Rmin=rmin, Rmax=rmax, Zmin=zmin, Zmax=zmax, nR=int(nR), nZ=int(nZ))
 
 
-def load_machine(tokamak_config: str | Path, gridrange: str | Path | None = None) -> MachineDescription:
+def load_machine(tokamak_config: str | Path, gridrange: str | Path | None = None,
+                 nR: int = 65, nZ: int = 129) -> MachineDescription:
     path = Path(tokamak_config)
     lines = path.read_text().splitlines()
     i = 0
@@ -44,7 +47,10 @@ def load_machine(tokamak_config: str | Path, gridrange: str | Path | None = None
     circuits_res: list[float] = []
     passives: list[PassiveElement] = []
     limiter: list[tuple[float, float]] = []
-    grid = GridSpec()
+    loops: list[FluxLoop] = []
+    probes: list[MagneticProbe] = []
+    probe_segments = 1
+    grid = GridSpec(nR=int(nR), nZ=int(nZ))
 
     while i < len(lines):
         raw = lines[i].strip()
@@ -111,15 +117,28 @@ def load_machine(tokamak_config: str | Path, gridrange: str | Path | None = None
             r1, r2 = [float(x) for x in line.split()[:2]]
             i, line = _next(lines, i)
             z1, z2 = [float(x) for x in line.split()[:2]]
-            grid = GridSpec(Rmin=r1, Rmax=r2, Zmin=z1, Zmax=z2, nR=65, nZ=129)
-        elif key.startswith("loops") or key.startswith("probes"):
+            grid = GridSpec(Rmin=r1, Rmax=r2, Zmin=z1, Zmax=z2, nR=int(nR), nZ=int(nZ))
+        elif key.startswith("loops"):
             i, line = _next(lines, i)
-            n_skip = int(line.split()[0])
-            for _ in range(n_skip):
-                i, _line = _next(lines, i)
+            n_loop = int(line.split()[0])
+            for _ in range(n_loop):
+                i, line = _next(lines, i)
+                r, z = [float(x) for x in line.split()[:2]]
+                loops.append(FluxLoop(R=r, Z=z))
+        elif key.startswith("probes"):
+            i, line = _next(lines, i)
+            parts = line.split()
+            n_probe = int(parts[0])
+            probe_segments = int(parts[1]) if len(parts) > 1 else 1
+            for _ in range(n_probe):
+                i, line = _next(lines, i)
+                r, z, ang, length = [float(x) for x in line.split()[:4]]
+                probes.append(MagneticProbe(
+                    R=r, Z=z, angle=ang, length=length, n_segments=probe_segments,
+                ))
 
     if gridrange is not None:
-        grid = parse_gridrange(Path(gridrange))
+        grid = parse_gridrange(Path(gridrange), nR=nR, nZ=nZ)
 
     n_circ = max(len(circuits_res), max((c.circuit for c in coils), default=0))
     while len(circuits_res) < n_circ:
@@ -139,4 +158,7 @@ def load_machine(tokamak_config: str | Path, gridrange: str | Path | None = None
             Z=np.asarray([p[1] for p in limiter], dtype=np.float64),
         ),
         grid=grid,
+        loops=loops,
+        probes=probes,
+        probe_segments=int(probe_segments),
     )

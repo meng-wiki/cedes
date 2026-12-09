@@ -77,6 +77,35 @@ def _bisect(psi, R, Z, R_A, Z_A, ct, st, r_hi, target, psi_A, psi_B, r_lo=0.0, r
     return r
 
 
+def _bisect_counted(psi, R, Z, R_A, Z_A, ct, st, r_hi, target, psi_A, psi_B, r_lo=0.0, r0=None):
+    """Same safeguarded Newton as ``_bisect``, returning the while_loop counter."""
+    den = jnp.where(jnp.abs(psi_B - psi_A) < 1e-30, 1e-30, psi_B - psi_A)
+    lo0 = jnp.asarray(r_lo, dtype=jnp.float64)
+    hi0 = jnp.asarray(r_hi, dtype=jnp.float64)
+    r_start = 0.5 * (lo0 + hi0) if r0 is None else jnp.clip(r0, lo0, hi0)
+
+    def cond(s):
+        _r, _lo, _hi, step, it = s
+        return (it < N_BISECT) & (step > R_TOL) & (jnp.abs(target) > 1e-6)
+
+    def body(s):
+        r, lo, hi, _step, it = s
+        p, pR, pZ = sample(psi, R, Z, R_A + r * ct, Z_A + r * st)
+        val = (p - psi_A) / den
+        slope = (pR * ct + pZ * st) / den
+        below = jnp.abs(val) < jnp.abs(target)
+        lo = jnp.where(below, r, lo)
+        hi = jnp.where(below, hi, r)
+        r_n = r - (val - target) / jnp.where(jnp.abs(slope) < 1e-30, 1e-30, slope)
+        ok = (r_n >= lo) & (r_n <= hi) & jnp.isfinite(r_n)
+        r_n = jnp.where(ok, r_n, 0.5 * (lo + hi))
+        return r_n, lo, hi, jnp.abs(r_n - r), it + 1
+
+    _r, _lo, _hi, _step, it = lax.while_loop(
+        cond, body, (r_start, lo0, hi0, jnp.asarray(jnp.inf), jnp.int32(0)))
+    return it
+
+
 def _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, target, psi_A, psi_B):
     """Bracket of the first point along the ray where ψ_N reaches ``target``.
 
@@ -135,6 +164,33 @@ def flux_surfaces(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted):
     # every interpolation of the march.
     R_s, Z_s = vmap(one_theta)(_COS, _SIN)
     return R_s.T, Z_s.T, s, psiN
+
+
+def flux_newton_counts(psi, R, Z, R_A, Z_A, psi_A, psi_B, diverted):
+    """Newton iteration counts inside ``flux_surfaces``.
+
+    Returns ``(inner, edge)`` with shapes ``(N_S, N_THETA)`` and ``(N_THETA,)``.
+    The radius update is the same safeguarded Newton; only the counter is kept.
+    """
+    s = jnp.linspace(0.0, 1.0, N_S)
+    edge = jnp.where(diverted, 0.995, 1.0)
+    psiN = s ** 2 * edge
+
+    def one_theta(ct, st):
+        r_box = _rmax(R_A, Z_A, ct, st, R, Z)
+        lo, hi, r_m, v_m = _first_crossing(psi, R, Z, R_A, Z_A, ct, st, r_box, edge, psi_A, psi_B)
+        r_b = _bisect(psi, R, Z, R_A, Z_A, ct, st, hi, edge, psi_A, psi_B, r_lo=lo)
+        it_edge = _bisect_counted(psi, R, Z, R_A, Z_A, ct, st, hi, edge, psi_A, psi_B, r_lo=lo)
+
+        def one_s(pN):
+            lo_s, hi_s, guess = _march_guess(r_m, v_m, r_b, edge, pN)
+            return _bisect_counted(
+                psi, R, Z, R_A, Z_A, ct, st, hi_s, pN, psi_A, psi_B, r_lo=lo_s, r0=guess)
+
+        return vmap(one_s)(psiN), it_edge
+
+    inner, edge_it = vmap(one_theta)(_COS, _SIN)
+    return inner.T, edge_it
 
 
 def _lagrange0(y1, y2, y3, x1, x2, x3):

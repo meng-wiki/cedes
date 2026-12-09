@@ -106,6 +106,14 @@ def test_predictive_step_independent_of_measured_ip(tmp_path):
         advance(state, b["tables"], b["solver"], without_ip(raw), b["ts"], cfg_i, b["R_phys"], 1.0)
 
 
+def test_predictive_linear_breakdown_needs_a_target():
+    from cedes.config import Config
+    from cedes.startup import rampup as ru
+    cfg = Config.load(ROOT / "configs/14795.yaml", ["mode=predictive"])
+    with pytest.raises(ValueError, match="target_A"):
+        ru.run(cfg, 530.0, None, verbose=False)
+
+
 def test_calibration_sign_constraint_and_group_cv():
     from cedes.calibrate import _cv, _fit
     rng = np.random.default_rng(2)

@@ -109,12 +109,56 @@ def test_coupled_circuits_reduce_to_phase_a_and_are_linear(machine_tables):
     assert (a.I_pass[-1] - ref[-1, N_CIRC:]).sum() < 0
 
 
+def test_linear_sign_follows_ip_exp(monkeypatch):
+    """Ip_override leaves sign_ip at +1. The linear driver must replace it with IP_EXP's sign."""
+    t = np.linspace(400.0, 520.0, 121)
+
+    def fake(tables, experiment, R_e, sensor, t0, t1, dt, t_bd, Ip_override=None, **kw):
+        n = int(round((t1 - t0) / dt)) + 1
+        tt = t0 + dt * np.arange(n)
+        Ip = np.zeros(n) if Ip_override is None else np.asarray(Ip_override, dtype=np.float64)
+        return zd.PhaseBResult(tt, np.zeros((n, 1)), Ip, np.full(n, 0.6), np.zeros(n), 0.2 * Ip - 500.0,
+                               {"sign_ip": 1.0, "iterations": [], "t_bd_ms": float(t_bd)})
+
+    monkeypatch.setattr(zd, "coupled_circuits", fake)
+    exp = SimpleNamespace(t_ms=t, Ip=np.full(t.shape, -8.0e4))
+    pb = zd.coupled_circuits_linear(None, exp, None, None, 400.0, 520.0, 1.0, 500.0, 520.0, 0.0,
+                                    {"smooth_ms": 3.0, "subtract_pickup": True})
+    i0, i1 = pb.at(500.0), pb.at(520.0)
+    assert pb.Ip[i0] == pytest.approx(0.0)
+    assert pb.Ip[i1] == pytest.approx(pb.meta["I_target_A"])
+    assert np.max(np.abs(np.diff(pb.Ip[i0:i1 + 1], n=2))) < 1e-6
+    assert abs(pb.meta["I_bar_exp_A"] - pb.meta["I_target_A"] - pb.pickup[i1]) < 1.0
+    assert pb.meta["sign_ip"] == -1.0
+    assert pb.meta["sign_ip"] * pb.meta["I_target_A"] > 0.0
+
+
+def test_linear_breakdown_on_a_shot(machine_tables):
+    _, tables = machine_tables
+    e = _exp(14795)
+    R_e = conductor_resistance(tables.R_e, e.turns, N_CIRC)
+    s = global_k_sensor(180, 0.1)
+    pb = zd.coupled_circuits_linear(
+        tables, e, R_e, s, 400.0, 520.0, 1.0, 500.0, 520.0, 0.0,
+        {"quantity": "IP_EXP", "smooth_ms": 3.0, "subtract_pickup": True}, kind="disk", radius=0.25)
+    i0, i1 = pb.at(500.0), pb.at(520.0)
+    assert pb.Ip[i0] == pytest.approx(0.0)
+    assert pb.Ip[i1] == pytest.approx(pb.meta["I_target_A"])
+    assert np.max(np.abs(np.diff(pb.Ip[i0:i1 + 1], n=2))) < 1e-4
+    assert abs(pb.meta["I_bar_exp_A"] - pb.meta["I_target_A"] - pb.pickup[i1]) < 1.0
+    ip = np.asarray(e.Ip)
+    sign = float(np.sign(ip[int(np.argmax(np.abs(ip)))]) or 1.0)
+    assert pb.meta["sign_ip"] == sign and sign * pb.meta["I_target_A"] > 0.0
+    assert pb.meta["ip_mode"] == "linear"
+
+
 @pytest.mark.parametrize("shot", SHOTS)
 def test_phase_b_regression(shot):
     from cedes.startup.__main__ import run
-    out = run(Config.load(ROOT / f"configs/{shot}.yaml", []))
+    out = run(Config.load(ROOT / f"configs/{shot}.yaml", ["startup.phase_b.ip.mode=measured"]))
     b = out["summary"]["phase_b"]
     pb = out["phase_b"]
+    assert b["ip_mode"] == "measured"
     assert b["t_bd_ms"] == pytest.approx(302.5, abs=1.0)
     assert b["iterations"][-1] < 1.0
     assert 50e3 < b["ip_plasma_A"] < 75e3

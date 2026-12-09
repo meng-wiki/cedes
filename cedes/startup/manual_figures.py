@@ -54,9 +54,17 @@ def ip_figure(df, pb, s, exp, base, path, t_range, base_label):
     plt = _style()
     fig, (ax, bx) = plt.subplots(2, 1, figsize=(10, 8), sharex=True, gridspec_kw={"height_ratios": [3, 1.3]})
     te = (exp.t_ms >= t_range[0]) & (exp.t_ms <= t_range[1])
+    bd = (s.get("handover") or {}).get("breakdown") or {}
+    linear = bd.get("ip_mode") == "linear"
     ax.plot(exp.t_ms[te], exp.Ip[te] / 1e3, "k", lw=2.2, label="IP_EXP (experiment)")
     if pb is not None:
-        ax.plot(pb.t_ms, (pb.Ip + pb.pickup) / 1e3, color=RUN_C, lw=1.8, ls="--", label="breakdown: Ip + pickup")
+        ramp_label = ("击穿段合成电流 Ip+P（线性规定，只在 520 ms 对齐实验）" if linear
+                      else "breakdown: Ip + pickup")
+        ax.plot(pb.t_ms, (pb.Ip + pb.pickup) / 1e3, color=RUN_C, lw=1.8, ls="--", label=ramp_label)
+    if linear and bd.get("I_target_A") is not None:
+        t_mark = float((s.get("phases") or {}).get("rampup_ms", 520.0))
+        ax.plot([t_mark], [float(bd["I_target_A"]) / 1e3], "o", color="tab:green", ms=10,
+                label=f"I_T = {float(bd['I_target_A']) / 1e3:.1f} kA")
     ax.plot(df.t_ms, df.Ip_synth / 1e3, color=RUN_C, lw=2.0, label="CEDES synthetic Ip (manual phases)")
     if base is not None:
         ax.plot(base.t_ms, base.Ip_synth / 1e3, color=BASE_C, lw=1.4, ls="--", label=base_label)
@@ -85,13 +93,16 @@ def ip_figure(df, pb, s, exp, base, path, t_range, base_label):
 
 
 def series_figure(df, s, base, path, col, ylabel, t_range, base_label, efit=None, key=None, ylim=None,
-                  exp_t=None, exp_y=None, exp_label=None, scale=1.0):
+                  exp_t=None, exp_y=None, exp_label=None, scale=1.0, extra_cols=None):
     plt = _style()
     fig, ax = plt.subplots(figsize=(10, 5.8))
     if exp_t is not None:
         m = (exp_t >= t_range[0]) & (exp_t <= t_range[1])
         ax.plot(exp_t[m], exp_y[m] * scale, color="k", lw=1.2, label=exp_label)
     ax.plot(df.t_ms, df[col] * scale, color=RUN_C, lw=2.0, label="CEDES (manual phases)")
+    for extra_col, extra_label, extra_kw in extra_cols or []:
+        if extra_col in df.columns:
+            ax.plot(df.t_ms, df[extra_col] * scale, label=extra_label, **extra_kw)
     if base is not None:
         ax.plot(base.t_ms, base[col] * scale, color=BASE_C, lw=1.4, ls="--", label=base_label)
     if efit is not None and key is not None:
@@ -215,9 +226,15 @@ def write_all(cfg: Config, run_dir: Path, out_dir: Path, base_dir: Path | None =
     series_figure(df, s, base, p["rmin"], "R_in", "R_min [m]", tr, base_label, efit, "R_in", (0.2, 0.5))
     series_figure(df, s, base, p["rmax"], "R_out", "R_max [m]", tr, base_label, efit, "R_out", (0.8, 1.45))
     series_figure(df, s, base, p["kappa"], "kappa", "κ (elongation)", tr, base_label, efit, "kappa", (0.9, 2.2))
-    series_figure(df, s, base, p["zmag"], "Z_A", "Z_mag [mm]", tr, base_label, ylim=(-60, 60),
-                  exp_t=np.asarray(exp.t_ms), exp_y=np.asarray(exp.Z), exp_label="Z_EXP (experiment)", scale=1e3)
-    series_figure(df, s, base, p["ksigma"], "fit", "k_σ (conductivity correction)", tr, base_label, ylim=(0, 10.5))
+    series_figure(df, s, base, p["zmag"], "Z_A", "Z_mag [mm]", tr, base_label, ylim=(-100, 100),
+                  exp_t=np.asarray(exp.t_ms), exp_y=np.asarray(exp.Z), exp_label="Z_EXP (experiment)", scale=1e3,
+                  extra_cols=[("z_ref", "Z reference", {"color": "tab:green", "lw": 1.5, "ls": "--"})])
+    if (s.get("fit_scalar") or "sigma_corr") == "eccd":
+        ni_label = ("拟合附加电流（欧姆形状） [kA]" if s.get("eccd_profile") == "sigma"
+                    else "拟合 ECCD 电流 [kA]")
+        series_figure(df, s, base, p["ksigma"], "i_ni", ni_label, tr, base_label, scale=1e-3)
+    else:
+        series_figure(df, s, base, p["ksigma"], "fit", "k_σ (conductivity correction)", tr, base_label, ylim=(0, 10.5))
     disk_figure(cfg, run_dir, s, pr, p["disk-start"])
     err = {}
     t_end = float(df.t_ms.iloc[-1])
@@ -231,9 +248,16 @@ def write_all(cfg: Config, run_dir: Path, out_dir: Path, base_dir: Path | None =
             if a < t_end:
                 err[name] = errors(df, exp, efit, (a, min(b, t_end)))
                 m = (df.t_ms >= a) & (df.t_ms <= b)
-                err[name]["ksigma_median"] = float(np.median(df.fit[m]))
-                err[name]["ksigma_p10_p90"] = [float(np.percentile(df.fit[m], 10)), float(np.percentile(df.fit[m], 90))]
-                err[name]["ksigma_at_max_frac"] = float(np.mean(df.fit[m] >= 0.999 * float(df.fit.max())))
+                if (s.get("fit_scalar") or "sigma_corr") == "eccd":
+                    err[name]["eccd_median_kA"] = float(np.median(df.i_ni[m]) / 1e3)
+                    ip = df.ip_exp[m].to_numpy(dtype=float)
+                    frac = df.i_ni[m].to_numpy(dtype=float) / np.where(np.abs(ip) > 1e3, ip, np.nan)
+                    err[name]["eccd_frac_median"] = float(np.nanmedian(frac))
+                else:
+                    err[name]["ksigma_median"] = float(np.median(df.fit[m]))
+                    err[name]["ksigma_p10_p90"] = [float(np.percentile(df.fit[m], 10)),
+                                                   float(np.percentile(df.fit[m], 90))]
+                    err[name]["ksigma_at_max_frac"] = float(np.mean(df.fit[m] >= 0.999 * float(df.fit.max())))
         if pb is not None:
             m = (pb.t_ms >= ph["breakdown_ms"]) & (pb.t_ms <= ph["rampup_ms"])
             ie = pb.ip_exp[m].where(np.abs(pb.ip_exp[m]) > 1e3)
@@ -241,6 +265,8 @@ def write_all(cfg: Config, run_dir: Path, out_dir: Path, base_dir: Path | None =
             err["breakdown"] = {"t_range_ms": [ph["breakdown_ms"], ph["rampup_ms"]],
                                 "ip_rel_rms": float(np.sqrt(np.nanmean(rel ** 2))),
                                 "ip_rel_max": float(np.nanmax(np.abs(rel)))}
+            if ((s.get("handover") or {}).get("breakdown") or {}).get("ip_mode") == "linear":
+                err["breakdown"]["note"] = "线性规定，只在 rampup_ms 对齐 3 ms 平均；全程相对误差不是跟踪误差"
     return {"figures": {k: str(v) for k, v in p.items()}, "errors": err, "t_end_ms": t_end,
             "failed": s.get("failed")}
 

@@ -16,6 +16,8 @@ def _style():
     plt.rcParams.update({
         "font.size": 14, "axes.titlesize": 15, "axes.labelsize": 14, "legend.fontsize": 13,
         "xtick.labelsize": 13, "ytick.labelsize": 13, "svg.fonttype": "path",
+        "font.sans-serif": ["WenQuanYi Micro Hei", "DejaVu Sans"],
+        "axes.unicode_minus": False,
     })
     return plt
 
@@ -154,13 +156,21 @@ def phase_b_figure(out, path: Path, ts=None, t_range=(280.0, 521.0)):
     d, a = df[m], da[(da.t_ms >= t_range[0]) & (da.t_ms <= t_range[1])]
     fig, axes = plt.subplots(2, 2, figsize=(13, 8.5), sharex=True)
     ax = axes[0, 0]
+    bsum = s["phase_b"]
+    linear = bsum.get("ip_mode") == "linear"
     ax.plot(a.t_ms, a.ip_exp / 1e3, "k", lw=2, label="IP_EXP")
-    ax.plot(d.t_ms, d.ip_synth / 1e3, color="tab:red", ls="--", lw=1.8, label="synthetic (Ip + pickup)")
+    synth_label = ("合成电流 Ip+P（击穿段 Ip 为线性规定，只在结束时刻对齐实验）" if linear
+                   else "synthetic (Ip + pickup)")
+    ax.plot(d.t_ms, d.ip_synth / 1e3, color="tab:red", ls="--", lw=1.8, label=synth_label)
     ax.plot(d.t_ms, d.ip_plasma / 1e3, color="tab:blue", lw=2, label="plasma Ip")
     ax.plot(d.t_ms, d.pickup / 1e3, color="tab:orange", lw=1.5, label="pickup")
+    if linear and bsum.get("I_target_A") is not None:
+        t_mark = float(bsum.get("t_target_ms", bsum.get("compare_ms", d.t_ms.iloc[-1])))
+        ax.plot([t_mark], [float(bsum["I_target_A"]) / 1e3], "o", color="tab:green", ms=9,
+                label=f"I_T = {float(bsum['I_target_A']) / 1e3:.1f} kA")
     ax.set_ylabel("kA")
     ax.legend(loc="upper left", fontsize=12)
-    ax.set_title(f"#{s['shot']} phase B (breakdown {s['phase_b']['t_bd_ms']:.1f} ms)")
+    ax.set_title(f"#{s['shot']} phase B (breakdown {bsum['t_bd_ms']:.1f} ms)")
     ax = axes[0, 1]
     ax.plot(a.t_ms, a.I_pass_sum / 1e3, color="tab:gray", lw=1.8, ls="--", label="Σ passive, no plasma")
     ax.plot(d.t_ms, d.I_pass_sum / 1e3, color="tab:purple", lw=2, label="Σ passive, with plasma")

@@ -66,7 +66,8 @@ def prepare(cfg: Config, t1_ms: float) -> dict:
     from cedes.startup.__main__ import vessel_r_scale
     r = vessel_r_scale(cfg.get("startup", default={}) or {}, ab["machine"].passives)
     if r is not None:
-        R_phys[13:] = R_phys[13:] * np.asarray(r)
+        n_act = int(ab["machine"].n_circ)
+        R_phys[n_act:] = R_phys[n_act:] * np.asarray(r)
     return {**ab, "tj": tj, "solver": solver_for(tj), "ts": ts, "R_phys": R_phys,
             "wall_ab_s": time.perf_counter() - tic}
 
@@ -134,8 +135,14 @@ def handover(ctx: dict, cfg: Config, pr: sw.Probe):
     pt = sample_ts(ctx["ts"], pr.t_ms, tau_ms=float(cfg.get("transport", "ts", "tau_ms", default=12.0)))
     t_off = float(getattr(exp, "t_offset_ms", 500.0))
     F_edge = exp.F_edge(t_off, t_off + 40.0, n_tf=int(cfg.get("machine", "n_tf_turns", default=24)))
-    state, geo = state_from_equilibrium(scfg, ctx["tj"], res.eq, res.spec, pb.I_e[i], float(pb.t_ms[i]),
+    # Flux-conserving C0 solves the vessel currents; a fixed-conductor C0 keeps the phase-B values.
+    I_cond = pb.I_e[i] if getattr(res.eq, "I_e", None) is None else np.asarray(res.eq.I_e)
+    state, geo = state_from_equilibrium(scfg, ctx["tj"], res.eq, res.spec, I_cond, float(pb.t_ms[i]),
                                         F_edge, pt["Te_eV"], pt["ne"], _hash_tables(ctx["tables"]))
+    from cedes.transport.evolve_init import maybe_init_temperature
+    state = maybe_init_temperature(
+        state, scfg, ctx["ts"], ctx["tj"], geo=geo, psi=np.asarray(res.eq.psi), zerod=ctx.get("zerod"),
+    )
     Iy = np.asarray(res.eq.Iy)
     RR = np.asarray(ctx["tables"].RR)[1:-1, 1:-1].ravel()
     ZZ = np.asarray(ctx["tables"].ZZ)[1:-1, 1:-1].ravel()
@@ -151,9 +158,22 @@ def handover(ctx: dict, cfg: Config, pr: sw.Probe):
         "R_mid_m": res.R_mid, "RP_m": float(np.interp(pr.t_ms, exp.t_ms, exp.Rp)),
         "Z_exp_m": float(np.interp(pr.t_ms, exp.t_ms, exp.Z)),
         "passive_identical": bool(np.array_equal(state.I_e[13:], pb.I_e[i, 13:])),
+        "passives": str(res.meta.get("passives", "fixed")),
+        "Ip_target_A": float(res.meta.get("Ip_target_A", res.Ip)),
         "area_m2": res.area, "gamma": res.gamma, "lam": float(res.eq.lam), "p0_Pa": ie.axis_pressure(res),
         "te_ts_eV": pt["Te_eV"], "ne_ts": pt["ne"],
         "zerod": {f"{p:g}": r.at(pr.t_ms) for p, r in zd.items()},
+        "breakdown": {
+            "ip_mode": pb.meta.get("ip_mode", "measured"),
+            "I_target_A": pb.meta.get("I_target_A"),
+            "I_bar_exp_A": pb.meta.get("I_bar_exp_A"),
+            "pickup_tb_A": pb.meta.get("pickup_tb_A"),
+            "k_pickup": pb.meta.get("k_pickup"),
+            "target_residual_A": pb.meta.get("target_residual_A"),
+            "start_A": pb.meta.get("start_A"),
+            "pickup_c0_A": res.meta.get("pickup_c0_A"),
+            "synthetic_gap_A": res.meta.get("synthetic_gap_A"),
+        },
     }
     return state, geo, table
 
@@ -162,44 +182,95 @@ def _sensor_pickup(ctx, I_e) -> float:
     return float(ctx["sensor"].pickup(np.asarray(I_e)[13:]))
 
 
+def _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol, first_exc, exc,
+                     rescue_hold: str = ""):
+    """At ``dt_min``: frozen Picard, then one optional input hold, then one relaxed accept.
+
+    The step is not halved any further. A relaxed step whose Ip or R_out jumps is rejected
+    inside ``advance`` (``solver.continuity_check``). ``rescue_min_ms`` is unused: flipping
+    the limiter contact is discrete, and a shorter step does not get past it.
+    ``rescue_hold`` is empty on a normal rescue and skips the middle attempt.
+    """
+    if rescue_accept is None:
+        raise StepError(f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}") from exc
+    frozen = _merge(scfg.raw, {"solver": {"freeze_mask": True, "picard_only": True}})
+    rescue_notes = []
+    try:
+        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                          Config(raw=frozen, root=scfg.root), ctx["R_phys"], dt, **drive)
+        return st, [rec], "rescued", "picard"
+    except StepError as picard_exc:
+        rescue_notes.append(f"frozen Picard: {picard_exc}")
+    hold = str(rescue_hold or "").strip().lower()
+    if hold:
+        held = _merge(scfg.raw, {"solver": {
+            "freeze_mask": True, "picard_only": True, "rescue_hold": hold,
+        }})
+        old_ck = getattr(state, "ff_ck", None)
+        try:
+            st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                              Config(raw=held, root=scfg.root), ctx["R_phys"], dt, **drive)
+            return st, [rec], "rescued", hold
+        except StepError as hold_exc:
+            if hasattr(state, "ff_ck"):
+                state.ff_ck = old_ck
+            rescue_notes.append(f"rescue hold {hold}: {hold_exc}")
+    relax = {"outer_accept": float(rescue_accept), "continuity_check": True}
+    if rescue_lam_tol is not None:
+        relax["lam_tol"] = max(float(rescue_lam_tol),
+                               float(scfg.get("solver", "lam_tol", default=0.2)))
+    raw = _merge(scfg.raw, {"solver": relax})
+    try:
+        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
+                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt, **drive)
+        return st, [rec], "rescued", "relaxed"
+    except StepError as relax_exc:
+        rescue_notes.append(f"relaxed accept: {relax_exc}")
+    detail = "; ".join(rescue_notes)
+    raise StepError(
+        f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}; {detail}"
+    ) from exc
+
+
 def step_adaptive(state, ctx, scfg, dt_ms: float, dt_min: float = 0.25, rescue_accept: float | None = None,
                   rescue_min_ms: float | None = None, rescue_lam_tol: float | None = None,
-                  voltages=None):
-    """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved).
+                  voltages=None, rescue_hold: str = ""):
+    """``advance`` by ``dt_ms``; on failure halve down to ``dt_min``. Returns (state, records, halved, kind).
 
-    Rescue (``halved`` is then ``"rescued"``): a step that still fails at ``dt_min`` keeps
-    halving down to ``rescue_min_ms``, and the last one is retried with ``solver.outer_accept``
-    raised to ``rescue_accept`` (and ``solver.lam_tol`` to ``rescue_lam_tol`` when given).
+    A failed step longer than ``dt_min`` is retried at ``max(dt/2, dt_min)``, so a step
+    only slightly above the floor (for example 0.499 ms) is still attempted at ``dt_min``
+    before rescue. Rescue (``halved`` is then ``"rescued"``), in order, all at ``dt_min``:
+
+    1. freeze the limiter contact and the mask, and iterate with Picard only;
+    2. the same freeze, with ``solver.rescue_hold`` set, when that name is non-empty;
+    3. the same freeze, with ``solver.outer_accept`` raised to ``rescue_accept``
+       (and ``solver.lam_tol`` to ``rescue_lam_tol`` when given) and a continuity check.
+
+    ``kind`` is ``""`` on a step that did not need rescue, otherwise ``picard``,
+    the hold name, or ``relaxed``. ``rescue_min_ms`` is accepted for callers and ignored.
+    The step is not halved below ``dt_min``.
     """
+    del rescue_min_ms
     dt = float(dt_ms)
     halved = False
     first_exc = None
-    floor = dt_min if rescue_min_ms is None else min(dt_min, float(rescue_min_ms))
     drive = {} if voltages is None else {"voltages": voltages}
     while True:
         try:
             st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"], scfg,
                               ctx["R_phys"], dt, **drive)
-            return st, [rec], halved
+            return st, [rec], halved, ""
         except StepError as exc:
             if first_exc is None:
                 first_exc = exc
-            if dt / 2.0 < floor - 1e-9:
-                if rescue_accept is not None:
-                    relax = {"outer_accept": float(rescue_accept)}
-                    if rescue_lam_tol is not None:
-                        relax["lam_tol"] = max(float(rescue_lam_tol),
-                                               float(scfg.get("solver", "lam_tol", default=0.2)))
-                    raw = _merge(scfg.raw, {"solver": relax})
-                    try:
-                        st, rec = advance(state, ctx["tj"], ctx["solver"], ctx["experiment"], ctx["ts"],
-                                          Config(raw=raw, root=scfg.root), ctx["R_phys"], dt, **drive)
-                        return st, [rec], "rescued"
-                    except StepError:
-                        pass
-                raise StepError(f"failed at dt={dt:.3f} ms: {exc}; first attempt: {first_exc}") from exc
-            dt /= 2.0
-            halved = "rescued" if dt < dt_min - 1e-9 else True
+            floor = float(dt_min)
+            # Halving 0.499 ms would land at 0.2495 and used to skip the configured floor.
+            if dt > floor + 1e-9:
+                dt = max(dt / 2.0, floor)
+                halved = True
+                continue
+            return _rescue_at_floor(state, ctx, scfg, dt, drive, rescue_accept, rescue_lam_tol,
+                                    first_exc, exc, rescue_hold)
 
 
 class PlasmaIpTarget:
@@ -212,8 +283,16 @@ class PlasmaIpTarget:
         self._exp = experiment
         self.offset = 0.0
 
+    def __copy__(self):
+        twin = type(self)(self._exp)
+        twin.offset = self.offset
+        return twin
+
     def __getattr__(self, name):
-        return getattr(self.__dict__["_exp"], name)
+        exp = self.__dict__.get("_exp")
+        if exp is None:
+            raise AttributeError(name)
+        return getattr(exp, name)
 
     def scalar(self, name: str, t_ms: float) -> float:
         v = self._exp.scalar(name, t_ms)
@@ -258,6 +337,9 @@ class Stepper:
         self.rescue_accept = None
         self.rescue_min_ms = None
         self.rescue_lam_tol = None
+        self.rescue_hold = ""
+        self.rescue_run = 0
+        self.kinds: list[str] = []
 
     def shapes(self, t_ms: float) -> dict:
         c = self.scfg
@@ -274,8 +356,18 @@ class Stepper:
         if self.target is not None:
             self.target.offset = _sensor_pickup(self.ctx, state.I_e)
             ctx = {**self.ctx, "experiment": self.target}
-        st, recs, halved = step_adaptive(state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
-                                         self.rescue_min_ms, self.rescue_lam_tol, voltages=voltages)
+        st, recs, halved, kind = step_adaptive(
+            state, ctx, cfg_i, dt_ms, dt_min, self.rescue_accept,
+            self.rescue_min_ms, self.rescue_lam_tol, voltages=voltages,
+            rescue_hold=self.rescue_hold)
+        if halved == "rescued":
+            self.rescue_run += 1
+        else:
+            self.rescue_run = 0
+        if self.rescue_run > 3:
+            raise StepError(
+                f"failed at t={float(st.t_ms):.3f} ms: more than 3 consecutive rescues ({kind})"
+            )
         r = recs[-1]
         if self.ni is not None:
             sh = self.shapes(st.t_ms)
@@ -288,6 +380,7 @@ class Stepper:
                 self.profiles.append((float(x.t_ms), float(x.i_ni), p))
         self.synth.extend([x.Ip + _sensor_pickup(self.ctx, st.I_e) for x in recs])
         self.halved.extend([halved] * len(recs))
+        self.kinds.extend([kind] * len(recs))
         ec = [c for c in comps if c.get("channel") != "ee"]
         self.ni_log.append({
             "I_eccd": float(sum(c["I_A"] for c in ec)),
@@ -349,11 +442,20 @@ def next_dt(t_ms: float, t_end_ms: float, rows: list, *, in_flattop: bool, in_ra
         dt = adaptive_dt(rows, dt_max, dt_min, frac)
     else:
         dt = float(dt_flat)
+    # Land on a phase boundary when the gap is at least one minimum step. A shorter
+    # remainder is taken by the following step: dt much smaller than dt_min makes M/dt ill-conditioned.
     if flattop_ms is not None and not in_flattop and t_ms < flattop_ms - 1e-9:
-        dt = min(dt, flattop_ms - t_ms)
+        gap = flattop_ms - t_ms
+        if gap >= dt_min - 1e-9:
+            dt = min(dt, gap)
     if rampdown_ms is not None and t_ms < rampdown_ms - 1e-9:
-        dt = min(dt, rampdown_ms - t_ms)
-    return float(min(dt, t_end_ms - t_ms))
+        gap = rampdown_ms - t_ms
+        if gap >= dt_min - 1e-9:
+            dt = min(dt, gap)
+    remain = t_end_ms - t_ms
+    if remain < dt_min - 1e-9:
+        return float(remain)
+    return float(min(dt, remain))
 
 
 def host_context(cfg: Config) -> dict:
@@ -389,7 +491,8 @@ def host_context(cfg: Config) -> dict:
     R_phys = np.asarray(tables.R_e, dtype=np.float64).copy()
     r = vessel_r_scale(st, machine.passives)
     if r is not None:
-        R_phys[13:] = R_phys[13:] * np.asarray(r)
+        n_act = int(machine.n_circ)
+        R_phys[n_act:] = R_phys[n_act:] * np.asarray(r)
     return {"tables": tables, "tj": tj, "solver": solver_for(tj), "experiment": exp, "ts": ts,
             "R_phys": R_phys, "sensor": sensor, "machine": machine, "wall_ab_s": 0.0}
 
@@ -401,19 +504,44 @@ def _arm_rescue(stp: Stepper, dt_cfg: dict) -> None:
     stp.rescue_min_ms = None if rm in (None, False) else float(rm)
     rl = dt_cfg.get("rescue_lam_tol")
     stp.rescue_lam_tol = None if rl in (None, False) else float(rl)
+    rh = dt_cfg.get("rescue_hold")
+    stp.rescue_hold = "" if rh in (None, False, "") else str(rh).strip().lower()
 
 
-def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
+def _phase_b_ip(cfg: Config) -> dict:
+    return ((cfg.get("startup", "phase_b", default=None) or {}).get("ip") or {})
+
+
+def _linear_breakdown(cfg: Config) -> bool:
+    return str(_phase_b_ip(cfg).get("mode", "measured")) == "linear"
+
+
+def _reject_predictive_linear(cfg: Config) -> None:
+    """Predictive runs have no IP_EXP, so a linear I_T has to be given."""
+    from cedes.coupling.step import run_mode
+    if run_mode(cfg) != "predictive" or not _linear_breakdown(cfg):
+        return
+    target = _phase_b_ip(cfg).get("target") or {}
+    if target.get("target_A") is None:
+        raise ValueError(
+            "predictive mode cannot read IP_EXP; linear breakdown needs "
+            "startup.phase_b.ip.target.target_A")
+
+
+def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True,
+               save_at=()) -> dict:
     """Configured phase times: phase A to ``breakdown_ms``, phase B to ``rampup_ms``, the disk C0, then the loop.
 
     The switch-1 and switch-2 criteria are not evaluated; see ``cedes.startup.disk_start``.
     """
     from cedes.startup import disk_start as ds
+    _reject_predictive_linear(cfg)
     tic0 = time.perf_counter()
     ru = cfg.get("rampup", default={}) or {}
     c0 = ie.C0Params.from_cfg(ru.get("c0"))
     disk = ds.DiskParams.from_cfg(ru.get("disk"))
-    cfg_ab = Config(raw=_merge(cfg.raw, {"startup": {"phase_b": {"t_bd_ms": ph.breakdown_ms}}}), root=cfg.root)
+    cfg_ab = Config(raw=_merge(cfg.raw, {"startup": {"phase_b": {
+        "t_bd_ms": ph.breakdown_ms, "t_end_ms": ph.rampup_ms}}}), root=cfg.root)
     ctx = prepare(cfg_ab, ph.rampup_ms)
     scfg = step_config(cfg)
     dt_cfg = ru.get("dt", {}) or {}
@@ -426,6 +554,10 @@ def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, ve
     pr = sw.Probe(float(ctx["phase_b"].t_ms[ctx["phase_b"].at(ph.rampup_ms)]), float(res.Ip), float("nan"),
                   res, {"manual": True}, True, {"trigger": "manual"})
     state, geo, table = handover(ctx, cfg, pr)
+    if _linear_breakdown(cfg):
+        i0 = float(_phase_b_ip(cfg).get("start_A", 0.0) or 0.0)
+        state.ip_tgt = abs(float(state.ip))
+        state.ip_tgt_dot = (abs(float(state.ip)) - abs(i0)) / max(ph.rampup_ms - ph.breakdown_ms, 1e-6)
     table["disk"] = {k: info[k] for k in ("R_c", "Z_c", "radius_m", "j_disk_A_m2", "ladder", "direct")}
     table["disk"]["passes"] = info["passes"]
     if verbose:
@@ -442,14 +574,15 @@ def run_manual(cfg: Config, ph, t_end_ms: float, out_dir: Path | None = None, ve
            "state": state, "stepper": stp, "t_switch1": state.t_ms, "disk": info, "phases": ph.__dict__,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_c0}
     ckpt = None if out_dir is None else Path(out_dir) / "checkpoint_flattop"
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, checkpoint_dir=ckpt)
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, checkpoint_dir=ckpt,
+               save_at=save_at, save_dir=None if out_dir is None else Path(out_dir))
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
     return out
 
 
-def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True) -> dict:
+def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool = True, save_at=()) -> dict:
     """Phase A/B, switch 1 with fallback, then the ramp-up loop to ``t_end_ms``.
 
     ``rampup.phases.mode: manual`` uses the configured phase times instead (``run_manual``).
@@ -457,7 +590,9 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
     from cedes.startup.disk_start import ManualPhases
     ph = ManualPhases.from_cfg(cfg)
     if ph is not None:
-        return run_manual(cfg, ph, t_end_ms, out_dir, verbose)
+        return run_manual(cfg, ph, t_end_ms, out_dir, verbose, save_at=save_at)
+    if _linear_breakdown(cfg):
+        raise ValueError("linear breakdown Ip needs rampup.phases.mode: manual")
     tic0 = time.perf_counter()
     ru = cfg.get("rampup", default={}) or {}
     sw1 = sw.Switch1Params.from_cfg(ru.get("switch1"))
@@ -514,7 +649,8 @@ def run(cfg: Config, t_end_ms: float, out_dir: Path | None = None, verbose: bool
     out = {"ctx": ctx, "switch1": pr, "handover": table, "probes": probes, "fallbacks": fallbacks,
            "state": state, "stepper": stp, "t_switch1": t_sw,
            "wall_ab_s": ctx["wall_ab_s"], "wall_switch_s": wall_sw}
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose)
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose,
+               save_at=save_at, save_dir=None if out_dir is None else Path(out_dir))
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
@@ -530,7 +666,7 @@ def _save_flattop_checkpoint(state, directory: Path) -> Path:
 
 def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, dt_min: float, frac: float,
          verbose: bool = True, manual=None, checkpoint_dir: Path | None = None,
-         resume_flat: bool = False) -> dict:
+         resume_flat: bool = False, save_at=(), save_dir: Path | None = None) -> dict:
     """Ramp-up steps from the handover to ``t_end_ms``: adaptive step, switch 2, then the blend to flat-top settings.
 
     ``manual`` (``ManualPhases``): the flat-top starts at ``flattop_ms`` (steps land on it), no criteria.
@@ -583,12 +719,22 @@ def loop(out: dict, cfg: Config, scfg: Config, t_end_ms: float, dt_max: float, d
         try:
             state, r = stp.step(state, dt, dt_min)
         except StepError as exc:
-            out["failed"] = {"t_ms": float(state.t_ms), "reason": str(exc),
+            out["failed"] = {"t_ms": float(state.t_ms), "dt_ms": float(dt), "reason": str(exc),
                              "phase": "rampdown" if in_rd else ("flattop" if in_flat else "rampup")}
+            if save_dir is not None:
+                path = _save_flattop_checkpoint(state, save_dir / "state_fail")
+                (path.parent / "fail.json").write_text(json.dumps({
+                    "t_ms": float(state.t_ms), "dt_ms": float(dt), "reason": str(exc),
+                }, ensure_ascii=False))
+                out["state_fail"] = str(path.parent)
             if verbose:
                 print(f"step failed at {state.t_ms:.2f} ms: {exc}", flush=True)
             break
         walls.append(time.perf_counter() - tic)
+        if save_dir is not None:
+            for t_s in save_at:
+                if t_prev < float(t_s) <= state.t_ms + 1e-9:
+                    _save_flattop_checkpoint(state, save_dir / f"state_{state.t_ms:.2f}")
         hist.append({"t_ms": r.t_ms, "Ip": r.Ip, "li": r.li1, "q95": r.q95, "n_newton": r.n_newton,
                      "lam": r.lam, "halved": stp.halved[-1]})
         if rampdown_ms is not None and not crossed and state.t_ms >= rampdown_ms - 1e-9:
@@ -688,9 +834,13 @@ def table_of(out: dict):
     exp = ctx["experiment"]
     stp = out["stepper"]
     df = pd.DataFrame([asdict(r) for r in stp.rows])
+    # The first free-boundary step can fail before any row is stored.
+    if df.empty:
+        return df
     df["Ip_synth"] = stp.synth
     df["ip_exp"] = np.interp(df.t_ms, exp.t_ms, exp.Ip)
     df["halved"] = stp.halved
+    df["rescue_kind"] = stp.kinds if len(stp.kinds) == len(df) else [""] * len(df)
     df["j_ni"] = df.i_ni / df.s_pol.where(df.s_pol > 0)
     for k in ("I_eccd", "I_ee", "W_ee", "rho_eccd"):
         df[k] = [x[k] for x in stp.ni_log]
@@ -722,6 +872,36 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         "resumed": bool(out.get("resumed")),
     }
     summary["n_rescued"] = int(sum(1 for h in out["stepper"].halved if h == "rescued"))
+    rows_rec = out["stepper"].rows
+    summary["n_lam_reject"] = int(sum(int(getattr(r, "n_lam_reject", 0) or 0) for r in rows_rec))
+    summary["n_geom_reject"] = int(sum(int(getattr(r, "n_geom_reject", 0) or 0) for r in rows_rec))
+    summary["n_outer_stall"] = int(sum(1 for r in rows_rec if not bool(getattr(r, "outer_conv", True))))
+    ip_bc_t = [float(r.t_ms) for r in rows_rec if getattr(r, "ip_bc", False)]
+    summary["ip_bc_window"] = None if not ip_bc_t else {
+        "t0_ms": ip_bc_t[0], "t1_ms": ip_bc_t[-1], "n": len(ip_bc_t),
+    }
+    summary["t_cq_ms"] = float(getattr(out["state"], "t_cq_ms", float("nan")))
+    scfg = step_config(cfg)
+    fit_block = scfg.get("ip_fit", default=None)
+    if isinstance(fit_block, dict):
+        summary["fit_scalar"] = str(fit_block.get("scalar", ""))
+        summary["eccd_profile"] = fit_block.get("eccd_profile")
+        if str(fit_block.get("eccd_profile", "")) == "sigma":
+            summary["fit_label"] = "拟合附加电流（欧姆形状）"
+        elif str(fit_block.get("eccd_profile", "")) == "current":
+            summary["fit_label"] = "拟合附加电流（上一步电流形状）"
+    vmiss = np.array([float(getattr(r, "v_miss", 0.0) or 0.0) for r in rows_rec], dtype=np.float64)
+    summary["V_miss"] = {
+        "max_abs_V": float(np.max(np.abs(vmiss))) if vmiss.size else 0.0,
+        "rms_V": float(np.sqrt(np.mean(vmiss ** 2))) if vmiss.size else 0.0,
+    }
+    hold_rows = [r for r in rows_rec if getattr(r, "vs_hold", False)]
+    v_hold = np.array([abs(float(r.v_vs)) for r in hold_rows], dtype=np.float64)
+    summary["vs_hold"] = {
+        "n": len(hold_rows),
+        "n_over_150": int(np.sum(v_hold > 150.0)) if v_hold.size else 0,
+        "max_abs_V": float(np.max(v_hold)) if v_hold.size else 0.0,
+    }
     for k in ("switch2", "acceptance", "failed", "phases", "checkpoint_flattop", "checkpoint_from", "rampdown_ms"):
         if k in out and out[k] is not None:
             summary[k] = out[k]
@@ -739,13 +919,14 @@ def write_outputs(out: dict, cfg: Config, od: Path) -> None:
         np.savez(od / "profiles.npz", t_ms=np.array([p[0] for p in pr]), i_ni=np.array([p[1] for p in pr]),
                  rho=np.stack([p[2]["rho"] for p in pr]), S=np.stack([p[2]["S"] for p in pr]),
                  I_enc=np.stack([p[2]["I_enc"] for p in pr]),
-                 **{k: np.stack([p[2][k] for p in pr]) for k in ("s", "Te", "ne", "s_ch", "rho_ch")
+                 **{k: np.stack([p[2][k] for p in pr]) for k in
+                    ("s", "Te", "ne", "s_ch", "rho_ch", "Ti", "chi_e", "chi_i", "q_oh")
                     if all(k in p[2] for p in pr)})
     out["state"].save(od / f"checkpoint_{int(round(out['state'].t_ms))}ms")
 
 
 def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | None = None,
-               verbose: bool = True) -> dict:
+               verbose: bool = True, save_at=()) -> dict:
     """Continue from a flat-top checkpoint. Phase A/B and the ramp to ``rampdown_ms`` are not repeated.
 
     The checkpoint is the state written at ``rampdown_ms`` (time, flux, conductor currents,
@@ -765,6 +946,10 @@ def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | N
     ph = ManualPhases.from_cfg(cfg)
     ru = cfg.get("rampup", default={}) or {}
     scfg = step_config(cfg)
+    from cedes.transport.temperature_config import temperature_settings
+    if temperature_settings(scfg, float(state.t_ms))["model"] == "evolve":
+        from cedes.transport.evolve_init import maybe_init_temperature
+        state = maybe_init_temperature(state, scfg, ctx["ts"], ctx["tj"])
     dt_cfg = ru.get("dt", {}) or {}
     dt_max = float(dt_cfg.get("max_ms", 1.0))
     dt_min = float(dt_cfg.get("min_ms", 0.25))
@@ -774,8 +959,10 @@ def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | N
     stp = Stepper(ctx, scfg, None, None, target)
     _arm_rescue(stp, dt_cfg)
     if verbose:
+        fitted = str(getattr(state, "fit_scalar", "") or "sigma_corr")
+        fit_label = "x_ECCD" if fitted == "eccd" else "k_σ"
         print(f"resume at {state.t_ms:.1f} ms from {checkpoint}, Ip={state.ip/1e3:.1f} kA, "
-              f"k_σ={state.fit_x:.3f}, to {t_end_ms:g} ms", flush=True)
+              f"{fit_label}={state.fit_x:.3f}, to {t_end_ms:g} ms", flush=True)
     out = {
         "ctx": ctx, "state": state, "stepper": stp, "resumed": True,
         "t_switch1": None, "switch1": None, "handover": {}, "probes": [], "fallbacks": [],
@@ -783,7 +970,8 @@ def run_resume(cfg: Config, checkpoint: Path, t_end_ms: float, out_dir: Path | N
         "phases": None if ph is None else ph.__dict__,
         "checkpoint_from": str(checkpoint),
     }
-    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, resume_flat=True)
+    out = loop(out, cfg, scfg, t_end_ms, dt_max, dt_min, frac, verbose, manual=ph, resume_flat=True,
+               save_at=save_at, save_dir=None if out_dir is None else Path(out_dir))
     out["wall_total_s"] = time.perf_counter() - tic0
     if out_dir is not None:
         write_outputs(out, cfg, Path(out_dir))
@@ -798,6 +986,8 @@ def main(argv=None) -> None:
     ap.add_argument("--resume-from", default=None,
                     help="flat-top checkpoint directory; continue without replaying from 0 ms")
     ap.add_argument("--set", action="append", default=[], dest="sets")
+    ap.add_argument("--save-at", type=float, action="append", default=[],
+                    help="after a step that crosses this time [ms], write state_<t>")
     args = ap.parse_args(argv)
     cfg = Config.load(args.config, args.sets)
     from cedes.startup.disk_start import ManualPhases
@@ -805,9 +995,9 @@ def main(argv=None) -> None:
     t_end = args.t_end if args.t_end is not None else (
         ph.end_ms if ph is not None else float(cfg.get("rampup", "t_end_ms", default=800.0)))
     if args.resume_from:
-        run_resume(cfg, Path(args.resume_from), t_end, Path(args.out))
+        run_resume(cfg, Path(args.resume_from), t_end, Path(args.out), save_at=args.save_at)
     else:
-        run(cfg, t_end, Path(args.out))
+        run(cfg, t_end, Path(args.out), save_at=args.save_at)
 
 
 if __name__ == "__main__":

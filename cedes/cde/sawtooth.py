@@ -65,7 +65,8 @@ def shear_at_q1(rho_h, q) -> float:
 
 
 def kadomtsev(rho, u, Phi_b: float, q_thr: float = 0.97, rho1_min: float = 0.0,
-              s_crit: float = 0.0, n_fine: int = 4001, n_level: int = 1201):
+              s_crit: float = 0.0, n_fine: int = 4001, n_level: int = 1201,
+              trigger: str = "axis"):
     """Complete reconnection inside the mixing radius (Kadomtsev 1975).
 
     Surfaces of equal helical flux χ on either side of the q = 1 radius,
@@ -84,7 +85,8 @@ def kadomtsev(rho, u, Phi_b: float, q_thr: float = 0.97, rho1_min: float = 0.0,
     rho = np.asarray(rho, dtype=np.float64)
     u = np.asarray(u, dtype=np.float64)
     rho_h, q = q_half(rho, u, Phi_b)
-    if q[0] >= q_thr:
+    q_gate = float(np.min(q)) if trigger == "qmin" else float(q[0])
+    if q_gate >= q_thr:
         return u.copy(), 0.0, 0.0, False
     r1_mesh = mixing_radius(rho_h, q, 1.0)
     if s_crit > 0.0 and shear_at_q1(rho_h, q) < s_crit:

@@ -99,6 +99,72 @@ def _eval_np(s, x, y, m):
     return h00 * y[i] + h10 * h[i] * m[i] + h01 * y[i + 1] + h11 * h[i] * m[i + 1]
 
 
+def slopes_fc(x, y):
+    """Fritsch–Carlson slopes. Same arithmetic as ``_slopes_np``, including the endpoint test.
+
+    ``_slopes_jax`` divides by the slope itself and is not a substitute.
+    """
+    import jax.numpy as jnp
+    x = jnp.asarray(x, dtype=jnp.float64).ravel()
+    y = jnp.asarray(y, dtype=jnp.float64).ravel()
+    h = jnp.diff(x)
+    d = jnp.diff(y) / jnp.maximum(h, 1e-30)
+    if int(y.shape[0]) == 2:
+        return jnp.broadcast_to(d[0], y.shape)
+    w1 = 2.0 * h[1:] + h[:-1]
+    w2 = h[1:] + 2.0 * h[:-1]
+    m_int = jnp.where(
+        d[1:] * d[:-1] <= 0.0,
+        0.0,
+        (w1 + w2) / (w1 / jnp.maximum(jnp.abs(d[:-1]), 1e-30) * jnp.sign(d[:-1] + 1e-30)
+                     + w2 / jnp.maximum(jnp.abs(d[1:]), 1e-30) * jnp.sign(d[1:] + 1e-30)),
+    )
+    m = jnp.zeros_like(y).at[1:-1].set(m_int)
+    m0 = ((2.0 * h[0] + h[1]) * d[0] - h[0] * d[1]) / (h[0] + h[1])
+    m0 = jnp.where(m0 * d[0] <= 0.0, 0.0, m0)
+    m0 = jnp.where((d[0] * d[1] <= 0.0) & (jnp.abs(m0) > 3.0 * jnp.abs(d[0])), 3.0 * d[0], m0)
+    mn = ((2.0 * h[-1] + h[-2]) * d[-1] - h[-1] * d[-2]) / (h[-1] + h[-2])
+    mn = jnp.where(mn * d[-1] <= 0.0, 0.0, mn)
+    mn = jnp.where((d[-1] * d[-2] <= 0.0) & (jnp.abs(mn) > 3.0 * jnp.abs(d[-1])), 3.0 * d[-1], mn)
+    return m.at[0].set(m0).at[-1].set(mn)
+
+
+def eval_fc(s, x, y, m):
+    """Cubic Hermite on the knots. ``x`` is strictly increasing."""
+    import jax.numpy as jnp
+    s = jnp.asarray(s, dtype=jnp.float64)
+    x = jnp.asarray(x, dtype=jnp.float64)
+    y = jnp.asarray(y, dtype=jnp.float64)
+    m = jnp.asarray(m, dtype=jnp.float64)
+    s = jnp.clip(s, x[0], x[-1])
+    i = jnp.clip(jnp.searchsorted(x, s, side="right") - 1, 0, x.size - 2)
+    h = jnp.diff(x)
+    t = (s - x[i]) / jnp.maximum(h[i], 1e-30)
+    t2, t3 = t * t, t * t * t
+    h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+    h10 = t3 - 2.0 * t2 + t
+    h01 = -2.0 * t3 + 3.0 * t2
+    h11 = t3 - t2
+    return h00 * y[i] + h10 * h[i] * m[i] + h01 * y[i + 1] + h11 * h[i] * m[i + 1]
+
+
+def assert_dedup_noop(x) -> None:
+    """The step's PCHIP calls never drop a knot: ``diff > 1e-12`` everywhere."""
+    d = np.diff(np.asarray(x, dtype=np.float64).ravel())
+    if d.size and np.any(d <= 1e-12):
+        raise AssertionError("PCHIP dedup would drop a knot; the step meshes are strictly increasing")
+
+
+def resample_jax(s_src, y_src, s_dst):
+    """``resample`` without the numpy sort/dedup. Callers satisfy ``assert_dedup_noop``."""
+    import jax.numpy as jnp
+    x = jnp.asarray(s_src, dtype=jnp.float64).ravel()
+    y = jnp.asarray(y_src, dtype=jnp.float64).ravel()
+    n = min(int(x.shape[0]), int(y.shape[0]))
+    x, y = x[:n], y[:n]
+    return eval_fc(jnp.asarray(s_dst, dtype=jnp.float64), x, y, slopes_fc(x, y))
+
+
 def _slopes_jax(x, y):
     import jax.numpy as jnp
     h = jnp.diff(x)

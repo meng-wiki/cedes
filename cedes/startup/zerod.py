@@ -1,12 +1,14 @@
 """Phase B in interpretive mode: the plasma as a fixed-shape current in the circuits, plus a 0D plasma.
 
 Circuits. From breakdown on, the plasma current I_p(t) is prescribed as
-IP_EXP minus the sensor pickup. The pickup depends on the passive currents,
-which the plasma itself induces, so I_p and the circuits are iterated to a
-fixed point (the sensor weights are ≈ 0.1, so a few passes suffice). The
-plasma enters the circuit equation through the change of its flux linkage
-with each conductor, M_ep(t) I_p(t), with M_ep from the seed shape centred on
-the measured RP/Z once those are valid.
+IP_EXP minus the sensor pickup (``measured``), or as a straight ramp from
+``start_A`` at breakdown to a target I_T at the end of the window
+(``linear``). The pickup depends on the passive currents, which the plasma
+itself induces. Measured mode iterates that to a fixed point. Linear mode
+uses the same linearity: the pickup at the window end is P_0 + k I_T, so
+I_T = (mean IP_EXP − P_0) / (1 + k). The plasma enters the circuit equation
+through the change of its flux linkage with each conductor, M_ep(t) I_p(t),
+with M_ep from the seed shape centred on the measured RP/Z once those are valid.
 
 0D plasma. Electron density n_e, temperature T_e (T_i = ``ti_over_te`` T_e)
 and the neutral atom density n_0 of the vessel:
@@ -119,6 +121,161 @@ def coupled_circuits(tables, experiment, R_e, sensor, t0_ms: float, t1_ms: float
                         {"t_bd_ms": float(t_bd_ms), "sigma": float(sigma), "kind": kind, "radius": float(radius),
                          "iterations": hist,
                          "sign_ip": sign, "dt_ms": float(dt_ms)})
+
+
+def breakdown_target(experiment, t_b_ms: float, smooth_ms: float) -> tuple[float, float]:
+    """7-point mean of IP_EXP on a window centred at ``t_b_ms``, and the sign of IP_EXP.
+
+    The sign is taken where |IP_EXP| is largest, the same rule as ``coupled_circuits``.
+    """
+    tau = float(smooth_ms)
+    times = float(t_b_ms) + (np.arange(7, dtype=np.float64) / 6.0 - 0.5) * tau
+    ip = np.asarray(experiment.Ip, dtype=np.float64)
+    samples = np.interp(times, np.asarray(experiment.t_ms, dtype=np.float64), ip)
+    sign = float(np.sign(ip[int(np.argmax(np.abs(ip)))]) or 1.0)
+    return float(np.mean(samples)), sign
+
+
+def linear_ip(t, t_bd, t_b, I0, I_T) -> np.ndarray:
+    """Plasma current: 0 before breakdown, then a straight line from I0 to I_T, then I_T."""
+    t = np.asarray(t, dtype=np.float64)
+    t_bd = float(t_bd)
+    t_b = float(t_b)
+    span = t_b - t_bd
+    if span <= 0.0:
+        raise ValueError(f"breakdown window ends at {t_b} ms, not after {t_bd} ms")
+    frac = np.clip((t - t_bd) / span, 0.0, 1.0)
+    ramp = float(I0) + (float(I_T) - float(I0)) * frac
+    return np.where(t < t_bd, 0.0, ramp)
+
+
+def coupled_circuits_linear(tables, experiment, R_e, sensor, t0_ms: float, t1_ms: float, dt_ms: float,
+                            t_bd_ms: float, t_b_ms: float, I0, target_cfg=None, n_iter: int = 12,
+                            tol_A: float = 1.0, sigma: float = 0.12, use_measured_centre: bool = True,
+                            kind: str = "gauss", radius: float = 0.25) -> PhaseBResult:
+    """Phase B with a linear plasma current, and a closed-form I_T.
+
+    ``I0`` is the current at ``t_bd_ms`` [A]. ``None`` means IP_EXP(t_bd) minus
+    the pickup of this same ramp (``start: measured``). ``target_cfg['target_A']``
+    fixes I_T and does not read IP_EXP. Otherwise I_T is the 3 ms mean of IP_EXP
+    at ``t_b_ms`` minus the pickup of the ramp that ends at that I_T:
+
+        P(t_b) = P_0 + k I_T,    I_T = (Ī_exp − P_0) / (1 + k),
+
+    with P_0 the pickup of the I_T = 0 ramp and k from a second ramp at
+    ε · 50 kA. The third integration is the result. ``meta['sign_ip']`` is the
+    sign of IP_EXP: ``coupled_circuits`` leaves it at +1 when ``Ip_override`` is set.
+    """
+    target_cfg = dict(target_cfg or {})
+    explicit = target_cfg.get("target_A", None)
+    smooth = float(target_cfg.get("smooth_ms", 3.0))
+    t_key = target_cfg.get("t_ms", None)
+    t_eval = float(t_b_ms if t_key is None else t_key)
+    subtract = bool(target_cfg.get("subtract_pickup", True))
+    quantity = str(target_cfg.get("quantity", "IP_EXP"))
+    if explicit is None and quantity != "IP_EXP":
+        raise ValueError(f"linear breakdown target quantity must be IP_EXP, got {quantity!r}")
+    measured_start = I0 is None
+
+    def drive(I0_A, I_T):
+        n = int(round((float(t1_ms) - float(t0_ms)) / float(dt_ms))) + 1
+        t = float(t0_ms) + float(dt_ms) * np.arange(n)
+        wave = linear_ip(t, t_bd_ms, t_b_ms, I0_A, I_T)
+        return coupled_circuits(
+            tables, experiment, R_e, sensor, t0_ms, t1_ms, dt_ms, t_bd_ms,
+            sigma=sigma, use_measured_centre=use_measured_centre, n_iter=1, tol_A=tol_A,
+            Ip_override=wave, kind=kind, radius=radius)
+
+    def wrong_sign(I_T, sign):
+        raise RuntimeError(
+            f"linear breakdown: I_T={float(I_T):.6g} A does not have the sign of IP_EXP ({float(sign):+.0f})")
+
+    def solve_IT(I0_A, I_bar, sign):
+        """Return (result, I_T, k, residual). The result was integrated at that I_T."""
+        if not subtract:
+            I_T = float(I_bar)
+            if float(sign) * I_T <= 0.0:
+                wrong_sign(I_T, sign)
+            pb = drive(I0_A, I_T)
+            P = float(pb.pickup[pb.at(t_b_ms)])
+            return pb, I_T, float("nan"), float(I_bar) - I_T - P
+        pb0 = drive(I0_A, 0.0)
+        P0 = float(pb0.pickup[pb0.at(t_b_ms)])
+        I_ref = float(sign) * 50.0e3
+        pb1 = drive(I0_A, I_ref)
+        k = (float(pb1.pickup[pb1.at(t_b_ms)]) - P0) / I_ref
+        if abs(1.0 + k) < 1e-8:
+            raise RuntimeError("linear breakdown: pickup gain 1+k is singular")
+        I_T = (float(I_bar) - P0) / (1.0 + k)
+        if float(sign) * I_T <= 0.0:
+            wrong_sign(I_T, sign)
+        pb = drive(I0_A, I_T)
+        resid = float(I_bar) - I_T - float(pb.pickup[pb.at(t_b_ms)])
+        if abs(resid) < 1.0:
+            return pb, I_T, float(k), float(resid)
+        guess = float(I_T)
+        for _ in range(int(n_iter)):
+            pb = drive(I0_A, guess)
+            resid = float(I_bar) - guess - float(pb.pickup[pb.at(t_b_ms)])
+            if abs(resid) < 1.0:
+                return pb, guess, float(k), float(resid)
+            guess = float(I_bar) - float(pb.pickup[pb.at(t_b_ms)])
+            if float(sign) * guess <= 0.0:
+                wrong_sign(guess, sign)
+        raise RuntimeError(
+            f"linear breakdown: |Ī_exp − I_T − pickup| = {abs(resid):.3g} A after {int(n_iter)} iterations")
+
+    def stamp(pb, I_T, I0_A, I_bar, sign, k, resid):
+        if float(sign) * float(I_T) <= 0.0:
+            wrong_sign(I_T, sign)
+        pb.meta.update({
+            "ip_mode": "linear",
+            "sign_ip": float(sign),
+            "I_target_A": float(I_T),
+            "I_bar_exp_A": float(I_bar),
+            "pickup_tb_A": float(pb.pickup[pb.at(t_b_ms)]),
+            "k_pickup": float(k),
+            "start_A": float(I0_A),
+            "target_residual_A": float(resid),
+        })
+        return pb
+
+    if explicit is not None:
+        I_T = float(explicit)
+        sign = float(np.sign(I_T) or 1.0)
+        I0_A = 0.0 if measured_start else float(I0)
+        if measured_start:
+            ip_bd = float(np.interp(float(t_bd_ms), experiment.t_ms, experiment.Ip))
+            pb = drive(I0_A, I_T)
+            for _ in range(6):
+                I0_new = ip_bd - float(pb.pickup[pb.at(t_bd_ms)])
+                if abs(I0_new - I0_A) < 1.0:
+                    break
+                I0_A = I0_new
+                pb = drive(I0_A, I_T)
+            else:
+                raise RuntimeError("linear breakdown: measured start did not converge")
+        else:
+            pb = drive(I0_A, I_T)
+        return stamp(pb, I_T, I0_A, float("nan"), sign, float("nan"), float("nan"))
+
+    I_bar, sign = breakdown_target(experiment, t_eval, smooth)
+    if not measured_start:
+        pb, I_T, k, resid = solve_IT(float(I0), I_bar, sign)
+        return stamp(pb, I_T, float(I0), I_bar, sign, k, resid)
+
+    ip_bd = float(np.interp(float(t_bd_ms), experiment.t_ms, experiment.Ip))
+    I0_A = 0.0
+    pb, I_T, k, resid = solve_IT(I0_A, I_bar, sign)
+    for _ in range(6):
+        I0_new = ip_bd - float(pb.pickup[pb.at(t_bd_ms)])
+        if abs(I0_new - I0_A) < 1.0:
+            break
+        I0_A = I0_new
+        pb, I_T, k, resid = solve_IT(I0_A, I_bar, sign)
+    else:
+        raise RuntimeError("linear breakdown: measured start did not converge")
+    return stamp(pb, I_T, I0_A, I_bar, sign, k, resid)
 
 
 # ---------------------------------------------------------------- 0D plasma

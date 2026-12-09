@@ -303,3 +303,36 @@ def kinetic_at(rho, s_nodes, t_ms, ts, knobs, geo, psi_A, psi_B, sign_ip, state:
         "state": state, "blend": w,
         "p_avg_proxy": float(np.mean(E_CHARGE * factor * ne * Te)),
     }
+
+
+def kinetic_evolved(rho, s_nodes, t_ms, ts, knobs, geo, sign_ip, state: KineticState,
+                    pprime_ck, rho_ts, Te, Ti, ne):
+    """Same dictionary as ``kinetic_at``, plus ``Ti``.
+
+    ``ne`` is the density the energy equation used. ``Te`` and ``Ti`` come from
+    that equation. ``te_target`` stays the Thomson value and is not used to build ``Te``.
+    """
+    from cedes.transport.energy import species
+    from cedes.transport.ohmic_shape import shape_derivative
+    del rho
+    rho = np.asarray(geo.rho, dtype=np.float64)
+    Te = np.asarray(Te, dtype=np.float64)
+    Ti = np.asarray(Ti, dtype=np.float64)
+    ne = np.asarray(ne, dtype=np.float64)
+    _n_h, _n_b, n_i, _sigma_z = species(knobs["zeff"], knobs["z_imp"])
+    dp = E_CHARGE * (shape_derivative(rho, ne * Te) + n_i * shape_derivative(rho, ne * Ti))
+    pprime, p_kin, w = _gs_pprime(dp, rho, s_nodes, t_ms, geo, sign_ip, state, knobs, pprime_ck)
+    te0, ne0 = float(Te[0]), float(ne[0])
+    te_at = float(np.interp(rho_ts, rho, Te))
+    ne_at = float(np.interp(rho_ts, rho, ne))
+    te_ts = knobs["te_scale"] * ts["Te_eV"] + knobs["te_offset"]
+    ne_ts = knobs["ne_scale"] * ts["ne"] + knobs["ne_offset"]
+    state = KineticState(state.alpha_te, state.beta_te, te0, ne0, state.r0, state.t0_ms,
+                         True, True, None, state.ne_shape)
+    return {
+        "Te": Te, "Ti": Ti, "ne": ne, "pprime": pprime, "pprime_kin": p_kin,
+        "te0": te0, "ne0": ne0, "rho_ts": rho_ts, "Te_ts": te_at, "ne_ts": ne_at,
+        "te_target": te_ts, "ne_target": ne_ts,
+        "state": state, "blend": w,
+        "p_avg_proxy": float(np.mean(E_CHARGE * (ne * Te + n_i * ne * Ti))),
+    }

@@ -24,7 +24,7 @@ def _solve(g: float):
         ip_cde = ip_star + c1 * (psi - psi_star)
         return jnp.array([(ip - ip_cde) / scale]), {"ip": ip}
 
-    x, _F, _ex, nrm, _k, _ng, done, _rh = newton_krylov(
+    x, _F, _ex, nrm, _k, _ng, done, _rh, _ne = newton_krylov(
         eval_fn, jnp.array([x0]), 1, 8, 1e-10, restart=20,
     )
     return float(x[0] * scale), float(nrm), bool(done)

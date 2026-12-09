@@ -17,7 +17,7 @@ from cedes.constants import E_CHARGE
 from cedes.control.vs_pid import PidState
 from cedes.coupling.state import State
 from cedes.equilibrium.geometry import geometry_from_equilibrium
-from cedes.equilibrium.profiles import make_profile, resample
+from cedes.equilibrium.profiles import N_S, make_profile, resample
 from cedes.transport.neoclassical import coeff_from_cfg, zeff_of
 from cedes.transport.prescribed import _shape, anchor_core, pressure_factor, pressure_from_pprime
 
@@ -78,6 +78,8 @@ def state_from_equilibrium(cfg, tables_j, eq, spec, I_e, t_ms: float, F_edge: fl
         t0_ms=float(t_ms), R_A=float(eq.R_A), Z_A=float(eq.Z_A),
         psi_A=float(eq.psi_A), psi_B=float(eq.psi_B), sign_ip=sign, F_edge=float(F_edge),
         ip=float(eq.Ip), yaml_text=json.dumps(cfg.raw), table_hash=table_hash,
+        ff_ck=resample(s, ffprime, np.linspace(0.0, 1.0, N_S)),
+        t_handover_ms=float(t_ms),
     )
     return state, geo
 

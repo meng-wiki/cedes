@@ -53,6 +53,47 @@ class State:
     # FF' of the outer fixed point before the sawtooth clamp, on a uniform s mesh.
     # The next step's outer iteration converges back to it, so it starts there.
     ff_fp: np.ndarray | None = None
+    # Gauge offset of the current-diffusion edge value, u_b − (−σ ψ_B). Kept after the
+    # ramp-up Ip boundary closes so the plasma current does not jump at the window edge.
+    ip_bc_delta: float = 0.0
+    # Limiter sample (logsumexp weight) of the last accepted equilibrium, and the
+    # ray-monotonic set that produced it. −1 until the first accepted step.
+    lim_idx: int = -1
+    lim_ok: np.ndarray | None = None
+    # No sawtooth crash is tested while the time is below this (physical ms).
+    saw_until_ms: float = -1.0
+    # First current-quench time [ms]. NaN until the shot trace or the live gap sets it.
+    t_cq_ms: float = float("nan")
+    # Which ip_fit scalar ``fit_x`` belongs to. Empty until the first fitted step.
+    # Old checkpoints have no key and are loaded as ``sigma_corr``.
+    fit_scalar: str = ""
+    # C0 FF' (already × λ) on the fixed s mesh, and the handover time. Absent on
+    # old checkpoints, which then take the current-diffusion FF' at once.
+    ff_ck: np.ndarray | None = None
+    t_handover_ms: float = float("nan")
+    # Handover tracking filter of the Ip target [A] and its rate [A/ms]. NaN when off or settled.
+    ip_tgt: float = float("nan")
+    ip_tgt_dot: float = float("nan")
+    # Evolved temperature. Absent on prescribed runs and on checkpoints written before it.
+    te: np.ndarray | None = None
+    ti: np.ndarray | None = None
+    ne_c: np.ndarray | None = None
+    V_half_c: np.ndarray | None = None
+    chi_amp: float = float("nan")
+    t_temp_on_ms: float = float("nan")
+    temp_init: str = ""
+    # ITER programmed density and the L/H flag. Absent on an EXL-50U run.
+    n_d: np.ndarray | None = None
+    n_t: np.ndarray | None = None
+    n_alpha: np.ndarray | None = None
+    h_mode: int = 0
+    t_lh_ms: float = float("nan")
+    iter_phase: str = ""
+    # Phase-C zero-dimensional volume averages [eV, eV, m^-3]. NaN outside that path.
+    zd_te: float = float("nan")
+    zd_ti: float = float("nan")
+    zd_ne: float = float("nan")
+    zd_zeff: float = float("nan")
 
     def save(self, directory: Path) -> Path:
         directory = Path(directory)
@@ -72,10 +113,34 @@ class State:
             yaml_text=np.array(self.yaml_text), table_hash=np.array(self.table_hash),
             version=np.array(__version__),
             fit_x=self.fit_x, fit_err=self.fit_err, rho_mix=self.rho_mix, dt_prev=self.dt_prev,
+            ip_bc_delta=self.ip_bc_delta, lim_idx=int(self.lim_idx),             saw_until_ms=self.saw_until_ms,
+            t_cq_ms=self.t_cq_ms,
+            fit_scalar=np.array(self.fit_scalar),
+            t_handover_ms=self.t_handover_ms,
+            ip_tgt=self.ip_tgt, ip_tgt_dot=self.ip_tgt_dot,
+            **({} if self.ff_ck is None else {"ff_ck": np.asarray(self.ff_ck)}),
             **({} if self.x_prev is None else {"x_prev": self.x_prev}),
             **({} if self.ff_fp is None else {"ff_fp": self.ff_fp}),
             **({} if self.te_shape is None else {"te_shape": self.te_shape}),
             **({} if self.ne_shape is None else {"ne_shape": self.ne_shape}),
+            **({} if self.lim_ok is None else {"lim_ok": np.asarray(self.lim_ok)}),
+            **({} if self.te is None else {"te": np.asarray(self.te)}),
+            **({} if self.ti is None else {"ti": np.asarray(self.ti)}),
+            **({} if self.ne_c is None else {"ne_c": np.asarray(self.ne_c)}),
+            **({} if self.V_half_c is None else {"V_half_c": np.asarray(self.V_half_c)}),
+            **({} if not np.isfinite(self.chi_amp) else {"chi_amp": self.chi_amp}),
+            **({} if not np.isfinite(self.t_temp_on_ms) else {"t_temp_on_ms": self.t_temp_on_ms}),
+            **({} if not self.temp_init else {"temp_init": np.array(self.temp_init)}),
+            **({} if self.n_d is None else {"n_d": np.asarray(self.n_d)}),
+            **({} if self.n_t is None else {"n_t": np.asarray(self.n_t)}),
+            **({} if self.n_alpha is None else {"n_alpha": np.asarray(self.n_alpha)}),
+            **({} if not self.h_mode else {"h_mode": int(self.h_mode)}),
+            **({} if not np.isfinite(self.t_lh_ms) else {"t_lh_ms": self.t_lh_ms}),
+            **({} if not self.iter_phase else {"iter_phase": np.array(self.iter_phase)}),
+            **({"zd_te": float(self.zd_te), "zd_ti": float(self.zd_ti), "zd_ne": float(self.zd_ne),
+                "zd_zeff": float(self.zd_zeff)}
+               if (np.isfinite(self.zd_te) or np.isfinite(self.zd_ti) or np.isfinite(self.zd_ne)
+                   or np.isfinite(self.zd_zeff)) else {}),
         )
         return path
 
@@ -105,4 +170,31 @@ class State:
             x_prev=z["x_prev"] if "x_prev" in z.files else None,
             dt_prev=float(z["dt_prev"]) if "dt_prev" in z.files else 1.0,
             ff_fp=z["ff_fp"] if "ff_fp" in z.files else None,
+            ip_bc_delta=float(z["ip_bc_delta"]) if "ip_bc_delta" in z.files else 0.0,
+            lim_idx=int(z["lim_idx"]) if "lim_idx" in z.files else -1,
+            lim_ok=np.asarray(z["lim_ok"]) if "lim_ok" in z.files else None,
+            saw_until_ms=float(z["saw_until_ms"]) if "saw_until_ms" in z.files else -1.0,
+            t_cq_ms=float(z["t_cq_ms"]) if "t_cq_ms" in z.files else float("nan"),
+            fit_scalar=str(z["fit_scalar"]) if "fit_scalar" in z.files else "sigma_corr",
+            ff_ck=np.asarray(z["ff_ck"]) if "ff_ck" in z.files else None,
+            t_handover_ms=float(z["t_handover_ms"]) if "t_handover_ms" in z.files else float("nan"),
+            ip_tgt=float(z["ip_tgt"]) if "ip_tgt" in z.files else float("nan"),
+            ip_tgt_dot=float(z["ip_tgt_dot"]) if "ip_tgt_dot" in z.files else float("nan"),
+            te=np.asarray(z["te"]) if "te" in z.files else None,
+            ti=np.asarray(z["ti"]) if "ti" in z.files else None,
+            ne_c=np.asarray(z["ne_c"]) if "ne_c" in z.files else None,
+            V_half_c=np.asarray(z["V_half_c"]) if "V_half_c" in z.files else None,
+            chi_amp=float(z["chi_amp"]) if "chi_amp" in z.files else float("nan"),
+            t_temp_on_ms=float(z["t_temp_on_ms"]) if "t_temp_on_ms" in z.files else float("nan"),
+            temp_init=str(z["temp_init"]) if "temp_init" in z.files else "",
+            n_d=np.asarray(z["n_d"]) if "n_d" in z.files else None,
+            n_t=np.asarray(z["n_t"]) if "n_t" in z.files else None,
+            n_alpha=np.asarray(z["n_alpha"]) if "n_alpha" in z.files else None,
+            h_mode=int(z["h_mode"]) if "h_mode" in z.files else 0,
+            t_lh_ms=float(z["t_lh_ms"]) if "t_lh_ms" in z.files else float("nan"),
+            iter_phase=str(z["iter_phase"]) if "iter_phase" in z.files else "",
+            zd_te=float(z["zd_te"]) if "zd_te" in z.files else float("nan"),
+            zd_ti=float(z["zd_ti"]) if "zd_ti" in z.files else float("nan"),
+            zd_ne=float(z["zd_ne"]) if "zd_ne" in z.files else float("nan"),
+            zd_zeff=float(z["zd_zeff"]) if "zd_zeff" in z.files else float("nan"),
         )

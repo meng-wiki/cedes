@@ -84,13 +84,32 @@ def test_step_config_merges_without_touching_shot_config():
     assert sc.get("solver", "lam_tol") == 0.5 and sc.get("solver", "ip_range_kA") == [5, 800]
     assert sc.get("solver", "newton_max_iter") == cfg.get("solver", "newton_max_iter")
     assert cfg.get("solver", "lam_tol", default=None) is None
-    assert vs_measured(sc.get("vs_pid"), 520.0) and not vs_measured(sc.get("vs_pid"), 560.0)
+    assert vs_measured(sc.get("vs_pid"), 519.0) and not vs_measured(sc.get("vs_pid"), 520.0)
     assert not vs_measured(cfg.get("vs_pid"), 520.0)
+
+
+def test_table_of_is_empty_when_the_first_step_fails():
+    class Exp:
+        t_ms = np.array([520.0])
+        Ip = np.array([7.0e4])
+
+    class Stp:
+        rows: list = []
+        synth: list = []
+        ni_log: list = []
+
+    df = ru.table_of({"ctx": {"experiment": Exp()}, "stepper": Stp()})
+    assert len(df) == 0 and "t_ms" not in df.columns
 
 
 def test_switch1_and_handover_14795():
     # The criteria path as frozen in S4: Gaussian seed, held shot-file rows kept.
-    cfg = Config.load(ROOT / "configs/14795.yaml", ["experiment.held_samples=keep", "startup.phase_b.shape=gauss"])
+    # Switch 1 looks for a static equilibrium on the measured IP_EXP−pickup
+    # current; the default linear breakdown ramp is too small in this window.
+    cfg = Config.load(
+        ROOT / "configs/14795.yaml",
+        ["experiment.held_samples=keep", "startup.phase_b.shape=gauss", "startup.phase_b.ip.mode=measured"],
+    )
     ctx = ru.prepare(cfg, 518.0)
     pr = ru.find_switch1(ctx, cfg, 500.0, sw.Switch1Params(), ie.C0Params())
     assert pr.meta["trigger"] == "criteria" and 508.0 <= pr.t_ms <= 516.0
@@ -98,6 +117,6 @@ def test_switch1_and_handover_14795():
     state, _geo, table = ru.handover(ctx, cfg, pr)
     assert table["Ip_rel"] < 1e-6 and table["passive_identical"]
     assert abs(table["R_cur_m"] - table["RP_m"]) < 0.10
-    st, recs, _ = ru.step_adaptive(state, ctx, ru.step_config(cfg), 0.5)
+    st, recs, _, _kind = ru.step_adaptive(state, ctx, ru.step_config(cfg), 0.5)
     assert state.t_ms + 0.25 - 1e-9 <= st.t_ms <= state.t_ms + 0.5 + 1e-9
     assert abs(recs[-1].Ip - table["Ip_eq_A"]) / table["Ip_eq_A"] < 0.1

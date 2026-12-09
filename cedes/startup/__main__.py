@@ -159,10 +159,22 @@ def run_phase_b(cfg, a: dict, t_on: float) -> dict:
     t_bd = float(b.get("t_bd_ms", t_on))
     tables, exp = a["tables"], a["experiment"]
     tic = time.perf_counter()
-    pb = zd.coupled_circuits(tables, exp, a["R_e"], a["sensor"], t0, t1, dt, t_bd,
-                             sigma=float(b.get("sigma_m", 0.12)),
-                             use_measured_centre=bool(b.get("measured_centre", True)),
-                             kind=str(b.get("shape", "gauss")), radius=float(b.get("disk_radius_m", 0.25)))
+    ip = b.get("ip") or {}
+    ip_mode = str(ip.get("mode", "measured"))
+    shape = dict(sigma=float(b.get("sigma_m", 0.12)),
+                 use_measured_centre=bool(b.get("measured_centre", True)),
+                 kind=str(b.get("shape", "gauss")), radius=float(b.get("disk_radius_m", 0.25)))
+    if ip_mode == "linear":
+        t_end = b.get("t_end_ms", None)
+        t_b = float(t1 if t_end is None else t_end)
+        I0 = None if str(ip.get("start", "")).lower() == "measured" else float(ip.get("start_A", 0.0))
+        pb = zd.coupled_circuits_linear(
+            tables, exp, a["R_e"], a["sensor"], t0, t1, dt, t_bd, t_b, I0,
+            target_cfg=ip.get("target") or {}, **shape)
+    elif ip_mode == "measured":
+        pb = zd.coupled_circuits(tables, exp, a["R_e"], a["sensor"], t0, t1, dt, t_bd, **shape)
+    else:
+        raise ValueError(f"startup.phase_b.ip.mode must be measured or linear, got {ip_mode!r}")
     wall_c = time.perf_counter() - tic
     par = zd.ZeroDParams.from_cfg(b.get("zerod"))
     V_v = zd.vessel_volume(tables)
@@ -185,7 +197,9 @@ def run_phase_b(cfg, a: dict, t_on: float) -> dict:
     i_cmp = pb.at(t_cmp)
     ia = int(np.argmin(np.abs(a["result"].t_ms - t_cmp)))
     df = pd.DataFrame({"t_ms": pb.t_ms, "ip_plasma": pb.Ip, "pickup": pb.pickup,
-                       "ip_synth": pb.Ip + pb.pickup, "R0": pb.R0, "Z0": pb.Z0,
+                       "ip_synth": pb.Ip + pb.pickup,
+                       "ip_exp_smooth": np.interp(pb.t_ms, exp.t_ms, exp.Ip),
+                       "R0": pb.R0, "Z0": pb.Z0,
                        "I_pass_sum": pb.I_pass.sum(axis=1),
                        **{f"ne_{p:g}": r.ne for p, r in runs.items()},
                        **{f"te_{p:g}": r.te_eV for p, r in runs.items()}})
@@ -196,6 +210,12 @@ def run_phase_b(cfg, a: dict, t_on: float) -> dict:
         "ip_plasma_A": float(pb.Ip[i_cmp]),
         "passive_sum_A": float(pb.I_pass[i_cmp].sum()),
         "passive_sum_no_plasma_A": float(a["result"].I_pass[ia].sum()),
+        "ip_mode": ip_mode,
+        "t_target_ms": float(t_b) if ip_mode == "linear" else None,
+        "I_target_A": pb.meta.get("I_target_A"),
+        "I_bar_exp_A": pb.meta.get("I_bar_exp_A"),
+        "pickup_tb_A": pb.meta.get("pickup_tb_A"),
+        "target_residual_A": pb.meta.get("target_residual_A"),
     }
     return {"phase_b": pb, "zerod": runs, "table_b": df}
 

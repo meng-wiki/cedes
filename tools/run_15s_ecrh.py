@@ -1,0 +1,436 @@
+"""15 s closed loop on cedes-iter, same stop as tools/dmod_run.py.
+
+Ip relative error above 0.5 against the DINA reference ends the run.
+q_ech is the breakdown ECRH power ech_calc writes, in MW.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import pickle
+import sys
+import time
+import traceback
+
+TREE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if TREE not in sys.path:
+    sys.path.insert(0, TREE)
+
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["NUMBA_NUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
+
+import numpy as np
+
+from cedes.config import Config
+from cedes.dmod import m9_driver as m9
+from cedes.dmod import m10_equil2 as m10
+from cedes.dmod import scenario_time
+import dmod_run as D
+
+DEFAULT_YAML = os.path.join(TREE, "configs", "iter_15MA_40ka_kmc.yaml")
+
+
+def deposition_yaml():
+    """The yaml this process reads. ``CEDES_DEPOSITION_YAML`` overrides the default."""
+    override = os.environ.get("CEDES_DEPOSITION_YAML", "").strip()
+    return override if override else DEFAULT_YAML
+COILS_12 = (
+    "CS3U", "CS2U", "CS1", "CS2L", "CS3L", "PF1", "PF2", "PF3", "PF4", "PF5", "PF6", "VS3",
+)
+RHO_TE = np.linspace(0.0, 1.0, 100)
+
+
+def te_on_rho(S):
+    """Te (eV) at 100 normalized radii, including rho = 0 and rho = 1.
+
+    Nodes are ``ge3.a`` (0 on axis, 1 at the edge), where ``en2.te0`` is stored.
+    """
+    n = int(S.n_m.n)
+    a = np.asarray(S.ge3.a[:n], dtype=np.float64)
+    te = np.asarray(S.en2.te0[:n], dtype=np.float64)
+    keep = [0]
+    for i in range(1, n):
+        if a[i] > a[keep[-1]]:
+            keep.append(i)
+    if len(keep) < 2:
+        return np.full(RHO_TE.shape, float(te[0]))
+    aa = a[keep]
+    tt = te[keep]
+    if aa[0] > 0.0:
+        aa = np.concatenate(([0.0], aa))
+        tt = np.concatenate(([tt[0]], tt))
+    if aa[-1] < 1.0:
+        aa = np.concatenate((aa, [1.0]))
+        tt = np.concatenate((tt, [tt[-1]]))
+    return np.interp(RHO_TE, aa, tt)
+
+
+def load_deposition(path):
+    """The three electron-deposition keys. Missing power keeps the emo.dat table."""
+    cfg = Config.load(path)
+    center = cfg.get("electron_deposition_center", default=0.0)
+    radius = cfg.get("electron_deposition_radius", default=0.33333)
+    power = cfg.get("electron_deposition_power_MW", default=None)
+    applied = m10.set_electron_deposition(
+        0.0 if center is None else center,
+        0.33333 if radius is None else radius,
+        power,
+    )
+    return {
+        "yaml": os.path.abspath(path),
+        "electron_deposition_center": applied[0],
+        "electron_deposition_radius": applied[1],
+        "electron_deposition_power_MW": applied[2],
+        "band": [applied[3][0], applied[3][1]],
+    }
+
+
+def save_checkpoint(path, S, hist, ctrl_hist, st, timer, last):
+    blob = {
+        "S": S, "hist": hist, "ctrl_hist": ctrl_hist, "ves3": st["ves3"],
+        "memo": dict(st.memo), "last": last,
+        "timer_t": dict(timer.t), "timer_n": dict(timer.n),
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        pickle.dump(blob, fh, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(tmp, path)
+
+
+def resume_checkpoint(path):
+    """Load a checkpoint and rebuild the controller by replaying its inputs."""
+    with open(path, "rb") as fh:
+        ck = pickle.load(fh)
+    st = D.init_static()
+    st["ves3"] = ck["ves3"]
+    st.memo.update(ck["memo"])
+    timer = m9.Timer()
+    timer.t, timer.n = dict(ck.get("timer_t", {})), dict(ck.get("timer_n", {}))
+    R = m9.registry(st, timer)
+    ctrl = D.make_controller(ck["S"])
+    for h in ck["ctrl_hist"]:
+        ctrl.get_voltages(h, {})
+    return ck, st, timer, R, ctrl
+
+
+def write_voltages(path, rows):
+    n = len(rows[0][2])
+    names = list(COILS_12) if n == len(COILS_12) else [f"v{i + 1}" for i in range(n)]
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("time_s,time_end_s," + ",".join(names) + "\n")
+        for t0, t1, v in rows:
+            vals = ",".join(f"{float(x):.8g}" for x in v)
+            fh.write(f"{t0 / 1000.0:.3f},{t1 / 1000.0:.3f},{vals}\n")
+    os.replace(tmp, path)
+
+
+def ech_table(S):
+    n = int(S.c_ech_c2.n_t_c2)
+    t = np.asarray(S.c_ech_c2.t_t_c2[:n], dtype=np.float64)
+    p = np.asarray(S.c_ech_c2.udd_sol_t_c2[:n], dtype=np.float64)
+    return [{"t_s": float(a), "power_mw": float(b)} for a, b in zip(t, p)]
+
+
+PNOR = 6.25e8
+
+
+def _vol_mw(q, vi, ha, pi):
+    """Volume integral of a DINA power density, in MW. Same weights as ``DOPP``."""
+    s = 0.0
+    n = vi.shape[0]
+    for i in range(1, n):
+        s += float(q[i]) * 2.0 * pi * float(vi[i]) * float(ha[i])
+    return s / PNOR
+
+
+def source_powers(S, one_d):
+    """Heating power each active energy-equation source delivers to the plasma, MW.
+
+    Losses are negative. Exchange is the power transferred from electrons to
+    ions (positive when Te > Ti); its net to the plasma is zero.
+    The 1-D ``ENERGY`` path does not deposit ``ech.dat``. That power is the
+    0-D ``q_ech`` term, and only while ``tt <= tt_kavin``.
+    """
+    z = 0.0
+    out = {
+        "P_ohm_MW": z, "P_ecrh_MW": z, "P_emo_MW": z, "P_line_MW": z,
+        "P_brem_MW": z, "P_cyclo_MW": z, "P_qpr_MW": z, "P_ioniz_MW": z,
+        "P_exch_MW": z, "P_cx_MW": z, "P_alpha_MW": z,
+    }
+    if not one_d:
+        v_p = float(S.c_break4.v_p_s)
+        out["P_ohm_MW"] = float(S.c_br4.p_oh) * v_p
+        out["P_ecrh_MW"] = float(S.c_break5.q_ech_s)
+        out["P_ioniz_MW"] = -float(S.c_break3.p_ioniz_s) * v_p
+        out["P_brem_MW"] = -float(S.c_break3.p_rad_s) * v_p
+        out["P_cx_MW"] = -float(S.c_break3.p_cx_s) * v_p
+        sel = S.c_imp1.sel
+        qdens = 0.0
+        for i in range(2):
+            qdens += float(sel[i]) * 0.1
+        out["P_line_MW"] = -qdens * v_p
+        te = float(S.c_break1.t_e_s)
+        ti = float(S.c_break1.t_i_s)
+        ne = float(S.c_break1.n_e_s)
+        ni = float(S.c_break2.n_i_s)
+        zeff = float(S.c_break4.z_eff_s)
+        if te > 0.05 and ne > 0.0 and zeff > 0.0:
+            qlog = 16.1 + math.log(te / math.sqrt(ne) / zeff)
+        elif te > 0.0 and ne > 0.0 and zeff > 0.0:
+            qlog = 17.6 + math.log(te ** 1.5 / math.sqrt(ne) / zeff)
+        else:
+            qlog = 0.0
+        if te > 0.0 and qlog > 0.0:
+            delta = 0.245 / 2.0 * qlog
+            out["P_exch_MW"] = delta * ne * ni / (te ** 1.5) * (te - ti) * v_p
+        return out
+    n = int(S.n_m.n)
+    pi = float(S.ge1.pi)
+    vi = S.mid2.vi[:n]
+    ha = S.ge3.ha[:n]
+    ndop = float(S.en14.ndop)
+    ndh = float(S.keys8.ndh)
+    out["P_ohm_MW"] = ndh * _vol_mw(S.en16.qdh, vi, ha, pi)
+    out["P_emo_MW"] = ndop * (
+        _vol_mw(S.en14.qde0, vi, ha, pi) + _vol_mw(S.en14.qdq0, vi, ha, pi))
+    out["P_brem_MW"] = -_vol_mw(S.en16.qtor, vi, ha, pi)
+    out["P_cyclo_MW"] = -_vol_mw(S.en21.qce, vi, ha, pi)
+    out["P_qpr_MW"] = -_vol_mw(S.ge6.qpr, vi, ha, pi)
+    out["P_line_MW"] = -float(S.vic_013.w_imp) / PNOR
+    out["P_alpha_MW"] = _vol_mw(S.en17.qae, vi, ha, pi) + _vol_mw(S.en17.qaq, vi, ha, pi)
+    te = S.en2.te0[:n]
+    ti = S.en2.tq0[:n]
+    dl = S.en26["del"][:n]
+    exch = 0.0
+    for i in range(1, n):
+        exch += float(dl[i]) * (float(te[i]) - float(ti[i])) * 2.0 * pi * float(vi[i]) * float(ha[i])
+    out["P_exch_MW"] = exch / PNOR
+    return out
+
+
+def main():
+    """``out_dir t_end_ms ip_stop ckpt_ms [resume_pkl]``.
+
+    Without ``resume_pkl`` the run starts at t = 2 ms. With it, the pickled
+    state is reloaded, the controller inputs in that file are replayed, and
+    the loop continues until ``t_end_ms``. The three deposition keys are read
+    again from the yaml; they are not stored in the pickle. A resumed run
+    does not write a coil-voltage table and does not take another checkpoint.
+    """
+    t_end = float(sys.argv[2]) if len(sys.argv) > 2 else 15000.0
+    ip_stop = float(sys.argv[3]) if len(sys.argv) > 3 else 0.5
+    ckpt_ms = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
+    resume_pkl = sys.argv[5] if len(sys.argv) > 5 else ""
+    out_dir = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "runs/15s")
+    os.makedirs(out_dir, exist_ok=True)
+    dep = load_deposition(deposition_yaml())
+    ref = D.dina_reference()
+    ref_end = float(ref["time_ms"][-1])
+    hist, ctrl_hist, voltages = [], [], []
+    stop = ""
+    did_ckpt = ckpt_ms <= 0.0
+    probed = False
+    if resume_pkl:
+        ck, st, timer, R, ctrl = resume_checkpoint(os.path.abspath(resume_pkl))
+        S = ck["S"]
+        last = ck["last"]
+        # The controller was replayed inside resume_checkpoint. Keep new
+        # records only, and do not dump the 0–75 s history into this sample.
+        did_ckpt = True
+        probed = True
+        ckpt_ms = 0.0
+    else:
+        S = D.start_state()
+        st = D.init_static()
+        timer = m9.Timer()
+        R = m9.registry(st, timer)
+        ctrl = D.make_controller(S)
+        last = None
+    table = ech_table(S)
+    xpt_seen = ctrl.xpt_switch_time_ms
+    at_ckpt = None
+    wall_seg1 = None
+    wall_pickle = None
+    wall_replay = None
+    wall_seg2 = None
+    ckpt_path = ""
+    volt_path = ""
+    t_wall0 = time.perf_counter()
+    t_seg2 = None
+    print(
+        f"CS1_BURN_START_S={scenario_time.CS1_BURN_START_S} "
+        f"scheduled={int(scenario_time.burn_scheduled())}",
+        flush=True,
+    )
+    print(f"deposition={dep}", flush=True)
+    print(f"ech_table={table}", flush=True)
+    print(f"t_end_ms={t_end} ip_stop={ip_stop} ckpt_ms={ckpt_ms} ref_end_ms={ref_end}", flush=True)
+    if resume_pkl:
+        tt0 = float(S.ge2.tt)
+        tay = float(S.ge2.tay)
+        n_step = int(round((t_end - tt0) / tay)) if tay else 0
+        prof0 = te_on_rho(S)
+        print(
+            f"RESUME pickle={os.path.abspath(resume_pkl)} tt_ms={tt0} tay_ms={tay} "
+            f"steps_to_t_end={n_step} Ip_A={float(last['tpl'])} "
+            f"Te_rho0_eV={float(prof0[0])} Te_rho1_eV={float(prof0[-1])}",
+            flush=True,
+        )
+    te_path = os.path.join(out_dir, "te_rho.csv")
+    te_fh = open(te_path, "w", buffering=1)
+    te_fh.write("time_s," + ",".join(f"{x:.16g}" for x in RHO_TE) + "\n")
+    try:
+        while True:
+            if int(S.c_ien_dina2.i_en) < 2:
+                v = None
+            else:
+                cs = D.controller_state(last, S)
+                v = ctrl.get_voltages(cs, {})
+                ctrl_hist.append(cs)
+                if xpt_seen is None and ctrl.xpt_switch_time_ms is not None:
+                    xpt_seen = ctrl.xpt_switch_time_ms
+                    print(f"[KMC] divertor controller from t={xpt_seen:.1f} ms", flush=True)
+            t0 = time.perf_counter()
+            tt_used = float(S.ge2.tt)
+            last = m9.dina2(S, st, R, pf_voltages=v)
+            dt = time.perf_counter() - t0
+            t = float(last["tt"])
+            q_ech = float(S.c_break5.q_ech_s)
+            one_d = tt_used > float(S.c_tt_kavin.tt_kavin_c)
+            powers = source_powers(S, one_d)
+            row = {
+                "time_ms": t,
+                "ip_A": float(last["tpl"]),
+                "xleft_m": float(last["xleft"]),
+                "xright_m": float(last["xright"]),
+                "elong": float(last["elong"]),
+                "zmag_m": float(S.cont13.zmag) * 1.0e-2,
+                "te0_eV": float(S.en2.te0[0]),
+                "ti0_eV": float(S.en2.tq0[0]),
+                "q_ech_MW": q_ech,
+                "one_d": int(one_d),
+                "step_s": dt,
+            }
+            row.update(powers)
+            prof = te_on_rho(S)
+            row["te_rho0_eV"] = float(prof[0])
+            row["te_rho1_eV"] = float(prof[-1])
+            hist.append(row)
+            te_fh.write(f"{t / 1000.0:.3f}," + ",".join(f"{v:.8g}" for v in prof) + "\n")
+            if ckpt_ms > 0.0 and v is not None and tt_used >= ckpt_ms - 1e-6 and t <= t_end + 1e-6:
+                voltages.append((tt_used, t, np.asarray(v, dtype=np.float64).copy()))
+            ip_ref = float(np.interp(t, ref["time_ms"], ref["ip_A"])) if t <= ref_end + 1e-9 else float("nan")
+            rel = abs(row["ip_A"] - ip_ref) / abs(ip_ref) if abs(ip_ref) > 1.0e4 else 0.0
+            row["ip_ref_A"] = ip_ref
+            row["ip_rel"] = rel
+            if len(hist) % 100 == 0:
+                print(
+                    f"t={t:8.1f} ms Ip={row['ip_A']:.6e} ref={ip_ref:.6e} rel={rel:.3e} "
+                    f"Rmin={row['xleft_m']:.4f} Rmax={row['xright_m']:.4f} "
+                    f"k={row['elong']:.4f} Z={row['zmag_m']:.5f} "
+                    f"Te={row['te0_eV']:.4g} Ti={row['ti0_eV']:.4g} "
+                    f"Pohm={row['P_ohm_MW']:.4g} Pecrh={row['P_ecrh_MW']:.4g} "
+                    f"Pemo={row['P_emo_MW']:.4g} Pline={row['P_line_MW']:.4g} "
+                    f"Pbrem={row['P_brem_MW']:.4g} Pcyc={row['P_cyclo_MW']:.4g} "
+                    f"Pqpr={row['P_qpr_MW']:.4g} Pion={row['P_ioniz_MW']:.4g} "
+                    f"Pex={row['P_exch_MW']:.4g} Pcx={row['P_cx_MW']:.4g} "
+                    f"Palf={row['P_alpha_MW']:.4g} 1d={one_d} step={dt*1e3:.0f} ms",
+                    flush=True,
+                )
+            if len(hist) % 2000 == 0:
+                if voltages:
+                    volt_path = os.path.join(out_dir, "pf_voltage_75to80s.csv")
+                    write_voltages(volt_path, voltages)
+                _save(out_dir, hist, stop, table, ctrl, t_wall0, dep, at_ckpt, voltages)
+            if not probed and t > 3500.0:
+                probe = os.path.join(out_dir, "pickle_probe.pkl")
+                save_checkpoint(probe, S, hist, ctrl_hist, st, timer, last)
+                loaded, _, _, _, _ = resume_checkpoint(probe)
+                if abs(float(loaded["S"].ge2.tt) - float(S.ge2.tt)) > 1e-6:
+                    raise RuntimeError("checkpoint round-trip changed tt")
+                os.remove(probe)
+                probed = True
+                print(f"checkpoint probe ok at t={t:.1f} ms", flush=True)
+            if t <= ref_end + 1e-9 and rel > ip_stop:
+                stop = f"early stop: Ip rel {rel:.6f} > {ip_stop} at t={t} ms"
+                break
+            if not did_ckpt and t >= ckpt_ms - 1e-6:
+                t_hit = time.perf_counter()
+                wall_seg1 = t_hit - t_wall0
+                at_ckpt = dict(row)
+                ckpt_path = os.path.join(out_dir, f"state_t{ckpt_ms:.0f}.pkl")
+                save_checkpoint(ckpt_path, S, hist, ctrl_hist, st, timer, last)
+                wall_pickle = time.perf_counter() - t_hit
+                t_r0 = time.perf_counter()
+                ck, st, timer, R, ctrl = resume_checkpoint(ckpt_path)
+                S = ck["S"]
+                last = ck["last"]
+                xpt_seen = ctrl.xpt_switch_time_ms
+                wall_replay = time.perf_counter() - t_r0
+                did_ckpt = True
+                t_seg2 = time.perf_counter()
+                print(
+                    f"CHECKPOINT t={t:.1f} ms path={ckpt_path} "
+                    f"seg1_s={wall_seg1:.3f} pickle_s={wall_pickle:.3f} replay_s={wall_replay:.3f}",
+                    flush=True,
+                )
+            if t >= t_end - 1e-9:
+                break
+    except Exception as e:  # noqa: BLE001
+        stop = f"exception at tt={float(S.ge2.tt)}: {type(e).__name__}: {e}"
+        traceback.print_exc()
+    finally:
+        te_fh.flush()
+        te_fh.close()
+    if t_seg2 is not None:
+        wall_seg2 = time.perf_counter() - t_seg2
+    if voltages:
+        volt_path = os.path.join(out_dir, "pf_voltage_75to80s.csv")
+        write_voltages(volt_path, voltages)
+    _save(out_dir, hist, stop, table, ctrl, t_wall0, dep, at_ckpt, voltages,
+          extra={
+              "wall_seg1_s": wall_seg1,
+              "wall_pickle_s": wall_pickle,
+              "wall_replay_s": wall_replay,
+              "wall_seg2_s": wall_seg2,
+              "checkpoint": ckpt_path,
+              "voltages": volt_path,
+              "n_voltage_rows": len(voltages),
+              "te_profile": te_path,
+              "at_80": hist[-1] if hist else None,
+          })
+    print(
+        f"STOP: {stop or 'reached t_end'} wall_s={time.perf_counter() - t_wall0:.3f} "
+        f"seg1_s={wall_seg1} seg2_s={wall_seg2} rows={len(voltages)} volt={volt_path} te={te_path}",
+        flush=True,
+    )
+
+
+def _save(out_dir, hist, stop, table, ctrl, t_wall0, dep=None, at_ckpt=None, voltages=None, extra=None):
+    path = os.path.join(out_dir, "history.json")
+    tmp = path + ".tmp"
+    payload = {
+        "hist": hist,
+        "stop": stop,
+        "ech_table": table,
+        "deposition": dep,
+        "at_checkpoint": at_ckpt,
+        "xpt_switch_time_ms": None if ctrl is None else ctrl.xpt_switch_time_ms,
+        "wall_s": time.perf_counter() - t_wall0,
+        "n_voltage_rows": 0 if not voltages else len(voltages),
+        "ip_stop": 0.5,
+    }
+    if extra:
+        payload.update(extra)
+    with open(tmp, "w") as fh:
+        json.dump(payload, fh)
+    os.replace(tmp, path)
+
+
+if __name__ == "__main__":
+    main()

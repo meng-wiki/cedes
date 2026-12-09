@@ -53,6 +53,23 @@ class PassiveElement:
 
 
 @dataclass
+class FluxLoop:
+    R: float
+    Z: float
+
+
+@dataclass
+class MagneticProbe:
+    """Pick-up probe. ``angle`` is the direction of B_parallel, radians from +R."""
+
+    R: float
+    Z: float
+    angle: float
+    length: float
+    n_segments: int = 1
+
+
+@dataclass
 class Limiter:
     R: np.ndarray
     Z: np.ndarray
@@ -84,6 +101,9 @@ class MachineDescription:
     passives: list[PassiveElement]
     limiter: Limiter
     grid: GridSpec
+    loops: list[FluxLoop] = field(default_factory=list)
+    probes: list[MagneticProbe] = field(default_factory=list)
+    probe_segments: int = 1
 
     @property
     def n_coil(self) -> int:

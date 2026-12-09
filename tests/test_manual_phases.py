@@ -75,7 +75,7 @@ def test_14795_uses_manual_phases_and_disk():
     cfg = Config.load(ROOT / "configs/14795.yaml", [])
     ph = ds.ManualPhases.from_cfg(cfg)
     assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.rampdown_ms, ph.end_ms) == (
-        500.0, 540.0, 800.0, 1200.0, 1430.0)
+        500.0, 520.0, 800.0, 1200.0, 1430.0)
     disk = ds.DiskParams.from_cfg(cfg.get("rampup", "disk"))
     assert disk.radius_m == pytest.approx(cfg.get("startup", "phase_b", "disk_radius_m"))
     assert cfg.get("startup", "phase_b", "shape") == "disk"
@@ -84,7 +84,7 @@ def test_14795_uses_manual_phases_and_disk():
 def test_run_dispatches_to_manual(monkeypatch):
     seen = {}
 
-    def fake(cfg, ph, t_end, out_dir, verbose):
+    def fake(cfg, ph, t_end, out_dir, verbose, save_at=()):
         seen["ph"] = ph
         return {"manual": True}
 
@@ -109,11 +109,13 @@ def test_rescue_relaxes_lam_tol_only_on_the_last_try(monkeypatch):
     monkeypatch.setattr(ru, "advance", fake_advance)
     ctx = {"tj": None, "solver": None, "experiment": None, "ts": None, "R_phys": None}
     cfg = Config(raw={"solver": {"lam_tol": 0.2, "outer_accept": 0.01}}, root=ROOT)
-    st, recs, halved = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125,
-                                        rescue_lam_tol=0.35)
-    assert halved == "rescued" and recs == ["rec"]
-    assert [x[0] for x in seen] == [1.0, 0.5, 0.25, 0.125, 0.125]
+    st, recs, halved, kind = ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125,
+                                              rescue_lam_tol=0.35)
+    assert halved == "rescued" and kind == "relaxed" and recs == ["rec"]
+    # Halve to min_ms, then Picard+frozen mask, then the relaxed accept. Not below 0.25 ms.
+    assert [x[0] for x in seen] == [1.0, 0.5, 0.25, 0.25, 0.25]
     assert seen[-1][1:] == (0.35, 0.1) and all(x[1] == 0.2 for x in seen[:-1])
+    assert seen[-2][1:] == (0.2, 0.01)
     with pytest.raises(StepError):
         ru.step_adaptive("s", ctx, cfg, 1.0, 0.25, rescue_accept=0.1, rescue_min_ms=0.125)
 
@@ -127,21 +129,27 @@ def test_disk_start_14795_maps_the_chord_and_hands_over():
     assert ctx["phase_b"].meta["t_bd_ms"] == 500.0 and ctx["phase_b"].meta["kind"] == "disk"
     res, info = ds.c0_from_disk(ctx, cfg, ru.step_config(cfg), ph.rampup_ms, ie.C0Params(),
                                 ds.DiskParams.from_cfg(cfg.get("rampup", "disk")))
-    i = ctx["phase_b"].at(540.0)
-    assert res.ok and res.Ip == pytest.approx(ctx["phase_b"].Ip[i], rel=1e-6)
+    i = ctx["phase_b"].at(ph.rampup_ms)
+    assert res.ok
+    assert ctx["phase_b"].meta["ip_mode"] == "linear"
+    assert res.meta["target_iter"] == 0
+    assert res.Ip == pytest.approx(ctx["phase_b"].meta["I_target_A"], rel=1e-3)
     disk, c0 = info["passes"][0], info["passes"][-1]
     assert np.isfinite(disk["rho_ch"]).sum() >= 8
-    assert np.all(np.isfinite(c0["rho_ch"])) and float(np.nanmin(c0["rho_ch"])) < 0.1
+    # Flux-conserving C0 sits slightly off the chord: the innermost mapped ρ is still in the core.
+    assert np.all(np.isfinite(c0["rho_ch"])) and float(np.nanmin(c0["rho_ch"])) < 0.2
     # With the coils fixed the static solve stops converging below the chord's axis pressure;
     # the first steps blend the rest in.
     assert -1.0 < c0["pressure_error"] <= 0.01 and c0["p0_eq_Pa"] > 10.0
-    state, _geo, table = ru.handover(ctx, cfg, sw_probe(res))
-    assert table["Ip_rel"] < 1e-4 and table["passive_identical"]
+    state, _geo, table = ru.handover(ctx, cfg, sw_probe(res, ph.rampup_ms))
+    # Flux-conserving passives leave the vessel; the phase-B currents are not copied.
+    assert table["passives"] == "flux_conserving" and not table["passive_identical"]
+    assert table["Ip_eq_A"] == pytest.approx(table["Ip_target_A"], rel=1e-3)
 
 
-def sw_probe(res):
+def sw_probe(res, t_ms=540.0):
     from cedes.startup import switching as sw
-    return sw.Probe(540.0, float(res.Ip), float("nan"), res, {}, True, {"trigger": "manual"})
+    return sw.Probe(float(t_ms), float(res.Ip), float("nan"), res, {}, True, {"trigger": "manual"})
 
 
 def test_three_shots_keep_the_14795_disk_and_ksigma_cap():
@@ -150,11 +158,18 @@ def test_three_shots_keep_the_14795_disk_and_ksigma_cap():
     for shot, end in expect.items():
         cfg = Config.load(ROOT / f"configs/{shot}.yaml", [])
         ph = ds.ManualPhases.from_cfg(cfg)
-        assert (ph.rampdown_ms, ph.end_ms) == (1200.0, end)
+        assert (ph.breakdown_ms, ph.rampup_ms, ph.flattop_ms, ph.rampdown_ms, ph.end_ms) == (
+            500.0, 520.0, 800.0, 1200.0, end)
+        assert cfg.get("rampup", "step", "vs_pid", "start_ms") == pytest.approx(520.0)
         assert cfg.get("rampup", "disk", "radius_m") == pytest.approx(0.25)
         assert cfg.get("startup", "phase_b", "disk_radius_m") == pytest.approx(0.25)
-        assert cfg.get("rampup", "step", "ip_fit", "max") == pytest.approx(4.0)
-        assert cfg.get("rampup", "step", "ip_fit", "scalar") == "sigma_corr"
+        fit = cfg.get("rampup", "step", "ip_fit")
+        assert fit["scalar"] == "eccd"
+        assert fit["by_scalar"]["sigma_corr"]["max"] == pytest.approx(4.0)
+        assert fit["by_scalar"]["eccd"]["min"] == pytest.approx(0.0)
+        assert "ip_fit" not in (cfg.get("rampup", "flattop") or {})
+        assert "ip_fit" not in (cfg.get("rampup", "rampdown") or {})
+        assert cfg.get("startup", "phase_b", "ip", "mode") == "linear"
         assert cfg.get("rampup", "rampdown", "solver", "ip_range_kA") == [1, 800]
         assert cfg.get("rampup", "ip_target") == "synthetic"
 
@@ -225,6 +240,12 @@ def test_resume_does_not_replay_startup(monkeypatch, tmp_path):
     monkeypatch.setattr(ru, "loop", fake_loop)
     cfg = Config.load(ROOT / "configs/14795.yaml", [])
     ru.run_resume(cfg, tmp_path / "checkpoint_flattop", 1430.0, None, verbose=False)
+
+
+def test_auto_mode_rejects_linear_breakdown():
+    cfg = Config.load(ROOT / "configs/14795.yaml", ["rampup.phases.mode=auto"])
+    with pytest.raises(ValueError, match="manual"):
+        ru.run(cfg, 600.0, None, verbose=False)
 
 
 def test_held_rows_are_interpolated(tmp_path):

@@ -10,6 +10,10 @@ PATTERN = re.compile(r"dina|difmf|torax|meq|ptefit|freegs|fge|metis|liuqe", re.I
 SKIP = (
     Path("io") / "adapters",
     Path("compare.py"),
+    # These modules read or compare the external scenario by the name the plan gave them.
+    Path("compare_dina.py"),
+    Path("iter_discharge.py"),
+    Path("io") / "scenario.py",
 )
 
 
