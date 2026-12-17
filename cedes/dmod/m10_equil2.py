@@ -1450,8 +1450,14 @@ def _main(S, st, R):
     # M3b（§4.2 #7）: energy(S, st) 替换为输运步（密度+能量；本地代码落地，M3c 接线）。
     #   TransportStage.step 内：read_geom→read_view→[亚步 assemble+advance]→
     #   write_profiles→write_handoff→write_diag；源配置经 S._transport_cfg 注入（默认 None）。
+    #   P1（gate 1 整改）：实例缓存于 S._transport_stage 跨步复用，锯齿 Δ 触发状态
+    #   （_last_q0/_last_dm0_axis）跨步存活，不再每步新建。
     from cedes.tp1d.stage import TransportStage
-    TransportStage(getattr(S, "_transport_cfg", None), source="enit_nb").step(S, st, tay)
+    stage = getattr(S, "_transport_stage", None)
+    if stage is None:
+        stage = TransportStage(getattr(S, "_transport_cfg", None), source="enit_nb")
+        S._transport_stage = stage
+    stage.step(S, st, tay)
     q = S.dfm4.q
     if float(S.c_q_test.q_test) <= 0.1:
         S.c_q_test.q_test = 0.97

@@ -311,6 +311,11 @@ def main():
         R = m9.registry(st, timer)
         ctrl = D.make_controller(S)
         last = None
+    # P4（gate 1 整改）：启动期挂 S._transport_cfg = 原始 yaml dict，供 m10_equil2.py
+    # 的 TransportStage(getattr(S, "_transport_cfg", None)) 读取（resume/新建两分支汇合点）。
+    import yaml
+    from pathlib import Path
+    S._transport_cfg = yaml.safe_load(Path(deposition_yaml()).read_text("utf-8"))
     m7ec.apply_ec_cd(S, st, ec_cfg["ec_cd"], ec_cfg["ech_params"])
     m7p.apply_gas(S, fuel_cfg["gas"])
     m7p.apply_pellet(st, fuel_cfg["pellet"])

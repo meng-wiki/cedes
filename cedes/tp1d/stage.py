@@ -384,14 +384,15 @@ class TransportStage:
     """输运步编排器（m3_coupling_spec §4.2 对照表 #4/#7 的 equil2 替换）。
 
     一步 = read_geom → read_view →（sawtooth 事件检测）→ [亚步 assemble+advance] →
-    write_profiles → write_handoff → write_diag（§4.1）。M3b 只落地本类与单测，
-    不接线 equil2 控制流（M3c）。
+    write_profiles → write_handoff → write_diag（§4.1）。已接线 equil2
+    （m10_equil2.py:1450，实例缓存于 S._transport_stage 跨步复用，锯齿 Δ 触发状态
+    _last_q0/_last_dm0_axis 跨步存活）。
 
-    配置键（§3.4，M3b 只解析）：
+    配置键（§3.4）：
       transport.density.model   "programmed" | "evolve"   密度是否真实演化
       transport.density.pellets "off" | "events"          弹丸是否事件亚步
-      sawtooth.mix              "none" | "flatten"        sawtooth 重建方式
-      coupling.mode             "one_shot"（M3b 仅此档）   equil2↔输运 耦合方式
+      sawtooth.mix              "none" | "flatten"        sawtooth 重建方式（flatten M3c）
+      coupling.mode             "one_shot" | "subcycled" | "picard"（subcycled/picard M3c）
     """
 
     def __init__(self, cfg=None, source="enit_nb"):
@@ -399,6 +400,12 @@ class TransportStage:
         self.source = source
         self._last_q0 = None
         self._last_dm0_axis = None
+        self._last_rho = None
+        if not self.cfg:
+            warnings.warn(
+                "TransportStage: transport 配置未注入（cfg 空/None）——ECH/NBI/加料源全 OFF，"
+                "仅自洽源（欧姆/轫致/回旋/α/交换）有效，谨防 nkuai 静默无源跑",
+                RuntimeWarning)
 
     # ---- 配置键读取 -----------------------------------------------------
     def _get(self, *path, default=None):
@@ -415,25 +422,59 @@ class TransportStage:
     def pellet_events(self) -> bool:
         return self._get("transport", "density", "pellets", default="off") == "events"
 
+    def sawtooth_mix(self) -> str:
+        return str(self._get("sawtooth", "mix", default="none"))
+
+    def coupling_mode(self) -> str:
+        return str(self._get("coupling", "mode", default="one_shot"))
+
     # ---- sawtooth 事件检测（§4.6）------------------------------------
     def _detect_event(self, S, geom) -> bool:
-        """sawtooth 事件：n_dif==1 | |Δq0|>5% | |Δdm0_axis|>2%（相对上一步）。"""
-        event = False
+        """sawtooth 事件：n_dif==1 | |Δq0|>5% | |Δdm0_axis|>2%（相对上一步）。
+
+        P3：触发时打印事件诊断行（事件类型、q0/dm0_axis 前后值、网格变更 guard、
+        时间戳），供 M3c 对照 §4.6 判据。
+        """
+        triggers = []
         try:
-            if int(getattr(S.halo2e, "n_dif", 0)) == 1:
-                event = True
+            n_dif = int(getattr(S.halo2e, "n_dif", 0))
         except Exception:
-            pass
+            n_dif = 0
+        if n_dif == 1:
+            triggers.append("n_dif")
+
         q0 = float(geom.q[1])
-        if (self._last_q0 is not None
-                and abs(q0 - self._last_q0) / max(abs(self._last_q0), 1.0e-30) > 0.05):
-            event = True
+        prev_q0 = self._last_q0
+        if (prev_q0 is not None
+                and abs(q0 - prev_q0) / max(abs(prev_q0), 1.0e-30) > 0.05):
+            triggers.append("dq0>5%")
+
         dm0_axis = float(S.dfm2.dm0[1])
-        if (self._last_dm0_axis is not None
-                and abs(dm0_axis - self._last_dm0_axis) / max(abs(self._last_dm0_axis), 1.0e-30) > 0.02):
-            event = True
+        prev_dm0 = self._last_dm0_axis
+        if (prev_dm0 is not None
+                and abs(dm0_axis - prev_dm0) / max(abs(prev_dm0), 1.0e-30) > 0.02):
+            triggers.append("ddm0>2%")
+
+        rho = np.asarray(geom.rho, dtype=np.float64)
+        grid_changed = False
+        if self._last_rho is not None:
+            grid_changed = (rho.shape != self._last_rho.shape
+                            or not np.allclose(rho, self._last_rho, rtol=0.0, atol=1.0e-12))
+
+        event = bool(triggers)
+        if event:
+            q0_prev = f"{prev_q0:.6g}" if prev_q0 is not None else "nan"
+            dm0_prev = f"{prev_dm0:.6g}" if prev_dm0 is not None else "nan"
+            print(
+                f"[sawtooth] event @t={float(geom.time_stamp):.1f} ms "
+                f"mode={self.sawtooth_mix()} triggers={','.join(triggers)} "
+                f"q0={q0_prev}->{q0:.6g} dm0_axis={dm0_prev}->{dm0_axis:.6g} "
+                f"grid_changed={grid_changed}",
+                flush=True)
+
         self._last_q0 = q0
         self._last_dm0_axis = dm0_axis
+        self._last_rho = rho
         return event
 
     # ---- 弹丸事件亚步调度（§4.5）-------------------------------------
@@ -508,13 +549,26 @@ class TransportStage:
         return write_diag(S, led)
 
     def _build_handoff(self, S, st, source) -> CurrentHandoff:
-        """CurrentHandoff：sigma=sigk、j_bs=ajb（coefficients raw）；j_ni 零占位（M3c）。"""
+        """CurrentHandoff：sigma=sigk、j_bs=ajb（coefficients raw）；j_ni=ss.j_cd（A/m²）。
+
+        P2：j_ni 不再硬编码零，改走推进后 recompute 的 SourceSet.j_cd（=j_ec+j_nb，
+        §3.1）；j_total_kA=∫j_cd dA（与 ledger._integrate_kA 同法）。
+        """
+        from cedes.tp1d import solver
+        from cedes.tp1d.ledger import _integrate_kA
         coeff = coefficients(build_coeff_input(S, te=st.te, ti=st.ti), source=source)
         n = int(S.n_m.n)
         sigk = np.asarray(coeff.sigk[:n], dtype=np.float64)
         ajb = np.asarray(coeff.ajb[:n], dtype=np.float64)
-        j_ni = np.zeros(n)
-        return CurrentHandoff(sigma=sigk, j_bs=ajb, j_ni=j_ni, j_total_kA=0.0)
+        configs = load_source_configs(self.cfg)
+        coeff_input = build_coeff_input(S)
+        view = read_view(S)
+        recompute = solver.make_recompute(coeff_input, configs, view, source=source,
+                                          t_s=float(st.t_s))
+        _, ss = recompute(st.te, st.ti)
+        j_ni = np.asarray(ss.j_cd, dtype=np.float64)
+        j_total_kA = _integrate_kA(j_ni, view.rho, view.dV, view.R0, view.a)
+        return CurrentHandoff(sigma=sigk, j_bs=ajb, j_ni=j_ni, j_total_kA=j_total_kA)
 
     def _build_ledger(self, S, st, source):
         """推进后剖面的账本（含 boundary_cond 行，§7⑤）。"""

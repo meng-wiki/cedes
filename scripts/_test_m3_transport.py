@@ -196,6 +196,63 @@ def unit_pellet():
     return 1 if fail else 0
 
 
+def unit_substeps():
+    """_substeps：事件边界切分 + 8 亚步上限回退（P6）。"""
+    stage = TransportStage(_m3_cfg(), source="enit_nb")
+    configs = load_source_configs(CONFIG)
+    checks = []
+    # 单事件严格在窗内 (350, 350.25]（事件 350.125）→ 2 亚步，边界含 350.125
+    subs = stage._substeps(350.0, 0.25, configs)
+    checks.append(("单事件切 2 亚步", len(subs) == 2
+                   and abs(subs[0][1] + subs[1][1] - 0.25) < 1e-12
+                   and abs(subs[0][1] - 0.125) < 1e-12))
+    # 无事件窗 (350, 350.124] → 1 亚步
+    subs0 = stage._substeps(350.0, 0.124, configs)
+    checks.append(("无事件 1 亚步", len(subs0) == 1))
+    # 起始边界不双计：窗 (350.125, 350.25]，事件 350.125 在起点不计 → 1 亚步
+    subs_s = stage._substeps(350.125, 0.125, configs)
+    checks.append(("起点边界不双计", len(subs_s) == 1))
+    # 8 亚步上限：2.0 s 窗含 16 事件 > 8 → 回退单步
+    subs_big = stage._substeps(350.0, 2.0, configs)
+    checks.append(("8 上限回退单步", len(subs_big) == 1))
+    fail = 0
+    for label, ok in checks:
+        fail += 0 if ok else 1
+        print(f"_substeps {label}：{'PASS' if ok else 'FAIL'}")
+    return 1 if fail else 0
+
+
+def unit_sawtooth_state():
+    """P1：单实例跨步 _last_q0/_last_dm0_axis 保留 → 两步 Δ 跳变触发事件。"""
+    stage = TransportStage(_m3_cfg(), source="enit_nb")
+
+    def mk_geom(q0, t_ms=75000.0):
+        return types.SimpleNamespace(
+            q=np.array([0.0, q0, 1.1, 1.2]),
+            rho=np.array([0.0, 0.02, 0.04, 0.06]),
+            time_stamp=t_ms)
+
+    def mk_S(dm0, n_dif=0):
+        return types.SimpleNamespace(
+            halo2e=types.SimpleNamespace(n_dif=n_dif),
+            dfm2=types.SimpleNamespace(dm0=np.array([0.0, dm0, 0.1, 0.2])))
+
+    ev1 = stage._detect_event(mk_S(1.0), mk_geom(1.0))     # 首步无参考 → 不触发
+    ev2 = stage._detect_event(mk_S(1.0), mk_geom(1.10))    # Δq0=10%>5% → 触发
+    ev3 = stage._detect_event(mk_S(1.0), mk_geom(1.10))    # 无跳变 → 不触发
+    ok_q0 = (ev1 is False) and (ev2 is True) and (ev3 is False)
+
+    stage2 = TransportStage(_m3_cfg(), source="enit_nb")
+    stage2._detect_event(mk_S(1.0), mk_geom(1.0))
+    ev_dm0 = stage2._detect_event(mk_S(1.03), mk_geom(1.0))  # Δdm0=3%>2% → 触发
+    ok_dm0 = ev_dm0 is True
+
+    ok = ok_q0 and ok_dm0
+    print(f"sawtooth 跨步 Δ 触发：q0 跳变={'PASS' if ok_q0 else 'FAIL'}  "
+          f"dm0 跳变={'PASS' if ok_dm0 else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def main():
     ckpt = os.path.join(repo_root, "runs", "ecrh-75-80", "state_t75000.pkl")
     S, _ = source_ledger.load_state(ckpt)
@@ -207,6 +264,8 @@ def main():
     rc |= unit_gas(view, configs)
     rc |= unit_alpha(view, configs)
     rc |= unit_pellet()
+    rc |= unit_substeps()
+    rc |= unit_sawtooth_state()
     print("RESULT:", "PASS" if rc == 0 else "FAIL")
     return rc
 
