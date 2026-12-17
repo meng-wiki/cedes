@@ -271,29 +271,52 @@ def _live_view(frozen_view, te, ti, si, qde0, qdq0):
     )
 
 
-def make_recompute(coeff_input, configs, frozen_view, source="enit"):
+def make_recompute(coeff_input, configs, frozen_view, source="enit", t_s=None, dt_s=0.0):
     """构建同源 recompute 回调（P1-a）：``recompute(te, ti) -> (si, sourceset)``。
 
     系数由 coefficients.py live 复算，源由 assemble()（live providers）复算，二者与
     账本严格同源（SourceSet 单一来源）。``advance`` 消费此回调，求解器 RHS =
     SourceSet.P_e/P_i，与账本读的是同一对象。
+
+    ``t_s``/``dt_s``（M3b 亚步）：事件亚步时间窗传给 assemble；缺省 t_s 取
+    frozen_view.t_s、dt_s=0（向后兼容 M2b）。
     """
     qde0, qdq0 = frozen_aux_deposition(frozen_view)
-    t_s = float(frozen_view.t_s)
+    if t_s is None:
+        t_s = float(frozen_view.t_s)
 
     def recompute(te, ti):
         coeff_input.te0 = np.asarray(te, float)
         coeff_input.tq0 = np.asarray(ti, float)
         si = coefficients(coeff_input, source=source).to_si()
         lv = _live_view(frozen_view, te, ti, si, qde0, qdq0)
-        ss = assemble(configs, lv, t_s)
+        ss = assemble(configs, lv, t_s, dt_s=dt_s)
         return si, ss
 
     return recompute
 
 
 # --------------------------------------------------------------------------- 一步推进（P1-b）
-def advance(state, recompute, dt, max_retry=3):
+def _density_substep(nd, nt, ne, S_D, S_T, dt, n_floor=1.0e17):
+    """显式密度子步（M3b）：n_D += dt·S_D，n_T += dt·S_T，n_e = n_D + n_T（准中性）。
+
+    S_D/S_T 为 1/(m³·s)（SourceSet 合并剖面）；地板保证非负、n_e≥n_floor。
+    返回 (nd_new, nt_new, ne_new)。
+    """
+    nd = np.asarray(nd, dtype=np.float64)
+    nt = np.asarray(nt, dtype=np.float64)
+    if S_D is not None:
+        nd = nd + dt * np.asarray(S_D, dtype=np.float64)
+    if S_T is not None:
+        nt = nt + dt * np.asarray(S_T, dtype=np.float64)
+    nd = np.maximum(nd, 0.0)
+    nt = np.maximum(nt, 0.0)
+    ne = nd + nt
+    ne = np.maximum(ne, n_floor)
+    return nd, nt, ne
+
+
+def advance(state, recompute, dt, max_retry=3, evolve_density=False):
     """一步 Picard×2 推进（P1-b：残差 + dt 减半重试 + 诊断回填）。
 
     ``recompute(te, ti) -> (si, sourceset)`` 同源回调（make_recompute 产出）。
@@ -302,7 +325,8 @@ def advance(state, recompute, dt, max_retry=3):
     - Picard×2：两次线性解、中间刷新系数+源；
     - 残差（_residual）> RESIDUAL_TOL（20%）→ dt 减半重试（≤max_retry 次）；
     - LinAlgError（块奇异，P3-d）同样 dt 减半重试；
-    - 诊断回填：n_picard=2、residual=末次残差、last_dt=实际步长。
+    - 诊断回填：n_picard=2、residual=末次残差、last_dt=实际步长；
+    - evolve_density（M3b）：能量收敛后显式密度子步（nd/nt/ne += dt·S_D/S_T）。
     """
     rho = state.geom.rho
     Vp = state.geom.Vp
@@ -340,6 +364,12 @@ def advance(state, recompute, dt, max_retry=3):
 
     state.te = te2
     state.ti = ti2
+    # 密度子步（显式，M3b；M2b evolve_density=False 时跳过）
+    if evolve_density:
+        si, ss = recompute(te2, ti2)
+        nd, nt, ne = _density_substep(nd, nt, ne, ss.S_D, ss.S_T, dt_cur)
+    state.nd = nd
+    state.nt = nt
     state.ne = ne
     state.t_s += dt_cur
     state.last_dt = dt_cur
@@ -349,21 +379,25 @@ def advance(state, recompute, dt, max_retry=3):
 
 
 # --------------------------------------------------------------------------- 时间推进（solve 入口）
-def solve(state, recompute, dt=2.0e-3, n_steps=100, fixed_dt=True):
+def solve(state, recompute, dt=2.0e-3, n_steps=100, fixed_dt=True, evolve_density=False):
     """时间推进循环（M2b solve 入口）。返回 (history, last_sourceset)。
 
     ``fixed_dt=True``（M2 固定 dt）：不调 suggest_dt；``fixed_dt=False``：每步末按
-    suggest_dt 接线（M3 活耦合用）。
+    suggest_dt 接线（M3 活耦合用）。``evolve_density``（M3b）：密度真实演化。
     """
-    hist = {"te": [], "ti": [], "pe": [], "pi": [], "dl": [], "residual": []}
+    hist = {"te": [], "ti": [], "ne": [], "nd": [], "nt": [],
+            "pe": [], "pi": [], "dl": [], "residual": []}
     dt_cur = dt
     last_ss = None
     for _step in range(n_steps):
-        state, _converged = advance(state, recompute, dt_cur)
+        state, _converged = advance(state, recompute, dt_cur, evolve_density=evolve_density)
         si, ss = recompute(state.te, state.ti)
         last_ss = ss
         hist["te"].append(state.te.copy())
         hist["ti"].append(state.ti.copy())
+        hist["ne"].append(state.ne.copy())
+        hist["nd"].append(state.nd.copy())
+        hist["nt"].append(state.nt.copy())
         hist["pe"].append(ss.P_e.copy())
         hist["pi"].append(ss.P_i.copy())
         hist["dl"].append(si["del"].copy())

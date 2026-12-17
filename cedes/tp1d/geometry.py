@@ -26,7 +26,7 @@ class EqGeom:
     a: float               # 小半径，m
     q: np.ndarray          # q(ρ)
     psi: np.ndarray        # ψ(ρ)（由 difmf3 状态提供）
-    time_stamp: float      # 平衡快照时刻（s），供亚步滞后判断
+    time_stamp: float      # 平衡快照时刻（ms），供亚步滞后判断
 
     @classmethod
     def from_checkpoint(cls, view: Any) -> "EqGeom":

@@ -25,7 +25,8 @@ import numpy as np
 
 from cedes.tp1d.coefficients import CoeffInput, coefficients
 from cedes.tp1d.geometry import EqGeom  # noqa: F401  (read_geom 返回类型；F5 迁入 geometry.py)
-from cedes.tp1d.state import TransportView
+from cedes.tp1d.sources import assemble, load_source_configs
+from cedes.tp1d.state import TransportState, TransportView
 
 
 # ---------------------------------------------------------------------------
@@ -372,3 +373,163 @@ def write_diag(S: Any, led: "LedgerReport") -> str:
     """
     from cedes.tp1d.ledger import render
     return render(led)
+
+
+# ---------------------------------------------------------------------------
+# M3b：TransportStage 一步编排（m3_coupling_spec §4.1 链路）
+# ---------------------------------------------------------------------------
+
+
+class TransportStage:
+    """输运步编排器（m3_coupling_spec §4.2 对照表 #4/#7 的 equil2 替换）。
+
+    一步 = read_geom → read_view →（sawtooth 事件检测）→ [亚步 assemble+advance] →
+    write_profiles → write_handoff → write_diag（§4.1）。M3b 只落地本类与单测，
+    不接线 equil2 控制流（M3c）。
+
+    配置键（§3.4，M3b 只解析）：
+      transport.density.model   "programmed" | "evolve"   密度是否真实演化
+      transport.density.pellets "off" | "events"          弹丸是否事件亚步
+      sawtooth.mix              "none" | "flatten"        sawtooth 重建方式
+      coupling.mode             "one_shot"（M3b 仅此档）   equil2↔输运 耦合方式
+    """
+
+    def __init__(self, cfg=None, source="enit_nb"):
+        self.cfg = cfg or {}
+        self.source = source
+        self._last_q0 = None
+        self._last_dm0_axis = None
+
+    # ---- 配置键读取 -----------------------------------------------------
+    def _get(self, *path, default=None):
+        cur = self.cfg
+        for p in path:
+            if not isinstance(cur, dict) or p not in cur:
+                return default
+            cur = cur[p]
+        return cur
+
+    def evolve_density(self) -> bool:
+        return self._get("transport", "density", "model", default="programmed") == "evolve"
+
+    def pellet_events(self) -> bool:
+        return self._get("transport", "density", "pellets", default="off") == "events"
+
+    # ---- sawtooth 事件检测（§4.6）------------------------------------
+    def _detect_event(self, S, geom) -> bool:
+        """sawtooth 事件：n_dif==1 | |Δq0|>5% | |Δdm0_axis|>2%（相对上一步）。"""
+        event = False
+        try:
+            if int(getattr(S.halo2e, "n_dif", 0)) == 1:
+                event = True
+        except Exception:
+            pass
+        q0 = float(geom.q[1])
+        if (self._last_q0 is not None
+                and abs(q0 - self._last_q0) / max(abs(self._last_q0), 1.0e-30) > 0.05):
+            event = True
+        dm0_axis = float(S.dfm2.dm0[1])
+        if (self._last_dm0_axis is not None
+                and abs(dm0_axis - self._last_dm0_axis) / max(abs(self._last_dm0_axis), 1.0e-30) > 0.02):
+            event = True
+        self._last_q0 = q0
+        self._last_dm0_axis = dm0_axis
+        return event
+
+    # ---- 弹丸事件亚步调度（§4.5）-------------------------------------
+    def _pellet_window(self, configs):
+        for cfg in configs:
+            if cfg.kind == "pellet" and cfg.enabled:
+                p = cfg.params
+                return (float(p.get("t0", 350.0)), float(p.get("t1", 400.0)),
+                        float(p.get("f_pel", 8.0)))
+        return (0.0, 0.0, 0.0)
+
+    def _substeps(self, t_s, dt, configs):
+        """返回 [(t_sub, sub_dt), ...]；pellet_events 时按事件时间切分，亚步上限 8。"""
+        if not self.pellet_events():
+            return [(t_s, dt)]
+        t0, t1, f_pel = self._pellet_window(configs)
+        if f_pel <= 0.0 or t_s + dt < t0 or t_s > t1:
+            return [(t_s, dt)]
+        bounds = [t_s]
+        k_start = int(np.floor((t_s - t0) * f_pel + 1.0e-9)) + 1
+        k_end = int(np.floor((t_s + dt - t0) * f_pel + 1.0e-9))
+        for k in range(k_start, k_end + 1):
+            t_ev = t0 + k / f_pel
+            if t0 <= t_ev <= t1 and t_s < t_ev <= t_s + dt:
+                bounds.append(t_ev)
+        bounds.append(t_s + dt)
+        bounds = sorted(set(bounds))
+        if len(bounds) - 1 > 8:  # 亚步上限 8（§4.5）
+            return [(t_s, dt)]
+        return [(bounds[i], bounds[i + 1] - bounds[i]) for i in range(len(bounds) - 1)]
+
+    # ---- 一步编排（§4.1）---------------------------------------------
+    def step(self, S: Any, st: TransportState, dt: float = 2.0e-3,
+             source: str | None = None) -> str:
+        """输运一步。返回 write_diag 的渲染字符串。"""
+        from cedes.tp1d import solver
+        source = source or self.source
+
+        geom = read_geom(S)
+        view = read_view(S)
+        event = self._detect_event(S, geom)
+        if event:
+            # M3b：sawtooth 钩子只检测 + 重读几何（q/dm0 已更新）；保守重映射留 M3c
+            geom = read_geom(S)
+
+        # 刷新推进状态（从当前 view）
+        st.geom = geom
+        st.rho = geom.rho
+        st.ne = view.ne.copy()
+        st.nd = view.nd.copy()
+        st.nt = view.nt.copy()
+        st.te = view.te.copy()
+        st.ti = view.ti.copy()
+        st.zeff = view.zeff.copy()
+        st.t_s = view.t_s
+
+        # 源配置 + 亚步推进
+        configs = load_source_configs(self.cfg)
+        coeff_input = build_coeff_input(S)
+        t0 = float(view.t_s)
+        for t_sub, sub_dt in self._substeps(t0, dt, configs):
+            recompute = solver.make_recompute(coeff_input, configs, view, source=source,
+                                              t_s=t_sub, dt_s=sub_dt)
+            st, _conv = solver.advance(st, recompute, sub_dt,
+                                       evolve_density=self.evolve_density())
+
+        # 写回（剖面 + 源总和 + 电流交接 + 账本）
+        write_profiles(S, st, source=source)
+        h = self._build_handoff(S, st, source)
+        write_handoff(S, h)
+        led = self._build_ledger(S, st, source)
+        return write_diag(S, led)
+
+    def _build_handoff(self, S, st, source) -> CurrentHandoff:
+        """CurrentHandoff：sigma=sigk、j_bs=ajb（coefficients raw）；j_ni 零占位（M3c）。"""
+        coeff = coefficients(build_coeff_input(S, te=st.te, ti=st.ti), source=source)
+        n = int(S.n_m.n)
+        sigk = np.asarray(coeff.sigk[:n], dtype=np.float64)
+        ajb = np.asarray(coeff.ajb[:n], dtype=np.float64)
+        j_ni = np.zeros(n)
+        return CurrentHandoff(sigma=sigk, j_bs=ajb, j_ni=j_ni, j_total_kA=0.0)
+
+    def _build_ledger(self, S, st, source):
+        """推进后剖面的账本（含 boundary_cond 行，§7⑤）。"""
+        from cedes.tp1d import solver
+        from cedes.tp1d.ledger import (boundary_cond_row, compute_boundary_cond,
+                                       compute_ledger)
+        configs = load_source_configs(self.cfg)
+        coeff_input = build_coeff_input(S)
+        view = read_view(S)
+        recompute = solver.make_recompute(coeff_input, configs, view, source=source,
+                                          t_s=float(st.t_s))
+        si, ss = recompute(st.te, st.ti)
+        rows = compute_ledger(ss, view)
+        p_e, p_i = compute_boundary_cond(st.te, st.ti, si["chi_e_times_g2"],
+                                         si["chi_i_times_g2"], st.ne,
+                                         st.geom.rho, st.geom.Vp)
+        rows.append(boundary_cond_row(p_e, p_i))
+        return rows

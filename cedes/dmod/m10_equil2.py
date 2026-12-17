@@ -1436,7 +1436,7 @@ def _main(S, st, R):
     if float(S.ge2.tt) > M["tt_h_to_l"] - 500.:
         vic_prof_chg1(S, st)
     gamma_z_reads(S, st)
-    dens_prog_dt(S, st)
+    # M3b（§4.2 #4）: dens_prog_dt(S, st) 移除 —— 密度演化并入下方 TransportStage.step
     n = int(S.n_m.n)
     S.en6.vn[:n] = S.mid2.vi[:n] / 1.e5
     vic_t_edge(S, st)
@@ -1447,7 +1447,11 @@ def _main(S, st, R):
     R["ech_power_calc"](S, st)
     R["pow_emo"](S, st)
     R["nbi_calc"](S, st)
-    energy(S, st)
+    # M3b（§4.2 #7）: energy(S, st) 替换为输运步（密度+能量；本地代码落地，M3c 接线）。
+    #   TransportStage.step 内：read_geom→read_view→[亚步 assemble+advance]→
+    #   write_profiles→write_handoff→write_diag；源配置经 S._transport_cfg 注入（默认 None）。
+    from cedes.tp1d.stage import TransportStage
+    TransportStage(getattr(S, "_transport_cfg", None), source="enit_nb").step(S, st, tay)
     q = S.dfm4.q
     if float(S.c_q_test.q_test) <= 0.1:
         S.c_q_test.q_test = 0.97

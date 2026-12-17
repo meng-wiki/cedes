@@ -2,11 +2,14 @@
 
 复用 ``deposit`` 后按真实磁面体积重归一（∫q_beam dV = P_abs，与 m7_nbi.py 同
 逻辑），P_e/P_i 为慢化电子/离子分量。meta["input"] = P_abs（吸收功率）。
+
+M3b：S_D = beam_rate·d_D/V_total（束粒子回流，0-D 均摊，p_abs/(energy_eV·e)）。
 """
 from __future__ import annotations
 
 import numpy as np
 
+from cedes.constants import E_CHARGE
 from cedes.heating.nbi import BeamConfig, deposit
 from cedes.tp1d.sources import SourceSpec, register
 
@@ -45,6 +48,11 @@ def nbi(view, cfg, t_s, dt_s: float = 0.0):
     Z = np.zeros_like(view.rho)
     dep = deposit(bcfg, None, R, Z, view.rho, view.ne, view.te, view.ti, view.zeff, pot=view.pot)
     p_abs = float(bcfg.power_W - dep.shine_through_W)
+    energy_eV = float(p.get("energy_eV", 1.0e6))
+    d_D = float(p.get("d_D", 1.0))
+    beam_rate = p_abs / (energy_eV * E_CHARGE)  # D/s（束粒子回流）
+    V_total = float(np.sum(view.dV))
+    S_D = np.full(view.rho.shape, beam_rate * d_D / V_total) if V_total > 1.0e-30 else None
 
     integral = float(np.sum(dep.q_beam * view.dV))
     scale = p_abs / integral if integral > 1e-30 else 0.0
@@ -54,11 +62,12 @@ def nbi(view, cfg, t_s, dt_s: float = 0.0):
         name=cfg.name,
         P_e=q_e,
         P_i=q_i,
+        S_D=S_D,
         meta={
             "kind": "heating",
             "input": p_abs / 1.0e6,
             "input_unit": "MW",
             "status": "OK",
-            "note": f"P_abs={p_abs/1e6:.4g} MW，∫(P_e+P_i)dV 归一",
+            "note": f"P_abs={p_abs/1e6:.4g} MW，∫(P_e+P_i)dV 归一，回流 {beam_rate:.4g} D/s",
         },
     )
