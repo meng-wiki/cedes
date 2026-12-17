@@ -11,7 +11,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("gas")
-def gas(view, cfg, t_s):
+def gas(view, cfg, t_s, dt_s: float = 0.0):
     p = cfg.params
     t_nodes = p.get("t_s", ()) or ()
     n_d_nodes = p.get("n_d_1e19", ()) or ()
@@ -24,8 +24,8 @@ def gas(view, cfg, t_s):
         name=cfg.name,
         meta={
             "kind": "particle",
-            "input": n_d_1e19 * 10.0,  # 编程密度目标（1e20 s⁻¹；n_d_1e19 → ×10）
-            "input_unit": "1e20_s",
+            "input": n_d_1e19 * 0.1,  # 编程密度目标（1e20 m⁻³；n_d_1e19 是 1e19 m⁻³ → ×0.1 = n_d_s）
+            "input_unit": "1e20_m-3",
             "status": "INFO",
             "note": "气喷编程密度目标（n_dd_read 直接编程，1-D 相）",
         },

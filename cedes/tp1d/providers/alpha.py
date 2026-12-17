@@ -13,7 +13,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("alpha")
-def alpha(view, cfg, t_s):
+def alpha(view, cfg, t_s, dt_s: float = 0.0):
     ratio = (view.nd / 2.0 + view.nt / 3.0) / np.maximum(view.ne, 1.0)
     qe, qi, _pfus = alpha_power(view.nd, view.nt, view.ti, view.te, ratio)
     input_MW = float(np.sum(view.sal_power * view.dV)) / 1.0e6

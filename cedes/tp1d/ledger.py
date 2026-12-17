@@ -51,6 +51,13 @@ def _integrate_MW(q_si, dV) -> float:
     return float(np.sum(np.asarray(q_si, dtype=np.float64) * np.asarray(dV, dtype=np.float64))) / 1.0e6
 
 
+def _integrate_rate(S_D, dV) -> float:
+    """粒子源密度 S_D [1/(m³·s)] 体积积分 → 注入率 [s⁻¹]（F9：非 MW 语义）。"""
+    if S_D is None:
+        return 0.0
+    return float(np.sum(np.asarray(S_D, dtype=np.float64) * np.asarray(dV, dtype=np.float64)))
+
+
 def _integrate_kA(j_cd, rho, dV, R0, a) -> float:
     """电流密度环向面积分 → kA（dA = dV/(2πR)，轴处 rho≈0 置零）。"""
     if j_cd is None:
@@ -73,7 +80,7 @@ def _spec_integral(spec, view) -> float:
             return float(spec.meta.get("input", 0.0) or 0.0)   # 标量损耗（线辐射）
         return _integrate_MW(spec.P_e, view.dV)          # P_e 已负号
     if kind == "particle":
-        return _integrate_MW(spec.S_D, view.dV)          # 占位：1/(m³·s) 无体积分语义
+        return _integrate_rate(spec.S_D, view.dV)        # ∫S_D dV = 注入率（s⁻¹，F9）
     # heating（含分量/标量）
     if spec.P_e is None and spec.P_i is None:
         # 标量分量（emo_e / emo_i）：积分 == 输入，恒等

@@ -70,8 +70,8 @@ class SourceSpec:
 
     ``meta`` 键约定：
       "kind"       "heating" | "loss" | "exchange" | "particle" | "current"
-      "input"      输入参考（能量 MW；粒子 1e20 s⁻¹）——账本「输入 vs 积分」比对
-      "input_unit" "MW" | "1e20_s"
+      "input"      输入参考（能量 MW；粒子 1e20 s⁻¹ 注入率 / 1e20 m⁻³ 密度目标）——账本「输入 vs 积分」比对
+      "input_unit" "MW" | "1e20_s" | "1e20_m-3"
       "status"     默认状态覆盖："OK" | "INFO" | "OFF"（source_ledger 同语义）
       "note"       账本说明文字
     """
@@ -91,8 +91,33 @@ class SourceSpec:
 # --------------------------------------------------------------------------- #
 
 
+class ProviderView(Protocol):  # pragma: no cover - 仅类型注解
+    """Provider 的最小只读视图（F1）。
+
+    M2 起 solver 传入「演化视图」（当前 TransportState 的只读视图），包裹类源
+    （ohmic/brems/cyclotron/qpr/line/ech/aux/emo_e/emo_i/exchange）据此 live 复算，
+    而非读 checkpoint 冻结的 q_* 数组。物理 providers 只依赖这组字段。
+    """
+
+    rho: np.ndarray
+    dV: np.ndarray
+    R0: float
+    a: float
+    ne: np.ndarray
+    nd: np.ndarray
+    nt: np.ndarray
+    te: np.ndarray
+    ti: np.ndarray
+    zeff: np.ndarray
+    pot: np.ndarray
+    ndop: float
+    ndh: float
+    nij: int
+
+
 class Provider(Protocol):  # pragma: no cover - 仅类型注解
-    def __call__(self, view: Any, cfg: SourceConfig, t_s: float) -> SourceSpec: ...
+    def __call__(self, view: ProviderView, cfg: SourceConfig, t_s: float,
+                 dt_s: float = 0.0) -> SourceSpec: ...
 
 
 REGISTRY: dict[str, Provider] = {}
@@ -128,6 +153,13 @@ class SourceSet:
     S_T: np.ndarray
     t_s: float = 0.0
 
+    def particle_source_e(self) -> np.ndarray:
+        """F8：密度方程电子源 S_e := S_D + S_T（准中性，v1 杂质冻结）。
+
+        providers 不单独输出 S_e；求解器层由本规则合成（§7.4）。
+        """
+        return self.S_D + self.S_T
+
 
 def _zeros_like(arr: np.ndarray | None, n: int) -> np.ndarray:
     if arr is not None:
@@ -135,12 +167,32 @@ def _zeros_like(arr: np.ndarray | None, n: int) -> np.ndarray:
     return np.zeros(n, dtype=np.float64)
 
 
-def assemble(configs: list[SourceConfig], view: Any, t_s: float) -> SourceSet:
+def _add_channel(dst: np.ndarray, src: np.ndarray | None, label: str,
+                 name: str, n: int) -> None:
+    """F6：校验通道形状（len==n）与 NaN，然后原地累加。"""
+    if src is None:
+        return
+    arr = np.asarray(src, dtype=np.float64)
+    if arr.shape[0] != n:
+        raise ValueError(f"source {name!r} 通道 {label} 长度 {arr.shape[0]} != 网格 n={n}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"source {name!r} 通道 {label} 含 NaN/Inf")
+    dst += arr
+
+
+def assemble(configs: list[SourceConfig], view: Any, t_s: float,
+             dt_s: float = 0.0) -> SourceSet:
     """按 config 列表装配 SourceSet：逐源调用 provider，合并各通道剖面。
 
-    规则（架构 §3.2）：
-    - provider 是纯函数：``(view, cfg, t_s) -> SourceSpec``，不写全局状态；
-    - 禁用的 config 跳过；kind 未注册时抛 ``KeyError``（fail-fast，防静默漏源）。
+    规则（架构 §3.2 + M2 F1/F6/F7/F8）：
+    - provider 是纯函数：``(view, cfg, t_s, dt_s) -> SourceSpec``，不写全局状态；
+    - 禁用的 config 跳过；kind 未注册时抛 ``KeyError``（fail-fast，防静默漏源）；
+    - ``dt_s``（F7）：事件亚步时间窗，M3 弹丸在 [t, t+dt] 内分摊沉积用，默认 0 向后兼容；
+    - ``meta["merge"]``（F2/F6）：True ⇔ 并入求解器合并剖面；False ⇔ 仅账本行
+      （ECRH/emo 分量、交换内部转移不并入合并剖面）；
+    - 形状校验（F6）：各通道 ``len == n`` 断言 + NaN fail-fast，防静默广播/错位；
+    - S_e（F8）：providers 不单独出 S_e，求解器用 ``SourceSet.particle_source_e()``
+      按 S_e := S_D + S_T 合成（v1 杂质冻结）。
     """
     n = int(view.rho.shape[0])
     sources: list[SourceSpec] = []
@@ -153,7 +205,7 @@ def assemble(configs: list[SourceConfig], view: Any, t_s: float) -> SourceSet:
                 f"未注册的源类型 kind={cfg.kind!r}（source {cfg.name!r}）。"
                 f" 已注册: {sorted(REGISTRY)}"
             )
-        sources.append(provider(view, cfg, t_s))
+        sources.append(provider(view, cfg, t_s, dt_s=dt_s))
 
     P_e = _zeros_like(sources[0].P_e if sources else None, n)
     P_i = _zeros_like(P_e, n)
@@ -163,19 +215,13 @@ def assemble(configs: list[SourceConfig], view: Any, t_s: float) -> SourceSet:
     S_T = _zeros_like(P_e, n)
     for s in sources:
         if not s.meta.get("merge", True):
-            continue  # 对账/分量通道（如 ECRH 沉积、emo 分量），不并入合并剖面
-        if s.P_e is not None:
-            P_e += s.P_e
-        if s.P_i is not None:
-            P_i += s.P_i
-        if s.j_cd is not None:
-            j_cd += s.j_cd
-        if s.S_e is not None:
-            S_e += s.S_e
-        if s.S_D is not None:
-            S_D += s.S_D
-        if s.S_T is not None:
-            S_T += s.S_T
+            continue  # 对账/分量通道（如 ECRH 沉积、emo 分量、交换），不并入合并剖面
+        _add_channel(P_e, s.P_e, "P_e", s.name, n)
+        _add_channel(P_i, s.P_i, "P_i", s.name, n)
+        _add_channel(j_cd, s.j_cd, "j_cd", s.name, n)
+        _add_channel(S_e, s.S_e, "S_e", s.name, n)
+        _add_channel(S_D, s.S_D, "S_D", s.name, n)
+        _add_channel(S_T, s.S_T, "S_T", s.name, n)
     return SourceSet(sources, P_e, P_i, j_cd, S_e, S_D, S_T, t_s)
 
 

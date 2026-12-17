@@ -12,7 +12,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("brems")
-def brems(view, cfg, t_s):
+def brems(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         P_e=-view.q_brems,
@@ -21,7 +21,7 @@ def brems(view, cfg, t_s):
 
 
 @register("cyclotron")
-def cyclotron(view, cfg, t_s):
+def cyclotron(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         P_e=-view.q_cyclo,
@@ -30,7 +30,7 @@ def cyclotron(view, cfg, t_s):
 
 
 @register("qpr")
-def qpr(view, cfg, t_s):
+def qpr(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         P_e=-view.q_qpr,
@@ -39,7 +39,7 @@ def qpr(view, cfg, t_s):
 
 
 @register("line")
-def line(view, cfg, t_s):
+def line(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         meta={

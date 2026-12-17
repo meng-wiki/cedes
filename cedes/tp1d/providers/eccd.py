@@ -13,7 +13,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("eccd")
-def eccd(view, cfg, t_s):
+def eccd(view, cfg, t_s, dt_s: float = 0.0):
     power_W = cfg.power_MW_at(t_s) * 1.0e6
     params = cfg.params
 

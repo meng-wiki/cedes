@@ -12,7 +12,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("pellet")
-def pellet(view, cfg, t_s):
+def pellet(view, cfg, t_s, dt_s: float = 0.0):
     p = cfg.params
     t0 = float(p.get("t0", 350.0))
     t1 = float(p.get("t1", 400.0))

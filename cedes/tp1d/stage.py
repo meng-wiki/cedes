@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 
+from cedes.tp1d.geometry import EqGeom  # noqa: F401  (read_geom 返回类型；F5 迁入 geometry.py)
 from cedes.tp1d.state import TransportView
 
 
@@ -47,24 +48,8 @@ def _integrate_MW(q_si: np.ndarray, dV: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
-# 耦合契约数据类（纯声明；M1/M2 迁至 geometry.py / state.py / ledger.py）
+# 耦合契约数据类（EqGeom 已迁 geometry.py；CurrentHandoff 保留在 stage 作唯一写者）
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class EqGeom:
-    """平衡 → 输运的几何快照（§3.1）。由 stage 从 ptoke1 / m10_equil2 状态提取。"""
-
-    rho: np.ndarray        # 归一化小半径网格 [0,1]，长度 n（= S.n_m.n）
-    s_rho: np.ndarray      # dmod cde 扩散网格（difmf3 用）
-    Vp: np.ndarray         # V'(ρ)，m^3（由 mid2.vi/ha 与 cont13e.rmag 换算）
-    g2: np.ndarray         # ⟨g²⟩ = ⟨(∇ρ)²/R²⟩ 几何因子，m^-2
-    R0: float              # 大半径，m
-    B0: float              # 真空场，T
-    a: float               # 小半径，m
-    q: np.ndarray          # q(ρ)
-    psi: np.ndarray        # ψ(ρ)（由 difmf3 状态提供）
-    time_stamp: float      # 平衡快照时刻（s），供亚步滞后判断
 
 
 @dataclass
@@ -167,6 +152,13 @@ def read_view(S: Any) -> "TransportView":
     ndop = float(S.en14.ndop)
     ndh = float(S.keys8.ndh)
     nij = int(S.en27.nij)
+    # χ 模型标量（F3，冻结；coefficients.py live 移植 enit_kav 用）
+    key_t11 = int(S.en33.key_t11)
+    anom_e = float(S.en33.anom_e)
+    anom_i = float(S.en33.anom_i)
+    kcchp = int(S.en33.kcchp)
+    ro_bar = float(S.c_ener2.ro_bar)
+    alf_bar = float(S.c_ener2.alf_bar)
 
     # 原生源项剖面 → SI W/m³
     q_ohmic = _to_power_density(S.en16.qdh, n)
@@ -205,6 +197,8 @@ def read_view(S: Any) -> "TransportView":
         rho=rho, dV=dV, R0=R0, a=a,
         ne=ne, nd=nd, nt=nt, te=te, ti=ti, zeff=zeff, pot=pot,
         ndop=ndop, ndh=ndh, nij=nij,
+        key_t11=key_t11, anom_e=anom_e, anom_i=anom_i, kcchp=kcchp,
+        ro_bar=ro_bar, alf_bar=alf_bar,
         q_ohmic=q_ohmic, q_brems=q_brems, q_cyclo=q_cyclo, q_qpr=q_qpr,
         q_ecrh=q_ecrh, q_de0=q_de0, q_dq0=q_dq0,
         q_alpha_e=q_alpha_e, q_alpha_i=q_alpha_i,

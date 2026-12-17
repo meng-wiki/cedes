@@ -12,7 +12,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("nbi")
-def nbi(view, cfg, t_s):
+def nbi(view, cfg, t_s, dt_s: float = 0.0):
     power_W = cfg.power_MW_at(t_s) * 1.0e6
     p = cfg.params
     if not cfg.enabled or power_W <= 0.0:

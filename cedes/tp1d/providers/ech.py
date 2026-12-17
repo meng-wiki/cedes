@@ -5,7 +5,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("ech")
-def ech(view, cfg, t_s):
+def ech(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         P_e=view.q_ecrh,

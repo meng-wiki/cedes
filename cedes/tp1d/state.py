@@ -6,17 +6,21 @@
 
 单位铁律（spec v1.5 §0.1 + §3.5）：
   - 剖面密度 ne/nd/nt/nh  m⁻³（dmod en1.pne × 1e19）
-  - 温度 te/ti            eV（dmod en2.te0 keV × 1e3）
+  - 温度 te/ti            eV（dmod en2.te0 已是 eV × 1.0，_enit_nb.py:86 佐证）
   - 长度 / 体积           m / m³（dmod cm 换算）
   - 源密度 P_e/P_i        W/m³（dmod "MW/cm³×PNOR" 换算，见 stage._POW_SI）
-  - 交换系数 dl           W/(m³·keV)（保持 keV 量纲以对齐 source_ledger 的 en26.del）
+  - 交换系数 dl           W/(m³·eV)（enit_kav:218 的 del，T 用 eV 量纲）
   numpy-only，禁 import cedes.dmod。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:  # pragma: no cover
+    from cedes.tp1d.geometry import EqGeom
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,11 @@ class TransportView:
       zeff           有效电荷
       pot            杂质势（Stix 分流用，无量纲）
       ndop/ndh/nij   开关标量（α 开关 / 欧姆开关 / NBI 开关）
+      χ 模型标量（F3，冻结，coefficients.py live 系数移植用）：
+        key_t11        χ_e 模型分支选择（0/1/2/3）
+        anom_e/anom_i  反常电子 / 离子输运增强因子
+        kcchp          χ_i 通道开关（1 时 xii = 0.1·dxe）
+        ro_bar/alf_bar Coppi-Tang 修正（x11 外区乘法因子）
       原生源项数组（stage 已换算到 SI）：
         q_ohmic      欧姆加热密度（W/m³）
         q_brems      轫致辐射密度（W/m³，损耗为正号存储）
@@ -42,7 +51,7 @@ class TransportView:
         q_alpha_e/q_alpha_i  α 自热电子 / 离子密度（W/m³）
         q_beam/q_beam_e/q_beam_i  NBI 束总 / 电子 / 离子密度（W/m³）
         sal_power    3.5e6·sal 聚变功率密度（W/m³，α 输入参考）
-        dl           交换系数（W/(m³·keV)）
+        dl           交换系数（W/(m³·eV)）
       标量（SI）：
         emoe_W/emoq_W  emo 电子 / 离子输入（W）
         ech_in_MW       ECRH 发射器表功率总和（MW）
@@ -68,6 +77,12 @@ class TransportView:
     ndop: float
     ndh: float
     nij: int
+    key_t11: int
+    anom_e: float
+    anom_i: float
+    kcchp: int
+    ro_bar: float
+    alf_bar: float
     q_ohmic: np.ndarray
     q_brems: np.ndarray
     q_cyclo: np.ndarray
@@ -97,12 +112,18 @@ class TransportView:
 
 @dataclass
 class TransportState:
-    """可写推进状态（M2 求解器落地；M1 仅声明，未实现推进）。"""
+    """可写推进状态（M2 求解器，§4.2）。F4 扩展：+geom/+zeff/+诊断字段。"""
 
-    rho: np.ndarray
-    ne: np.ndarray
-    nd: np.ndarray
-    nt: np.ndarray
-    te: np.ndarray
-    ti: np.ndarray
+    geom: "EqGeom"            # 冻结几何引用（geometry.py，F5）
+    rho: np.ndarray           # n 长
+    ne: np.ndarray            # m⁻³
+    nd: np.ndarray            # m⁻³
+    nt: np.ndarray            # m⁻³
+    te: np.ndarray            # eV
+    ti: np.ndarray            # eV
+    zeff: np.ndarray          # 冻结（v1）
     t_s: float = 0.0
+    # 诊断
+    last_dt: float = 0.0
+    n_picard: int = 0
+    residual: float = 0.0     # 最后一步最大相对增量

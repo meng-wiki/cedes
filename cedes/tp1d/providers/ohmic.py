@@ -5,7 +5,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("ohmic")
-def ohmic(view, cfg, t_s):
+def ohmic(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         P_e=view.q_ohmic * view.ndh,

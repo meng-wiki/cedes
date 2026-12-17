@@ -9,7 +9,7 @@ from cedes.tp1d.sources import SourceSpec, register
 
 
 @register("aux")
-def aux(view, cfg, t_s):
+def aux(view, cfg, t_s, dt_s: float = 0.0):
     aux_in_W = (
         view.emoe_W
         + view.emoq_W
@@ -37,7 +37,7 @@ def aux(view, cfg, t_s):
 
 
 @register("emo_e")
-def emo_e(view, cfg, t_s):
+def emo_e(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         meta={
@@ -52,7 +52,7 @@ def emo_e(view, cfg, t_s):
 
 
 @register("emo_i")
-def emo_i(view, cfg, t_s):
+def emo_i(view, cfg, t_s, dt_s: float = 0.0):
     return SourceSpec(
         name=cfg.name,
         meta={
