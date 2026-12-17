@@ -500,6 +500,60 @@ def _p_loss(S, st):
         qpr[i] = qpr[i] * al1
 
 
+def _stix_split(S):
+    """NBI 束沉积 en16e.qbeam → en16.qpe/qpq（电子/离子慢化分流，_enit_nb.py:247-266 同式）。
+
+    M3b 用 TransportStage.step 替换 energy() 后 enit_numeric 不再被调，en16.qpe/qpq 无人
+    填充 → source_powers 的 P_nbi_MW 恒 0（run_15s_ecrh.py:248-249 读 qpe+qpq），且
+    write_profiles 的 en9.qe0/qq0 丢 NBI 项（stage.py:361-366）。此处按 enit_numeric 的
+    Stix 分流同式补齐：qpe[i]=(1-al)·qbeam[i]、qpq[i]=al·qbeam[i]，al 为束离子份额。
+    """
+    n = int(S.n_m.n)
+    p23 = 2.0 / 3.0
+    qpe = S.en16.qpe
+    qpq = S.en16.qpq
+    for i in range(n):
+        qpe[i] = 0.0
+        qpq[i] = 0.0
+    nij = int(S.en27.nij)
+    if nij == 0:
+        return
+    eee = float(S.en19.eee)
+    if eee <= 0.0:
+        return
+    dd = float(S.en19.dd)
+    dt = float(S.en19.dt)
+    dh = float(S.en19.dh)
+    pne = S.en1.pne
+    pd0 = S.en1.pd0
+    pt0 = S.en1.pt0
+    ph0 = S.en1.ph0
+    te0 = S.en2.te0
+    qbeam = S.en16e.qbeam
+    for i in range(1, n):
+        pnei = float(pne[i])
+        if pnei <= 0.0:
+            continue
+        pot = (2.0 * float(pd0[i]) + 3.0 * float(pt0[i]) + 1.0 * float(ph0[i])) / pnei
+        if pot <= 0.0:
+            continue
+        zp = pot ** p23
+        za1 = 4.0 / zp
+        z1p = (dd * 2.0 + dt * 3.0 + dh * 1.0) / zp
+        ena1 = 14.8 * float(te0[i]) * za1
+        en1 = 14.8 * float(te0[i]) * z1p
+        ua = ena1 / 3.5e6
+        u = en1 / eee
+        if not (0.0 < ua < 1.0 and 0.0 < u < 1.0):
+            continue
+        uas = math.sqrt(ua)
+        us = math.sqrt(u)
+        al = u * (0.6 + 1.0 / 3.0 * math.log((1.0 - us + u) / ((1.0 + us) * (1.0 + us)))
+                  + 1.1547 * math.atan((2.0 - us) / math.sqrt(3.0) / us))
+        qpe[i] = (1.0 - al) * float(qbeam[i])
+        qpq[i] = al * float(qbeam[i])
+
+
 def enit(S, st):
     """``ENIT_c`` (eni_imp_H.f:17): 1-D transport coefficients and sources (``key_t11 = 1``)."""
     M = _M(st)
@@ -1447,6 +1501,10 @@ def _main(S, st, R):
     R["ech_power_calc"](S, st)
     R["pow_emo"](S, st)
     R["nbi_calc"](S, st)
+    # W60 问题2（NBI 未注入）：energy()（enit_numeric）已替换为 TransportStage.step，
+    # en16.qpe/qpq 无人填充 → source_powers 的 P_nbi_MW 恒 0、write_profiles 丢 NBI 项。
+    # 此处按 enit_numeric 的 Stix 分流同式补齐（nij==0 时清空）。
+    _stix_split(S)
     # M3b（§4.2 #7）: energy(S, st) 替换为输运步（密度+能量；本地代码落地，M3c 接线）。
     #   TransportStage.step 内：read_geom→read_view→[亚步 assemble+advance]→
     #   write_profiles→write_handoff→write_diag；源配置经 S._transport_cfg 注入（默认 None）。
@@ -1455,7 +1513,11 @@ def _main(S, st, R):
     from cedes.tp1d.stage import TransportStage
     stage = getattr(S, "_transport_stage", None)
     if stage is None:
-        stage = TransportStage(getattr(S, "_transport_cfg", None), source="enit_nb")
+        # W60 问题1（χ 分支爆炸）：coefficients 的 "enit_nb" 只实现 _enit_nb.py 的
+        # k_bohm=0 路径（dxq=2·dxe_CT），但生产 config bohm_gbohm=1 走 Bohm/gyro-Bohm
+        # （dxq=10·xi_bgb·gra2+dxq_neo），χ_i 被低估 ~1280× → Ti 爆炸。短期改回已验收
+        # 的 "enit"（Coppi-Tang + 3·新经典），"enit_nb" 去留待 Chief 定。
+        stage = TransportStage(getattr(S, "_transport_cfg", None), source="enit")
         S._transport_stage = stage
     stage.step(S, st, tay)
     q = S.dfm4.q
