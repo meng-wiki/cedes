@@ -4,7 +4,7 @@
 ``enit_kav``.  It:
 
 1. builds 1-D ``rho`` profiles from DINA state and converts units to SI
-   (``ne`` 1e19 m^-3 -> m^-3, ``te``/``ti`` keV -> eV, lengths cm -> m);
+   (``ne`` 1e19 m^-3 -> m^-3, ``te``/``ti`` already eV, lengths cm -> m);
 2. calls the pure ``nbi.deposit`` and rescales the result onto the real
    (non-cylindrical) flux-surface volume so ``int(q_beam dV) = P_abs``;
 3. writes ``en16e.qbeam`` (W/cm^3), ``c_ener12.aj_cd`` (normalised to kA,
@@ -99,8 +99,8 @@ def nbi_calc(S, st=None):
     # --- 1-D profiles, DINA -> SI ---
     rho = np.asarray(S.ge3.a[:n], dtype=np.float64)               # [0,1]
     ne = np.asarray(S.en1.pne[:n], dtype=np.float64) * 1.0e19     # m^-3
-    te = np.asarray(S.en2.te0[:n], dtype=np.float64) * 1.0e3      # eV
-    ti = np.asarray(S.en2.tq0[:n], dtype=np.float64) * 1.0e3      # eV
+    te = np.asarray(S.en2.te0[:n], dtype=np.float64)              # eV (te0 already eV)
+    ti = np.asarray(S.en2.tq0[:n], dtype=np.float64)              # eV (tq0 already eV)
     zeff = np.asarray(S.ge6.zeff[:n], dtype=np.float64)
     pd0 = np.asarray(S.en1.pd0[:n], dtype=np.float64)
     pt0 = np.asarray(S.en1.pt0[:n], dtype=np.float64)
@@ -167,7 +167,7 @@ def nbi_calc(S, st=None):
     S.en19.dd = cfg.d_D
     S.en19.dt = cfg.d_T
     S.en19.dh = cfg.d_H
-    S.en19.eee = cfg.energy_eV / 1.0e3              # keV
+    S.en19.eee = cfg.energy_eV                      # eV (dmod Stix u = 14.8*te0/eee, te0 in eV)
 
     # --- NBCD current profile (normalise like ip_ech_1) ---
     i_nb_kA = cfg.eta_cd * p_abs * cfg.f_back / 1.0e3   # A -> kA

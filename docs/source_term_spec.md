@@ -1,6 +1,6 @@
 # CEDES 源项规格单（dmod 移植线 · transport v1）
 
-版本：v1.5 · 作者：Physicist_Cedes · 日期：2026-12-17（v1.5 修订于 2026-12-18，见修订记录）
+版本：v1.6 · 作者：Physicist_Cedes · 日期：2026-12-17（v1.6 修订于 2026-12-18，见修订记录）
 适用对象：Coder_Cedes（直接照此实现）、Tester_Cedes（据此建验收基准）
 上游契约：`cedes/docs/transport_module_roadmap.md`（Architect_Cedes v1.0）
 参数来源：`cedes/docs/iter_15ma_case_params.md`（Scholar_Cedes）
@@ -16,6 +16,8 @@
 
 > **修订记录 v1.5（2026-12-18，W29 全局密度单位审计）**：§0.3 `c_break7.g_v_s` 单位修正 1e20 s⁻¹ → **m³/s**（气阀流量；源项 g_v·pn_prog 才是 1e20 s⁻¹，m7_zerod.py:394-415）；新增 `c_imas2.pd0_p / pt0_p` 行——**1e19 m⁻³ 表原单位**（n_d.dat/dens.dat，×0.1 才是 1e20；source_ledger.py:302,328 用法佐证）；§0.1 0D 密度行补该例外。其余审计点与约定一致（详见 W29 交付清单）。
 
+> **修订记录 v1.6（2026-12-18，W38/W41 温度单位勘误）**：§0.1 温度行——dmod **剖面温度 te0/tq0（en2 等）实为 eV**，原写 keV 属规格错误。三重佐证：_enit_nb.py:86 `te_k=te0·1e-3`（zrad 表用 keV）、alpha sech 拟合 `exp(−200/Tqi^⅓)` 仅 eV 下非零、M2 存点边值 te0[49]=tq0[49]=100.0 eV（轴 te0[0]=13061 eV）。连带修正：§1.1b 补 dmod 侧 eee 单位契约（eV、1e6；m7_nbi.py:170 现值 1e3 为 W41 已知 bug，修复=写 `cfg.energy_eV`）；§7.1 的 sech/qtor 输入单位标注由 keV 更正为 eV（m7_enit.py:227-228/:220 输入即存点剖面温度）。模块侧（nbi.py/eccd.py）内部 keV/SI 约定不变，接合层负责换算。
+
 ---
 
 ## 0. 共同约定（Coder 必读）
@@ -26,7 +28,7 @@
 |---|---|---|
 | 剖面密度 ne/nd/nt/nh（en1.pne/pd0/pt0/ph0 等） | **1e19 m⁻³** | 例：n_e=1.0e20 m⁻³ 存 10.0；佐证：difmf3.py:40、dina_energy.py:7、dina_picard.py:130、m7_enit.py:23 |
 | 0D 密度 n_d/n0/n_e（c_break1.n_d_s/n0_s 等，en_01 内部） | **1e20 m⁻³** | m7_zerod.py:11；换算：into_impu den=n_d·10（→1e19）、to_0d n_e_s=den·0.1（→1e20）。例外：c_imas2.pd0_p/pt0_p 是 1e19 表原单位（§0.3） |
-| 温度 te0/tq0 | keV | |
+| 剖面温度 te0/tq0（en2 等） | **eV** | W38/W41 确立：_enit_nb.py:86、sech 拟合、vic_t_edge 25 eV；M2 存点边值 te0[49]=100.0 eV。模块侧 nbi.py 自约定 keV（e=energy_eV/1e3），接合层换算 |
 | 长度（a、R、ha、vi） | cm | vi = dV/dρ 相关 |
 | 功率密度（qpe/qpq/qe0/qq0/qbeam/sb_ech1/qde0…） | **PNOR 归一：字段值 = W/cm³ ÷ 6.25e8** | PNOR = 6.25e8 W（enit_kav 常量） |
 | 0D 功率（q_ech_s、p_oh） | W（q_ech_s）/ W·m⁻³（en_01 内 P_oh、P_ech） | en_01 中 P_ech = q_ech_s / V_p，V_p [m³] |
@@ -109,7 +111,7 @@ dI/dl = -n_e σ_eff I          （沿束线，I = 束功率密度）
 **(b) 慢化分流（Stix 1972）**——直接复用 enit_kav 已有实现（m7_enit.py:234-244），不新写：
 
 ```
-u = 14.8·Te(ρ)·z1/eee，其中 z1 = (2d_D + 3d_T + d_H)/pot^(2/3)，eee = 1 MeV（束能，keV）
+u = 14.8·Te(ρ)·z1/eee，其中 z1 = (2d_D + 3d_T + d_H)/pot^(2/3)，eee = 束能（与 Te 同单位：模块侧 nbi.py 用 keV→eee=1000；dmod 侧 te0 存 eV→en19.eee 应为 1e6——m7_nbi.py:170 现值 1e3 是 W41 已知 bug，修复=写 cfg.energy_eV）
 f_i(ρ) = u·(0.6 + 1/3·ln((1-√u+u)/(1+√u)²) + 1.1547·arctan((2-√u)/(√3·√u)))
 ```
 
@@ -335,7 +337,7 @@ CN (73)-(74)（Parks–Turnbull NGS）：
 enit_kav 已实现（m7_enit.py:227-232）：
 
 ```
-sal(ρ) = sech(ρ)·pd0·pt0       sech = D-T 反应率拟合（:227-228，输入 keV）
+sal(ρ) = sech(ρ)·pd0·pt0       sech = D-T 反应率拟合（:227-228，输入 tq0 存值 = eV；teti = tq/93800）
 qnet = 14.6e6·sal               qae = 3.5e6·(1−aal)·sal   qaq = 3.5e6·aal·sal
 aal = 临界能公式（:234-244 的 u 公式，E_α=3.5MeV 分支）
 ```
@@ -358,7 +360,7 @@ aal = 临界能公式（:234-244 的 u 公式，E_α=3.5MeV 分支）
 
 ### 7.1 轫致（已有）
 
-m7_enit.py:220：`qtor = 1e-3·pg²·√tge·zeff²`（DINA 组装，pg = pne 剖面密度 **1e19 存储**（m7_enit.py:123），tge=Te[keV]，输出与 qpe/qce 同归一；前因子 1e-3 为 DINA 原式照搬，绝对量级对照留 P4 辐射统一复核）。
+m7_enit.py:220：`qtor = 1e-3·pg²·√tge·zeff²`（DINA 组装，pg = pne 剖面密度 **1e19 存储**（m7_enit.py:123），tge=Te[eV]（存点剖面温度，v1.6 勘误），输出与 qpe/qce 同归一；前因子 1e-3 为 DINA 原式照搬，绝对量级对照留 P4 辐射统一复核）。
 对照 CN (66)（CRONOS：Pbrem = 5.355e3·Z²·ne20²·√(Te_keV) [W/m³]）：DINA 系数 1e-3·6.25e8 = 6.25e5 W/m³ 基 ≠ 5.355e3·⟨Z²⟩ 通道分解——**规格**：保持 DINA 实现（一致性优先），账本对照 CRONOS 时按 Zeff 通道分解修正系数差异并记录（Tester 第 3 账本）。
 
 ### 7.2 回旋（已有 + 一处必须修正）
