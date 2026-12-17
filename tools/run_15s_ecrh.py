@@ -22,6 +22,9 @@ os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["NUMBA_NUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
+# ITER 15MA 平顶续跑（75→80 s）必须用「CS1 在 300 s 燃尽」的设定；
+# 默认填 300，避免漏设环境变量时走 47.192 s 的参考燃尽、产出错误剖面。
+os.environ.setdefault("CEDES_CS1_BURN_START_S", "300")
 
 import numpy as np
 

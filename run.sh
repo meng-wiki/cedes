@@ -1,40 +1,20 @@
 #!/usr/bin/env bash
-# Simulate one window and write the compare figure.
-# Usage: ./run.sh SHOT T0_MS DURATION_MS
-# Example: ./run.sh 14795 800 100
-#   reads configs/14795.yaml, resumes its stored equilibrium,
-#   advances until T0+DURATION, then writes runs/14795_800_900/compare.png.
+# FNO Te(ρ) 样本一键脚本（ITER 15 MA 平顶 75→75.8 s，400 步 × 2 ms）。
+# 用法: ./run.sh <输出目录> [--center C] [--radius R] [--power MW]
+#   例: ./run.sh runs/fno-te/s0001_c0.40_r0.20_p8 --center 0.4 --radius 0.2 --power 8
+#
+# 可选环境变量:
+#   CEDES_PYTHON    python 解释器，默认 python3
+#   CEDES_PYDEEPS   追加到 PYTHONPATH 的依赖目录（numba/numpy 版本对齐用），默认空
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-PY="${CEDES_PYTHON:-/home/mengwq/workarea/cedes_gs/.venv/bin/python}"
+PY="${CEDES_PYTHON:-python3}"
+PYDEEPS="${CEDES_PYDEEPS:-}"
 
-if [ "$#" -ne 3 ]; then
-    echo "用法: $0 SHOT T0_MS DURATION_MS" >&2
-    echo "示例: $0 14795 800 100" >&2
-    exit 1
-fi
+# PYTHONPATH: 仓库根（供 import cedes）+ 可选依赖目录。线程数、CS1 燃尽时间
+# 都由 run_fno_te.py 在 import 前设好，这里不用重复。
+export PYTHONPATH="$ROOT${PYDEEPS:+:$PYDEEPS}"
 
-SHOT="$1"
-T0="$2"
-DUR="$3"
-CFG="$ROOT/configs/${SHOT}.yaml"
-
-if [ ! -f "$CFG" ]; then
-    echo "配置不存在: $CFG" >&2
-    exit 1
-fi
-if ! [[ "$T0" =~ ^[0-9]+([.][0-9]+)?$ && "$DUR" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    echo "T0 和时长必须是正数，得到 T0=$T0 DUR=$DUR" >&2
-    exit 1
-fi
-
-TEND="$(python3 -c "t=float('$T0')+float('$DUR'); print(int(t) if t==int(t) else t)")"
-OUT="$ROOT/runs/${SHOT}_${T0}_${TEND}"
-
-export JAX_PLATFORMS=cpu
 cd "$ROOT"
-echo "shot=$SHOT  window=${T0}–${TEND} ms  config=$CFG"
-"$PY" -m cedes.run "$CFG" --t-end "$TEND" --out "$OUT"
-"$PY" -m cedes.compare "$OUT" --config "$CFG"
-echo "诊断图: $OUT/compare.png"
+exec "$PY" run_fno_te.py "$@"

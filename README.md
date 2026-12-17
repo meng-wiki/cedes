@@ -1,5 +1,11 @@
 # CEDES
 
+> **本分支 `ecrh-fno-samples`**：生成 ITER 15 MA 平顶段（75→75.8 s）的 FNO Te(ρ) 训练样本。
+> 本科生快速开始请看 **[RUN_FNO_TE.md](RUN_FNO_TE.md)**，一条命令跑通。
+> 下方的 EXL-50U 14795 说明是其他分支/历史内容，与本分支无关。
+
+---
+
 CEDES 是 EXL-50U 平顶段的自由边界、电流驱动放电模拟器，用 Python 和 JAX 在 CPU 上运行。每个 1 ms 物理步同时求解自由边界平衡、未知导体电路和一维电流扩散。温度和密度不求解输运方程，而由一个汤姆孙散射点锚定的解析剖面给出。
 
 当前炮是 14795，从 800 ms 的平衡存点往后演化。
@@ -331,7 +337,10 @@ python -m cedes.control.ip_pid configs/14795.yaml \
 | `README.md` | 算法说明、运行方法和本文件清单 |
 | `.gitignore` | 不提交本地运行结果和缓存 |
 | `pyproject.toml` | 包名、依赖、`cedes-run` / `cedes-compare` 入口和 pytest 配置 |
-| `run.sh` | 按炮号、起点和时长调用演化和诊断图 |
+| `run.sh` | FNO Te(ρ) 样本一键脚本（转发参数给 `run_fno_te.py`） |
+| `fno_te_config.yaml` | FNO Te(ρ) 样本的电子沉积配置：从 `configs/iter_15MA_40ka_kmc.yaml` 复制，三个沉积键放在文件顶部 |
+| `run_fno_te.py` | 从 75 s 存点续跑 400 步生成一组 Te(ρ) 样本的根目录入口 |
+| `RUN_FNO_TE.md` | 生成 FNO 样本的本科生简明指南 |
 
 ### `cedes/`
 
