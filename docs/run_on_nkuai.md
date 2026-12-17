@@ -86,6 +86,13 @@ $PY run_fno_te.py runs/fno-te/s0001_c0.40_r0.20_p8
 # 方式 B：直接跑 15s ECRH 主程序
 #   <out_dir> <t_end_ms> <ip_stop> <ckpt_ms> <resume_pkl>
 $PY tools/run_15s_ecrh.py runs/test_75_80 75800 0.5 0 runs/ecrh-75-80/state_t75000.pkl
+
+# 方式 C：全放电入口（NBI 33MW + EC 20MW + 加料全开，0-520s 五阶段）
+#   源码项时程在 configs/iter_15MA_full_discharge.yaml（case_design §3 五阶段）
+#   冷启动（t=2ms 起跑 520s，慢）：用 ckpt_ms=400000 在 400s 存点一次
+$PY tools/run_full_discharge.py runs/full_discharge 520000 0.5 400000
+#   或从 75s 存点续跑（省掉 0-75s 爬升，推荐）：
+$PY tools/run_full_discharge.py runs/full_discharge 520000 0.5 0 runs/ecrh-75-80/state_t75000.pkl
 ```
 
 跑通标志：日志含 `CS1_BURN_START_S=300.0 scheduled=1` 与 `RESUME ... steps_to_t_end=400 ...`；产出 `te_rho.csv`（400 行 × 100 列，75.002→75.800 s）。
