@@ -22,6 +22,8 @@ import numpy as np
 
 from cedes.heating.nbi import BeamConfig, deposit
 
+_PNOR = 6.25e8
+
 
 def _memo(st):
     return st.memo
@@ -83,13 +85,13 @@ def nbi_calc(S, st=None):
     t_now_s = float(S.ge2.tt) * 1.0e-3           # ms -> s
     power_now = _wave_power(memo, t_now_s, 33.0e6)
     if power_now <= 0.0:
+        # IMPORTANT: do NOT zero en19 (esp. eee). eee=0 makes enit_numeric's
+        # Stix split _div(en1, eee) return inf/NaN -> al=NaN -> qpe/qpq=NaN
+        # -> NaN temperature -> difmf ZeroDivisionError. Keep en19 untouched;
+        # qbeam=0/nij=0 already disables the beam (see the off branch below).
         S.en27.nij = 0
         S.en16e.qbeam[:n] = 0.0
         S.c_ener12.aj_cd[:n] = 0.0
-        S.en19.dd = 0.0
-        S.en19.dt = 0.0
-        S.en19.dh = 0.0
-        S.en19.eee = 0.0
         memo["nbi.wpe"] = 0.0
         memo["nbi.wpq"] = 0.0
         return
@@ -156,7 +158,10 @@ def nbi_calc(S, st=None):
     q_b_i_real = q_b_i_c * scale
 
     # --- DINA COMMON writes ---
-    S.en16e.qbeam[:n] = q_beam_real                 # W/cm^3
+    # en16e.qbeam uses the DINA power convention "MW/cm^3 * PNOR", i.e. the
+    # physical W/cm^3 scaled by PNOR/1e6 (=625). `_vol_mw` in the diagnostic
+    # divides by PNOR and reports MW, matching emo's qde0 (emoe_MW * PNOR).
+    S.en16e.qbeam[:n] = q_beam_real * (_PNOR / 1.0e6)   # W/cm^3 -> MW/cm^3 * PNOR
     S.en27.nij = 1
     # beam species/energy into en19 so enit_kav's Stix split matches nbi.py
     S.en19.dd = cfg.d_D

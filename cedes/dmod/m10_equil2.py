@@ -582,6 +582,16 @@ def enit(S, st):
         qe0, qq0, qdg, dxe, dxq, pnal, pnaln, qde0, qdq0, qnet,
         qtor, qdh, qpe, qpq, qbeam, qae, qaq, sal, pin, pin0, q11, pal, qce, xii,
         dl, x_e, x_i, S.bohm.he_bgb, S.bohm.xi_bgb, q_imp)
+    # ECH heating: mirror m7_enit.enit_kav:99-104. pow_emo zeroes sb_ech1 on
+    # exit, so only the summed launcher profile c_ech4.sb_ech2 contributes.
+    # qde0 gets it ungated (dopp integrates qde0 without ndop), qe0 gated by
+    # ndop (matching the qde0*ndop term inside enit_numeric's qe0 assembly).
+    i_ech = int(S.c_ech0.i_ech)
+    if i_ech == 1:
+        sb_ech2 = S.c_ech4.sb_ech2
+        for i in range(1, n):
+            qde0[i] += sb_ech2[i]
+            qe0[i] += sb_ech2[i] * ndop
     vimp[0].coef_imp = coef_imp
     w_imp = [w0, w1, w2, w3, w4]
     S.vic_012.w_imp2 = w_imp[1]
@@ -1430,6 +1440,13 @@ def _main(S, st, R):
     n = int(S.n_m.n)
     S.en6.vn[:n] = S.mid2.vi[:n] / 1.e5
     vic_t_edge(S, st)
+    # Inject ECH heating (and ECCD) into the 1-D phase, mirroring free_step's
+    # pre_energy (m7_inputs.py:450-451): i_ech=1, refresh p_e2[0] from the
+    # waveform, then pow_emo sums the launchers into c_ech4.sb_ech2 / aj0_ech2.
+    S.c_ech0.i_ech = 1
+    R["ech_power_calc"](S, st)
+    R["pow_emo"](S, st)
+    R["nbi_calc"](S, st)
     energy(S, st)
     q = S.dfm4.q
     if float(S.c_q_test.q_test) <= 0.1:

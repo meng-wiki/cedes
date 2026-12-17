@@ -71,7 +71,8 @@ def apply_ec_cd(S, st, ec_cd=None, ech_params=None):
         return
 
     st.memo["pow_emo.eff_cd"] = float(ec_cd.get("eff_cd", _DEFAULTS["eff_cd"]))
-    S.c_ech14.c_e2[0] = float(ec_cd.get("c_e2_A", _DEFAULTS["c_e2_A"]))
+    c_e2_A = float(ec_cd.get("c_e2_A", _DEFAULTS["c_e2_A"]))
+    S.c_ech14.c_e2[0] = c_e2_A
 
     p = ech_params or {}
     r_axis = float(p.get("r_axis_m", _DEFAULTS["r_axis_m"]))
@@ -85,10 +86,23 @@ def apply_ec_cd(S, st, ec_cd=None, ech_params=None):
     if t_s and p_MW and len(t_s) >= 2:
         # five-phase EC power waveform (spec §3); ech_power_calc refreshes p_e2 each step
         st.memo["ech.power_t_s"] = [float(x) for x in t_s]
-        st.memo["ech.power_p_W"] = [float(x) * 1.0e6 for x in p_MW]
-        S.c_ech8.p_e2[0] = float(p_MW[0]) * 1.0e6
+        # p_e2 is in MEGAWATTS (DINA convention: _p_ech1 does sb_ech1 = shape *
+        # power_ech1 * 6.25e8, so power_ech1 = p_e1 must be bare MW to match the
+        # emo source qde0 whose integral is emoe_MW * PNOR). Writing W (x1e6)
+        # made the ECH heating 1e6x too strong -> equilibrium blow-up at 78.5 s.
+        st.memo["ech.power_p_MW"] = [float(x) for x in p_MW]
+        S.c_ech8.p_e2[0] = float(p_MW[0])
+        p_full_MW = float(max(p_MW))
     else:
-        S.c_ech8.p_e2[0] = float(p.get("power_W", _DEFAULTS["power_W"]))
+        # legacy constant-power key is named power_W (W); convert to MW.
+        S.c_ech8.p_e2[0] = float(p.get("power_W", _DEFAULTS["power_W"])) / 1.0e6
+        p_full_MW = S.c_ech8.p_e2[0]
+    # ECCD current must scale with the instantaneous EC power. The DINA
+    # native path (pow_emo, m7_inputs.py:273) normalizes the driven current to
+    # tpl_ech1 = eff_cd * c_e2 * 1e-3 (kA), a CONSTANT independent of p_e1.
+    # c_e2_A is defined at full power, so store the A/MW efficiency and let
+    # ech_power_calc rescale c_e2[0] = eta * p_e2[0] each step (I_ECCD = eta·P).
+    st.memo["ech.eta_A_per_MW"] = c_e2_A / max(p_full_MW, 1.0)
     S.c_ech8.r_e2[0] = (r_axis + rho_dep * a_minor) * _CM_PER_M
     S.c_ech8.z_e2[0] = z_axis * _CM_PER_M
     S.c_ech8.dr_e2[0] = width * a_minor * _CM_PER_M
@@ -109,7 +123,12 @@ def ech_power_calc(S, st=None):
     """
     memo = _memo(st)
     t_s = memo.get("ech.power_t_s")
-    p_W = memo.get("ech.power_p_W")
-    if not t_s or not p_W or len(t_s) < 2:
+    p_MW = memo.get("ech.power_p_MW")
+    if not t_s or not p_MW or len(t_s) < 2:
         return
-    S.c_ech8.p_e2[0] = float(np.interp(float(S.ge2.tt) * 1.0e-3, t_s, p_W))
+    S.c_ech8.p_e2[0] = float(np.interp(float(S.ge2.tt) * 1.0e-3, t_s, p_MW))
+    # Rescale ECCD current with the instantaneous power (see apply_ec_cd):
+    # c_e2[0] = eta * p_e2[0], so tpl_ech1 = eff_cd * c_e2 * 1e-3 = eta * P_EC.
+    eta = memo.get("ech.eta_A_per_MW")
+    if eta:
+        S.c_ech14.c_e2[0] = eta * S.c_ech8.p_e2[0]

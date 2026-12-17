@@ -100,7 +100,7 @@ def main():
         st.memo["pow_emo.eff_cd"] == 1.0
         and S.c_ech14.c_e2[0] == 5.1e5
         and st.memo["ech.power_t_s"] == EC_T
-        and st.memo["ech.power_p_W"] == [x * 1e6 for x in EC_MW]
+        and st.memo["ech.power_p_MW"] == EC_MW
         and S.c_ech8.p_e2[0] == 0.0                       # P_EC(0) = 0
         and abs(S.c_ech8.r_e2[0] - 660.0) < 1e-9          # (6.2+0.2*2)*100 cm
         and abs(S.c_ech8.dr_e2[0] - 10.0) < 1e-9
@@ -117,7 +117,7 @@ def main():
         S.ge2.tt = t_s * 1000.0
         M7E.ech_power_calc(S, st)
         got = float(S.c_ech8.p_e2[0])
-        rel = abs(got - mw * 1e6) / (mw * 1e6) if mw else abs(got)
+        rel = abs(got - mw) / mw if mw else abs(got)
         ok_ec_calc &= rel < 1e-9
     print(f"ech_power_calc knots {list(expect)} MW -> {'OK' if ok_ec_calc else 'FAIL'}")
 

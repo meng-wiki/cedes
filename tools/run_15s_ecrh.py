@@ -204,6 +204,8 @@ def source_powers(S, one_d):
         "P_ohm_MW": z, "P_ecrh_MW": z, "P_emo_MW": z, "P_line_MW": z,
         "P_brem_MW": z, "P_cyclo_MW": z, "P_qpr_MW": z, "P_ioniz_MW": z,
         "P_exch_MW": z, "P_cx_MW": z, "P_alpha_MW": z,
+        "P_nbi_MW": z, "P_ech_MW": z, "P_emo_dat_MW": z,
+        "P_ech_p_e2_MW": z, "P_ech_power_ech2_MW": z,
     }
     if not one_d:
         v_p = float(S.c_break4.v_p_s)
@@ -238,9 +240,21 @@ def source_powers(S, one_d):
     ha = S.ge3.ha[:n]
     ndop = float(S.en14.ndop)
     ndh = float(S.keys8.ndh)
+    nij = int(S.en27.nij)
     out["P_ohm_MW"] = ndh * _vol_mw(S.en16.qdh, vi, ha, pi)
     out["P_emo_MW"] = ndop * (
         _vol_mw(S.en14.qde0, vi, ha, pi) + _vol_mw(S.en14.qdq0, vi, ha, pi))
+    # NBI beam power (en16.qpe + qpq, W/cm^3 -> MW; gated by nij like en9.qe0/qq0).
+    out["P_nbi_MW"] = nij * (
+        _vol_mw(S.en16.qpe, vi, ha, pi) + _vol_mw(S.en16.qpq, vi, ha, pi))
+    # ECH heating alone (sb_ech2 is the term enit_kav adds into qde0 when i_ech==1).
+    out["P_ech_MW"] = _vol_mw(S.c_ech4.sb_ech2, vi, ha, pi)
+    # emo.dat + aux (c_ener10/11/12) = P_emo minus the ECH piece.
+    out["P_emo_dat_MW"] = out["P_emo_MW"] - out["P_ech_MW"]
+    # Raw launcher-1 power and pow_emo's own volume-integral of sb_ech2 (MW;
+    # p_e2/power_ech2 are bare-MW per DINA's _p_ech1 sb_ech1 = shape*p*PNOR).
+    out["P_ech_p_e2_MW"] = float(S.c_ech8.p_e2[0])
+    out["P_ech_power_ech2_MW"] = float(S.c_ech3.power_ech2)
     out["P_brem_MW"] = -_vol_mw(S.en16.qtor, vi, ha, pi)
     out["P_cyclo_MW"] = -_vol_mw(S.en21.qce, vi, ha, pi)
     out["P_qpr_MW"] = -_vol_mw(S.ge6.qpr, vi, ha, pi)
@@ -388,7 +402,10 @@ def main():
                     f"k={row['elong']:.4f} Z={row['zmag_m']:.5f} "
                     f"Te={row['te0_eV']:.4g} Ti={row['ti0_eV']:.4g} "
                     f"Pohm={row['P_ohm_MW']:.4g} Pecrh={row['P_ecrh_MW']:.4g} "
-                    f"Pemo={row['P_emo_MW']:.4g} Pline={row['P_line_MW']:.4g} "
+                    f"Pemo={row['P_emo_MW']:.4g} Pnbi={row['P_nbi_MW']:.4g} "
+                    f"Pech={row['P_ech_MW']:.4g} Pemodat={row['P_emo_dat_MW']:.4g} "
+                    f"p_e2={row['P_ech_p_e2_MW']:.4g}MW pE2int={row['P_ech_power_ech2_MW']:.4g}MW "
+                    f"Pline={row['P_line_MW']:.4g} "
                     f"Pbrem={row['P_brem_MW']:.4g} Pcyc={row['P_cyclo_MW']:.4g} "
                     f"Pqpr={row['P_qpr_MW']:.4g} Pion={row['P_ioniz_MW']:.4g} "
                     f"Pex={row['P_exch_MW']:.4g} Pcx={row['P_cx_MW']:.4g} "
