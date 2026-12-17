@@ -43,7 +43,6 @@ source_ledger = importlib.util.module_from_spec(_spec)
 sys.modules["source_ledger"] = source_ledger
 _spec.loader.exec_module(source_ledger)
 
-import cedes.tp1d.providers  # noqa: E402,F401  注册全部 provider
 from cedes.tp1d.stage import TransportStage, read_geom, read_view  # noqa: E402
 from cedes.tp1d.state import TransportState  # noqa: E402
 from cedes.tp1d.sources import load_source_configs  # noqa: E402

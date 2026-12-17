@@ -26,6 +26,7 @@ import numpy as np
 from cedes.tp1d.coefficients import CoeffInput, coefficients
 from cedes.tp1d.geometry import EqGeom  # noqa: F401  (read_geom 返回类型；F5 迁入 geometry.py)
 from cedes.tp1d.sources import assemble, load_source_configs
+import cedes.tp1d.providers  # noqa: F401  （副作用导入：注册全部 provider，生产路径自足）
 from cedes.tp1d.state import TransportState, TransportView
 
 
