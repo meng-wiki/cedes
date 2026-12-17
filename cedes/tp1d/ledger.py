@@ -154,6 +154,48 @@ def compute_particle_balance(view, tol: float = 1.0e-6) -> list[LedgerRow]:
                       f"n_d_s={n_d:.6g} vs pd0_p×0.1={prog:.6g}（n_dd_read 直接编程）")]
 
 
+K_BOLTZ = 1.602177e-19  # J/eV（能量方程 u = 1.5·n·k·T）
+
+
+def compute_boundary_cond(te, ti, chi_e_g2, chi_i_g2, ne, rho, Vp):
+    """i=49（最外格点，ρ=1）传导边界损失 P_cond（m3_coupling_spec §7⑤ / W48 ⑥）。
+
+    边界面 j=n-2（格点 n-2 与 Dirichlet 边值 n-1 之间）的热通量：
+        P_cond = k·Vp_f·n_f·κ_f·(T[n-2] − T[n-1]) / Δρ
+    其中 Vp_f/n_f/κ_f 取面两侧平均（与 solver._face_coeff 同口径），κ=χ⟨g²⟩；
+    T[n-1] 为 Dirichlet 边值（100 eV，由 read_view 的 te[-1]/ti[-1] 给出）。
+    返回 (P_cond_e_MW, P_cond_i_MW)；正=出流（内部 T[n-2] > 边值）。
+    """
+    te = np.asarray(te, dtype=np.float64)
+    ti = np.asarray(ti, dtype=np.float64)
+    chi_e = np.asarray(chi_e_g2, dtype=np.float64)
+    chi_i = np.asarray(chi_i_g2, dtype=np.float64)
+    ne = np.asarray(ne, dtype=np.float64)
+    rho = np.asarray(rho, dtype=np.float64)
+    Vp = np.asarray(Vp, dtype=np.float64)
+    n = len(rho)
+    if n < 3:
+        return 0.0, 0.0
+    j = n - 2
+    Vp_f = 0.5 * (Vp[j] + Vp[j + 1])
+    n_f = 0.5 * (ne[j] + ne[j + 1])
+    kap_e = 0.5 * (chi_e[j] + chi_e[j + 1])
+    kap_i = 0.5 * (chi_i[j] + chi_i[j + 1])
+    delta = rho[j + 1] - rho[j]
+    if delta <= 0.0:
+        return 0.0, 0.0
+    P_e = K_BOLTZ * Vp_f * n_f * kap_e * (te[j] - te[j + 1]) / delta
+    P_i = K_BOLTZ * Vp_f * n_f * kap_i * (ti[j] - ti[j + 1]) / delta
+    return P_e / 1.0e6, P_i / 1.0e6
+
+
+def boundary_cond_row(P_e_MW: float, P_i_MW: float) -> LedgerRow:
+    """boundary_cond 账本行（§7⑤）：i=49 传导出流（loss，正=损失）。"""
+    total = P_e_MW + P_i_MW
+    return LedgerRow("边界传导 P_cond", "loss", total, total, 0.0, "INFO",
+                     f"电子 {P_e_MW:.4g} MW，离子 {P_i_MW:.4g} MW（i=49 传导出流）")
+
+
 def _fmt(x, digits=4):
     return "0" if abs(x) < 1e-12 else f"{x:.{digits}g}"
 
