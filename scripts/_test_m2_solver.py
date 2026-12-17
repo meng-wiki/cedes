@@ -232,6 +232,30 @@ def main():
     W_i = 1.5 * k * float((ne * ti_f * dV).sum())
     print(f"W_e = {W_e/1e6:.4f} MJ   W_i = {W_i/1e6:.4f} MJ   W_e+W_i = {(W_e+W_i)/1e6:.4f} MJ")
 
+    # ---- 前 10 步轨迹发散（T2 判据 ≤1%/步累计） ----
+    print("\n======== 前 10 步轨迹（te_ax / ti_ax） ========")
+    tl = hist_l["te"]
+    tc = hist_c["te"]
+    max_div = 0.0
+    for i in range(1, min(10, len(tl))):
+        d_te = abs(tc[i][0] - tl[i][0]) / max(abs(tl[i][0]), 1e-30)
+        d_ti = abs(hist_c["ti"][i][0] - hist_l["ti"][i][0]) / max(abs(hist_l["ti"][i][0]), 1e-30)
+        max_div = max(max_div, d_te, d_ti)
+        print(f"  k={i}: te_ax {tl[i][0]:.3f} vs {tc[i][0]:.3f} ({d_te:.3%})  "
+              f"ti_ax {hist_l['ti'][i][0]:.3f} vs {hist_c['ti'][i][0]:.3f} ({d_ti:.3%})")
+    print(f"  前 10 步最大相对发散 = {max_div:.3%}")
+
+    # ---- W_e/W_i 窗口均值（T1 判据 ≤5%） ----
+    ne_arr = np.asarray(S_c.en1.pne[:n], float) * 1.0e19
+    def _W(hist):
+        we = [1.5 * solver.K_BOLTZ * float((ne_arr * t * dV).sum()) for t in hist["te"]]
+        wi = [1.5 * solver.K_BOLTZ * float((ne_arr * t * dV).sum()) for t in hist["ti"]]
+        return float(np.mean(we)), float(np.mean(wi))
+    we_l, wi_l = _W(hist_l)
+    we_c, wi_c = _W(hist_c)
+    print(f"W_e 均值: legacy {we_l/1e6:.4f} MJ  solver {we_c/1e6:.4f} MJ  ({abs(we_c-we_l)/we_l:.3%})")
+    print(f"W_i 均值: legacy {wi_l/1e6:.4f} MJ  solver {wi_c/1e6:.4f} MJ  ({abs(wi_c-wi_l)/wi_l:.3%})")
+
     # ---- T3 统计对照 ----
     print("\n======== T3 统计对照（solver vs legacy，终态） ========")
     s_l = _stats(hist_l, rho)
