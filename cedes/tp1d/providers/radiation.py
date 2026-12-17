@@ -31,10 +31,13 @@ def cyclotron(view, cfg, t_s, dt_s: float = 0.0):
 
 @register("qpr")
 def qpr(view, cfg, t_s, dt_s: float = 0.0):
+    # spec §9：qpr 冻结且「不入 qe0/qq0」——dmod 能量方程本不减 qpr；账本仍报损耗行，
+    # 但不并入求解器合并剖面（merge=False）。
     return SourceSpec(
         name=cfg.name,
         P_e=-view.q_qpr,
-        meta={"kind": "loss", "input": None, "status": "INFO", "note": "损耗，仅报量级"},
+        meta={"kind": "loss", "input": None, "status": "INFO",
+              "note": "损耗，仅报量级（不入 qe0，§9）", "merge": False},
     )
 
 

@@ -9,32 +9,54 @@
   * Picard×2（系数刷新重解）vs dmod 步首系数单解；
   * M2 无对流（Γ=0，密度冻结）vs dmod β=2.5 对流项。
 
+M2b（P1-a）同源入口：
+  ``make_recompute(...)`` 把系数（coefficients.py live）与源（assemble live providers）
+  的复算封装成单一回调 ``recompute(te, ti) -> (si, sourceset)``；``advance`` 只消费该
+  回调产出的 SourceSet.P_e/P_i 与 si["chi_*"]/si["del"]，与账本严格同源（SourceSet 是
+  求解器与账本的唯一来源，双计/漏计结构上不可能）。
+
 单位：剖面 SI（m、m⁻³、eV、W/m³），k = 1.602177e-19 J/eV（spec §4.3）。
 numpy-only，禁 import cedes.dmod。
 """
 from __future__ import annotations
 
+import warnings
+from dataclasses import replace
+
 import numpy as np
 
+from cedes.tp1d.coefficients import CoeffInput, coefficients
+from cedes.tp1d.sources import assemble
+
 K_BOLTZ = 1.602177e-19  # J/eV
+CFL_MAX = 0.4           # χ⟨g²⟩·Δt/Δρ² 上限（spec §10）
+RESIDUAL_TOL = 0.20     # 单步最大相对增量（spec §5.3，>20% → dt 减半）
+MIN_DET = 1.0e-30       # 块奇异判定（P3-b）
 
 
 # --------------------------------------------------------------------------- 块 Thomas
+def _solve_block(M, b):
+    """单个 p×p 块求解（P3-b：det<1e-30 显式护栏，再 np.linalg.solve）。"""
+    if abs(np.linalg.det(M)) < MIN_DET:
+        raise np.linalg.LinAlgError("块奇异：det < 1e-30（P3-b 护栏）")
+    return np.linalg.solve(M, b)
+
+
 def block_thomas(A, B, C, rhs):
     """广义块三对角求解（块 LU，每块 p×p 用 np.linalg.solve 部分主元）。
 
     A/B/C: (m, p, p)；rhs: (m, p)。返回 x: (m, p)。
-    块奇异（LinAlgError）向上抛，调用方减 dt 重试（spec §7.2）。
+    块奇异（LinAlgError）向上抛，调用方减 dt 重试（spec §7.2 / P3-d）。
     """
     m = A.shape[0]
     C_hat = np.empty_like(C)
     d_hat = np.empty_like(rhs)
-    C_hat[0] = np.linalg.solve(B[0], C[0])
-    d_hat[0] = np.linalg.solve(B[0], rhs[0])
+    C_hat[0] = _solve_block(B[0], C[0])
+    d_hat[0] = _solve_block(B[0], rhs[0])
     for i in range(1, m):
         D = B[i] - A[i] @ C_hat[i - 1]
-        C_hat[i] = np.linalg.solve(D, C[i])
-        d_hat[i] = np.linalg.solve(D, rhs[i] - A[i] @ d_hat[i - 1])
+        C_hat[i] = _solve_block(D, C[i])
+        d_hat[i] = _solve_block(D, rhs[i] - A[i] @ d_hat[i - 1])
     x = np.empty_like(rhs)
     x[-1] = d_hat[-1]
     for i in range(m - 2, -1, -1):
@@ -46,12 +68,15 @@ def block_thomas(A, B, C, rhs):
 def _cell_geometry(rho):
     """单元宽度 Δρ_i 与面间距 δ_j。
 
-    Δρ_i = (ρ_{i+1} - ρ_{i-1})/2（i=1..n-2）；δ_j = ρ_{j+1} - ρ_j（j=0..n-2）。
+    Δρ_i = (ρ_{i+1} - ρ_{i-1})/2（i=2..n-2）；δ_j = ρ_{j+1} - ρ_j（j=0..n-2）。
+    首格 i=1 特判（P3-a）：Δρ_1 = ρ_{1.5} - 0 = (ρ_1+ρ_2)/2（轴半格并入首格，
+    与轴镜像 te[0]=te[1] 一致），而非中心差分 0.5(ρ_2-ρ_0)。
     """
     n = rho.shape[0]
     d_rho = np.empty(n)
     d_rho[0] = 0.0
-    d_rho[1:-1] = 0.5 * (rho[2:] - rho[:-2])
+    d_rho[1] = 0.5 * (rho[1] + rho[2])           # P3-a：轴→ρ_{1.5}
+    d_rho[2:-1] = 0.5 * (rho[3:] - rho[1:-2])     # 内部：0.5(ρ_{i+1}-ρ_{i-1})
     d_rho[-1] = 0.0
     delta = rho[1:] - rho[:-1]  # 面间距，长度 n-1
     return d_rho, delta
@@ -85,12 +110,15 @@ def _face_coeff(rho, Vp, dens, kappa, dt, k=K_BOLTZ):
 
 
 # --------------------------------------------------------------------------- θ=1 能量步
-def energy_step(rho, Vp, ne, te, ti, te_old, ti_old, chi_e_g2, chi_i_g2, dl,
+def energy_step(rho, Vp, ne, nd, nt, te, ti, te_old, ti_old, chi_e_g2, chi_i_g2, dl,
                 pe_src, pi_src, dt):
     """一次 θ=1 隐式推进（5×5，密度冻结）。返回 (te_new, ti_new)。
 
-    rho/Vp/ne: 长度 n；te/ti/te_old/ti_old/chi_e_g2/chi_i_g2/dl/pe_src/pi_src: 长度 n。
-    求解域 i=1..n-2；i=0 轴镜像（解后 te[0]=te[1]）、i=n-1 Dirichlet（冻结）。
+    rho/Vp/ne/nd/nt: 长度 n；te/ti/te_old/ti_old/chi_e_g2/chi_i_g2/dl/pe_src/pi_src:
+    长度 n。求解域 i=1..n-2；i=0 轴镜像（解后 te[0]=te[1]）、i=n-1 Dirichlet（冻结）。
+
+    密度行（P3-e）：rhs[0]=n_e、rhs[1]=n_D、rhs[2]=n_T（M2 冻结恒等，M3 密度方程
+    激活前先用各自初值填占位，避免错把 n_e 塞进 n_D/n_T 行）。
     """
     n = rho.shape[0]
     m = n - 2  # 内单元数（i=1..n-2）
@@ -116,8 +144,8 @@ def energy_step(rho, Vp, ne, te, ti, te_old, ti_old, chi_e_g2, chi_i_g2, dl,
         B[k, 1, 1] = 1.0
         B[k, 2, 2] = 1.0
         rhs[k, 0] = ne[i]      # n_e 冻结
-        rhs[k, 1] = ne[i]      # n_D（v1 准中性，占位冻结）
-        rhs[k, 2] = ne[i]      # n_T（占位冻结）
+        rhs[k, 1] = nd[i]      # n_D（P3-e：占位冻结，用自身初值）
+        rhs[k, 2] = nt[i]      # n_T（P3-e：占位冻结，用自身初值）
         # 电子能量行（行 3）
         B[k, 3, 3] = c_time * n_i + Ge_l[i] + Ge_r[i] + dl_i
         B[k, 3, 4] = -dl_i
@@ -137,10 +165,7 @@ def energy_step(rho, Vp, ne, te, ti, te_old, ti_old, chi_e_g2, chi_i_g2, dl,
             rhs[k, 3] += Ge_r[i] * t_e_edge
             rhs[k, 4] += Gi_r[i] * t_i_edge
 
-    try:
-        x = block_thomas(A, B, C, rhs)
-    except np.linalg.LinAlgError:
-        raise
+    x = block_thomas(A, B, C, rhs)
     te_new = te.copy()
     ti_new = ti.copy()
     te_new[1:n - 1] = x[:, 3]
@@ -157,6 +182,23 @@ def clamp_limits(te, ti, ne, t_floor=20.0, n_floor=1.0e17):
     ti = np.maximum(ti, t_floor)
     ne = np.maximum(ne, n_floor)
     return te, ti, ne
+
+
+def clamp_diffusivity(rho, chi_e_g2, chi_i_g2, dt):
+    """P3-c：χ⟨g²⟩ ≤ 0.4·Δρ²/dt 钳制（spec §10 CFL），超限钳制并 WARN。
+
+    返回 (chi_e_c, chi_i_c, warned)。
+    """
+    d_rho, _ = _cell_geometry(rho)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cap = np.where(d_rho > 0.0, CFL_MAX * d_rho ** 2 / dt, np.inf)
+    chi_e_c = np.minimum(np.asarray(chi_e_g2, float), cap)
+    chi_i_c = np.minimum(np.asarray(chi_i_g2, float), cap)
+    warned = bool((chi_e_c != np.asarray(chi_e_g2, float)).any()
+                  or (chi_i_c != np.asarray(chi_i_g2, float)).any())
+    if warned:
+        warnings.warn("χ⟨g²⟩ 超 CFL 上限 0.4·Δρ²/dt，已钳制（P3-c）", RuntimeWarning)
+    return chi_e_c, chi_i_c, warned
 
 
 def suggest_dt(rho, chi_e_g2, chi_i_g2, te, ti, dt_cur, dt_max=2.0e-3):
@@ -183,14 +225,150 @@ def suggest_dt(rho, chi_e_g2, chi_i_g2, te, ti, dt_cur, dt_max=2.0e-3):
     return min(dt_cfl, dt_lim, dt_max)
 
 
-def advance(rho, Vp, ne, te, ti, te_old, ti_old, dt, recompute):
-    """一步 Picard×2 推进。``recompute(te, ti) -> (chi_e_g2, chi_i_g2, dl, pe, pi)``。
+def _residual(te_new, ti_new, te_old, ti_old, floor=20.0):
+    """单步最大相对增量（vs 上一步剖面，温度 floor=20eV）。"""
+    d_te = np.abs(te_new - te_old) / np.maximum(np.abs(te_old), floor)
+    d_ti = np.abs(ti_new - ti_old) / np.maximum(np.abs(ti_old), floor)
+    return float(max(d_te.max(), d_ti.max()))
 
-    系数/源由调用方（coefficients.py + 冻结 aux）从剖面复算；两次线性解、中间刷新系数。
+
+# --------------------------------------------------------------------------- 源/系数同源装配（P1-a）
+def frozen_aux_deposition(view):
+    """冻结辅助加热沉积（m7_enit.py:94-98 恒等重构）。
+
+    勿读 checkpoint 陈旧 S.en14.qde0（其值 151.68 含 ECH 旧态）；用 emoe/emoq 标量 ×
+    归一化 (1−ρ²) 剖面重构，恒有 ∫qde0 dV == emoe_W（W/m³）。
     """
-    chi_e, chi_i, dl, pe, pi = recompute(te, ti)
-    te1, ti1 = energy_step(rho, Vp, ne, te, ti, te_old, ti_old, chi_e, chi_i, dl, pe, pi, dt)
-    chi_e, chi_i, dl, pe, pi = recompute(te1, ti1)
-    te2, ti2 = energy_step(rho, Vp, ne, te1, ti1, te_old, ti_old, chi_e, chi_i, dl, pe, pi, dt)
-    te2, ti2, ne = clamp_limits(te2, ti2, ne)
-    return te2, ti2
+    rho = np.asarray(view.rho, float)
+    dV = np.asarray(view.dV, float)
+    shape = 1.0 - rho ** 2
+    denom = float(np.sum(shape * dV))
+    if denom <= 0.0:
+        z = np.zeros_like(shape)
+        return z, z
+    qde0 = (float(view.emoe_W) / denom) * shape
+    qdq0 = (float(view.emoq_W) / denom) * shape
+    return qde0, qdq0
+
+
+def _live_view(frozen_view, te, ti, si, qde0, qdq0):
+    """从冻结视图构造 live 视图（P1-a）。
+
+    te/ti/q_ohmic/q_brems/q_cyclo/dl 用 live（si + 当前剖面）；q_de0/q_dq0 用正确冻结
+    aux；其余（ne/nd/nt/q_qpr/sal_power/w_imp_MW 等）保持冻结。包裹类源
+    （ohmic/brems/cyclotron）据此 live 复算，交换 provider 据 live dl 复算（同源）。
+    """
+    return replace(
+        frozen_view,
+        te=np.asarray(te, float),
+        ti=np.asarray(ti, float),
+        q_ohmic=si["qdh"],
+        q_brems=si["qtor"],
+        q_cyclo=si["qce"],
+        dl=si["del"],
+        q_de0=qde0,
+        q_dq0=qdq0,
+    )
+
+
+def make_recompute(coeff_input, configs, frozen_view, source="enit"):
+    """构建同源 recompute 回调（P1-a）：``recompute(te, ti) -> (si, sourceset)``。
+
+    系数由 coefficients.py live 复算，源由 assemble()（live providers）复算，二者与
+    账本严格同源（SourceSet 单一来源）。``advance`` 消费此回调，求解器 RHS =
+    SourceSet.P_e/P_i，与账本读的是同一对象。
+    """
+    qde0, qdq0 = frozen_aux_deposition(frozen_view)
+    t_s = float(frozen_view.t_s)
+
+    def recompute(te, ti):
+        coeff_input.te0 = np.asarray(te, float)
+        coeff_input.tq0 = np.asarray(ti, float)
+        si = coefficients(coeff_input, source=source).to_si()
+        lv = _live_view(frozen_view, te, ti, si, qde0, qdq0)
+        ss = assemble(configs, lv, t_s)
+        return si, ss
+
+    return recompute
+
+
+# --------------------------------------------------------------------------- 一步推进（P1-b）
+def advance(state, recompute, dt, max_retry=3):
+    """一步 Picard×2 推进（P1-b：残差 + dt 减半重试 + 诊断回填）。
+
+    ``recompute(te, ti) -> (si, sourceset)`` 同源回调（make_recompute 产出）。
+    返回 (state, converged)。state 就地更新 te/ti/ne/t_s/last_dt/n_picard/residual。
+
+    - Picard×2：两次线性解、中间刷新系数+源；
+    - 残差（_residual）> RESIDUAL_TOL（20%）→ dt 减半重试（≤max_retry 次）；
+    - LinAlgError（块奇异，P3-d）同样 dt 减半重试；
+    - 诊断回填：n_picard=2、residual=末次残差、last_dt=实际步长。
+    """
+    rho = state.geom.rho
+    Vp = state.geom.Vp
+    ne = state.ne
+    nd = state.nd
+    nt = state.nt
+    te0 = state.te
+    ti0 = state.ti
+
+    dt_cur = dt
+    te2 = te0.copy()
+    ti2 = ti0.copy()
+    res = 0.0
+    converged = False
+    for _attempt in range(max_retry + 1):
+        try:
+            si, ss = recompute(te0, ti0)
+            chi_e, chi_i, _ = clamp_diffusivity(
+                rho, si["chi_e_times_g2"], si["chi_i_times_g2"], dt_cur)
+            te1, ti1 = energy_step(rho, Vp, ne, nd, nt, te0, ti0, te0, ti0,
+                                   chi_e, chi_i, si["del"], ss.P_e, ss.P_i, dt_cur)
+            si, ss = recompute(te1, ti1)
+            chi_e, chi_i, _ = clamp_diffusivity(
+                rho, si["chi_e_times_g2"], si["chi_i_times_g2"], dt_cur)
+            te2, ti2 = energy_step(rho, Vp, ne, nd, nt, te1, ti1, te0, ti0,
+                                   chi_e, chi_i, si["del"], ss.P_e, ss.P_i, dt_cur)
+            te2, ti2, ne = clamp_limits(te2, ti2, ne)
+            res = _residual(te2, ti2, te0, ti0)
+            if res <= RESIDUAL_TOL:
+                converged = True
+                break
+            dt_cur *= 0.5
+        except np.linalg.LinAlgError:
+            dt_cur *= 0.5  # P3-d：块奇异减半重试
+
+    state.te = te2
+    state.ti = ti2
+    state.ne = ne
+    state.t_s += dt_cur
+    state.last_dt = dt_cur
+    state.n_picard = 2
+    state.residual = res
+    return state, converged
+
+
+# --------------------------------------------------------------------------- 时间推进（solve 入口）
+def solve(state, recompute, dt=2.0e-3, n_steps=100, fixed_dt=True):
+    """时间推进循环（M2b solve 入口）。返回 (history, last_sourceset)。
+
+    ``fixed_dt=True``（M2 固定 dt）：不调 suggest_dt；``fixed_dt=False``：每步末按
+    suggest_dt 接线（M3 活耦合用）。
+    """
+    hist = {"te": [], "ti": [], "pe": [], "pi": [], "dl": [], "residual": []}
+    dt_cur = dt
+    last_ss = None
+    for _step in range(n_steps):
+        state, _converged = advance(state, recompute, dt_cur)
+        si, ss = recompute(state.te, state.ti)
+        last_ss = ss
+        hist["te"].append(state.te.copy())
+        hist["ti"].append(state.ti.copy())
+        hist["pe"].append(ss.P_e.copy())
+        hist["pi"].append(ss.P_i.copy())
+        hist["dl"].append(si["del"].copy())
+        hist["residual"].append(state.residual)
+        if not fixed_dt:
+            dt_cur = suggest_dt(state.geom.rho, si["chi_e_times_g2"], si["chi_i_times_g2"],
+                                state.te, state.ti, state.last_dt)
+    return hist, last_ss

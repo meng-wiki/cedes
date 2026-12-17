@@ -54,3 +54,37 @@ class EqGeom:
             psi=rho.copy(),
             time_stamp=float(view.t_s),
         )
+
+    @classmethod
+    def from_raw(cls, rho, dV, R0, a, time_stamp, gra2=None, q=None, psi=None,
+                 bt0=None, s_rho=None) -> "EqGeom":
+        """从原始 checkpoint 数组构造 EqGeom（M2b，P2）。
+
+        Vp 统一走累计体积对 ρ 数值微分（轴 V'(0)=0，恒有 ∫Vp dρ == ΣdV）；
+        g2/q/psi/B0 填真值（若提供），否则占位并显式标「M2 未用」——求解器不读
+        EqGeom.g2/q/psi/B0（χ/源经 coefficients.py 的 CoeffInput gra2/q/bt0 计算）。
+        换算：g2 = gra2(cm⁻²)×1e4 → m⁻²；B0 = bt0(kG)×0.1 → T。
+        """
+        rho = np.asarray(rho, dtype=np.float64)
+        dV = np.asarray(dV, dtype=np.float64)
+        v_cum = np.cumsum(dV)
+        Vp = np.gradient(v_cum, rho)
+        Vp[0] = 0.0
+        n = rho.shape[0]
+        g2 = np.asarray(gra2, dtype=np.float64) * 1.0e4 if gra2 is not None else np.zeros(n)
+        B0 = float(bt0) * 0.1 if bt0 is not None else 0.0
+        q_arr = np.asarray(q, dtype=np.float64) if q is not None else np.ones(n)
+        psi_arr = np.asarray(psi, dtype=np.float64) if psi is not None else rho.copy()
+        s_rho_arr = np.asarray(s_rho, dtype=np.float64) if s_rho is not None else rho.copy()
+        return cls(
+            rho=rho,
+            s_rho=s_rho_arr,
+            Vp=Vp,
+            g2=g2,
+            R0=float(R0),
+            B0=B0,
+            a=float(a),
+            q=q_arr,
+            psi=psi_arr,
+            time_stamp=float(time_stamp),
+        )

@@ -42,11 +42,52 @@ enit_kav = m7_enit_ref.enit_kav
 from cedes.tp1d.coefficients import CoeffInput, coefficients  # noqa: E402
 from cedes.tp1d.legacy_dmod import LegacyRunner  # noqa: E402
 from cedes.tp1d import solver  # noqa: E402
+from cedes.tp1d.stage import read_view  # noqa: E402
+from cedes.tp1d.geometry import EqGeom  # noqa: E402
+from cedes.tp1d.state import TransportState  # noqa: E402
+from cedes.tp1d.sources import load_source_configs  # noqa: E402
+import cedes.tp1d.providers  # noqa: E402,F401
 
 _POW_SI = 1600.0
 N_STEPS = 100
 DT_MS = 2.0
 DT_S = DT_MS * 1e-3
+
+# 硬编码 config（等价 configs/iter_15MA_full_discharge.yaml 源项节，免 PyYAML；
+# 与 _test_tp1d_parity.py 同口径）
+CONFIG = {
+    "heating": {
+        "ech": {
+            "params": {
+                "power_t_s": [0.0, 78.5, 88.5, 403.5, 413.5, 479.0, 520.0],
+                "power_MW": [0.0, 0.0, 20.0, 20.0, 10.0, 10.0, 0.0],
+                "freq_GHz": 170.0, "rho_dep": 0.2, "width_rho": 0.05,
+                "r_axis_m": 6.2, "z_axis_m": 0.4, "a_minor_m": 2.0,
+            },
+            "ec_cd": {"enabled": True, "eff_cd": 1.0, "c_e2_A": 5.1e5},
+        },
+        "nbi": {
+            "enabled": True,
+            "power_t_s": [0.0, 78.5, 88.5, 403.5, 413.5, 520.0],
+            "power_MW": [0.0, 0.0, 33.0, 33.0, 0.0, 0.0],
+            "energy_eV": 1.0e6, "species": "D", "R_tan": 5.3, "Z_tan": 0.4,
+            "phi_tan": 0.009, "sigma_eff": 1.2e-20, "d_D": 1.0, "d_T": 0.0,
+            "d_H": 0.0, "eta_cd": 0.035, "f_back": 1.0,
+        },
+    },
+    "fueling": {
+        "gas": {
+            "t_s": [0.0, 3.5, 78.5, 88.5, 96.5, 403.5, 479.0, 520.0],
+            "n_d_1e19": [0.05, 0.25, 2.5, 2.5, 5.0, 5.0, 2.5, 0.5],
+        },
+        "pellet": {
+            "enabled": True, "t0": 350.0, "t1": 400.0, "f_pel": 8.0,
+            "r_p0_m": 1.99e-3, "n_solid": 6.0e28, "A_eff": 2.55, "v_p": 300.0,
+            "C_NGS": 8.75e-10, "R_axis_m": 6.2, "a_minor_m": 2.0,
+            "R_inj_m": 5.6, "Z_inj_m": 0.4, "d_D": 0.45, "d_T": 0.55, "d_H": 0.0,
+        },
+    },
+}
 
 
 def _build_input(S) -> CoeffInput:
@@ -69,15 +110,6 @@ def _build_input(S) -> CoeffInput:
         ro_bar=float(S.c_ener2.ro_bar), alf_bar=float(S.c_ener2.alf_bar),
         zhib=float(S.en25.zhib), tego=float(S.en25.tego),
     )
-
-
-def _geom_arrays(S, n):
-    """清洁求解器几何：rho=ai、Vp=dV/dρ=2π·vi×1e-6（m³）、ne=pne×1e19（m⁻³）。"""
-    rho = np.asarray(S.ge3.ai[:n], float)
-    vi = np.asarray(S.mid2.vi[:n], float)
-    Vp = 2.0 * np.pi * vi * 1.0e-6
-    ne = np.asarray(S.en1.pne[:n], float) * 1.0e19
-    return rho, Vp, ne
 
 
 def _vol_mw(S, n):
@@ -131,42 +163,23 @@ def run_legacy(S, n_steps):
 
 
 def run_solver(S, n_steps, source="enit"):
-    """solver.py 清洁轨迹。返回 history dict。"""
+    """solver.py 清洁轨迹（M2b：solve 入口 + SourceSet 同源）。返回 (hist, dV, geom, ss)。"""
     n = int(S.n_m.n)
-    rho, Vp, ne = _geom_arrays(S, n)
-    te = np.asarray(S.en2.te0[:n], float).copy()
-    ti = np.asarray(S.en2.tq0[:n], float).copy()
+    view = read_view(S)
+    geom = EqGeom.from_raw(
+        rho=view.rho, dV=view.dV, R0=view.R0, a=view.a, time_stamp=view.t_s,
+        gra2=np.asarray(S.mid3.gra2[:n], float), q=np.asarray(S.dfm4.q[:n], float),
+        psi=np.asarray(S.dfm2.psi8[:n], float), bt0=float(S.dfm7.bt0))
+    state = TransportState(
+        geom=geom, rho=view.rho.copy(), ne=view.ne.copy(), nd=view.nd.copy(),
+        nt=view.nt.copy(), te=view.te.copy(), ti=view.ti.copy(), zeff=view.zeff.copy(),
+        t_s=float(view.t_s))
     inp = _build_input(S)
-    # 冻结辅助加热沉积：按 m7_enit.py:94-98 现算（勿读 checkpoint 陈旧 S.en14.qde0，其值 151.68 含 ECH 旧态）
-    ai = np.asarray(S.ge3.ai[:n], float)
-    _w = 2.0 * math.pi * np.asarray(S.mid2.vi[:n], float) * np.asarray(S.ge3.ha[:n], float)
-    _summ = float(np.sum((1.0 - ai ** 2) * _w))
-    qde0_si = (float(S.en14.emoe) / _summ * (1.0 - ai ** 2)) * _POW_SI
-    qdq0_si = (float(S.en14.emoq) / _summ * (1.0 - ai ** 2)) * _POW_SI
-
-    def recompute(te_cur, ti_cur):
-        inp.te0 = te_cur
-        inp.tq0 = ti_cur
-        si = coefficients(inp, source=source).to_si()
-        pe = si["qdh"] + qde0_si - si["qtor"] - si["qce"] + si["qae"]
-        pi = qdq0_si + si["qaq"]
-        return si["chi_e_times_g2"], si["chi_i_times_g2"], si["del"], pe, pi
-
-    dV = _vol_mw(S, n)
-    hist = {"te": [], "ti": [], "pe": [], "pi": [], "dl": []}
-    te_old = te.copy()
-    ti_old = ti.copy()
-    for _step in range(n_steps):
-        te, ti = solver.advance(rho, Vp, ne, te, ti, te_old, ti_old, DT_S, recompute)
-        te_old = te.copy()
-        ti_old = ti.copy()
-        _, _, dl, pe, pi = recompute(te, ti)
-        hist["te"].append(te.copy())
-        hist["ti"].append(ti.copy())
-        hist["pe"].append(pe.copy())
-        hist["pi"].append(pi.copy())
-        hist["dl"].append(dl.copy())
-    return hist, dV
+    configs = load_source_configs(CONFIG)
+    recompute = solver.make_recompute(inp, configs, view, source=source)
+    hist, ss = solver.solve(state, recompute, dt=DT_S, n_steps=n_steps)
+    dV = view.dV
+    return hist, dV, geom, ss
 
 
 def _core_mean(arr, rho, rmax):
@@ -204,7 +217,11 @@ def main():
     # ---- solver 清洁 ----
     S_c, _ = source_ledger.load_state(ckpt)
     print(">>> solver.py (清洁 5×5) ...")
-    hist_c, dV_c = run_solver(S_c, N_STEPS, source="enit")
+    hist_c, dV_c, geom_c, ss_c = run_solver(S_c, N_STEPS, source="enit")
+    # P2 几何自检：∫Vp dρ == ΣdV
+    vp_int = float(np.trapezoid(geom_c.Vp, geom_c.rho))
+    print(f"[P2 几何] ∫Vp dρ = {vp_int:.6f} m³   ΣdV = {float(dV_c.sum()):.6f} m³   "
+          f"rel.Δ = {abs(vp_int - float(dV_c.sum())) / max(float(dV_c.sum()), 1e-30):.2e}")
 
     te_l0, ti_l0 = hist_l["te"][0], hist_l["ti"][0]
     te_l1, ti_l1 = hist_l["te"][-1], hist_l["ti"][-1]
@@ -276,10 +293,11 @@ def main():
     print("\n密度守恒（冻结，无漂移）：n_e 全程不变 = OK（M2 冻结，5×5 密度行恒等）")
 
     # ---- 能量守恒残差（窗口累计，交换项 e↔i 相消） ----
-    te0_a = hist_c["te"][0]
-    ti0_a = hist_c["ti"][0]
-    W_e0 = 1.5 * k * float((ne * te0_a * dV).sum())
-    W_i0 = 1.5 * k * float((ne * ti0_a * dV).sum())
+    # t=0 初值用 checkpoint（非 hist 步 1；否则 ΔW 只覆盖 99 步、漏步 1 的 0.052MJ=26MW×2ms）
+    te0_ckpt = np.asarray(S_c.en2.te0[:n], float)
+    ti0_ckpt = np.asarray(S_c.en2.tq0[:n], float)
+    W_e0 = 1.5 * k * float((ne * te0_ckpt * dV).sum())
+    W_i0 = 1.5 * k * float((ne * ti0_ckpt * dV).sum())
     q_tot = sum((float((p1 * dV).sum()) + float((p2 * dV).sum())) * DT_S
                 for p1, p2 in zip(hist_c["pe"], hist_c["pi"]))
     dW = (W_e + W_i) - (W_e0 + W_i0)
@@ -288,7 +306,7 @@ def main():
 
     # ---- Ti 同源档（enit_nb，χ_i=2·χ_e）冒烟：nkuai 参考侧用 _enit_nb，此处演示开关 ----
     S_nb, _ = source_ledger.load_state(ckpt)
-    hist_nb, _ = run_solver(S_nb, N_STEPS, source="enit_nb")
+    hist_nb, _, _, _ = run_solver(S_nb, N_STEPS, source="enit_nb")
     ti_nb1 = hist_nb["ti"][-1]
     print(f"[enit_nb 同源档] ti_ax={ti_nb1[0]:.4g}（enit 档={ti_c1[0]:.4g}；nkuai 参考侧 χ_i=2·χ_e 时以此档对齐）")
 
