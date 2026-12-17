@@ -107,6 +107,51 @@ transport:
     numerics: {n_inner: 2, n_sub: 1}
 ec_heating:
   enabled: false
+# ECCD (P2): DINA native aj0_ech path, enabled by pow_emo's eff_cd + c_e2.
+# c_e2 unit = A (per-launcher driven current); pow_emo does
+#   tpl_ech1 = eff_cd * c_e2 * 1e-3  (kA).
+# eta = 25.5 kA/MW * P = 20 MW = 510 kA = 5.1e5 A  ->  I_EC = 0.51 MA.
+# (source_term_spec.md §3.3's "25.5 A/W" is a unit typo for 25.5 kA/MW.)
+heating:
+  ech:
+    params:
+      power_W: 20.0e6
+      freq_GHz: 170.0
+      rho_dep: 0.2
+      width_rho: 0.05
+      r_axis_m: 6.2
+      z_axis_m: 0.4
+      a_minor_m: 2.0
+    ec_cd:
+      enabled: false
+      eff_cd: 1.0
+      c_e2_A: 5.1e5
+# Fuelling (P3): gas puff waveform + pellet (spec §4/§5).
+# gas.t_s in seconds, gas.n_d_1e19 the programmed D density in 1e19 m^-3
+# (write n_e[1e20] * d_D * 10; d_D = 0.5, so flat-top n_e = 1.0e20 -> 5.0).
+# Singh 2017 waveform: ramp 78.5-108.5 s (0.5->1.0e20), flat-top 108.5-403.5 s
+# (1.0e20), exit 403.5-480 s (->0.5e20).
+fueling:
+  gas:
+    t_s: [0.0, 78.5, 108.5, 403.5, 480.0, 600.0]
+    n_d_1e19: [2.5, 2.5, 5.0, 5.0, 2.5, 2.5]
+  pellet:
+    enabled: false
+    t0: 350.0
+    t1: 400.0
+    f_pel: 8.0
+    r_p0_m: 1.99e-3
+    n_solid: 6.0e28
+    A_eff: 2.55
+    v_p: 300.0
+    C_NGS: 8.75e-10
+    R_axis_m: 6.2
+    a_minor_m: 2.0
+    R_inj_m: 5.6
+    Z_inj_m: 0.4
+    d_D: 0.45
+    d_T: 0.55
+    d_H: 0.0
 # equil2 electron heating after 3.5 s, read by tools/run_15s_ecrh.py.
 # The band on normalized radius is [center - radius, center + radius],
 # clamped to [0, 1]. Power density is constant inside and 0 outside.

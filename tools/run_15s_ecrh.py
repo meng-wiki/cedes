@@ -31,6 +31,9 @@ import numpy as np
 from cedes.config import Config
 from cedes.dmod import m9_driver as m9
 from cedes.dmod import m10_equil2 as m10
+from cedes.dmod import m7_ec_cd as m7ec
+from cedes.dmod import m7_nbi as m7n
+from cedes.dmod import m7_pellet as m7p
 from cedes.dmod import scenario_time
 import dmod_run as D
 
@@ -89,6 +92,43 @@ def load_deposition(path):
         "electron_deposition_radius": applied[1],
         "electron_deposition_power_MW": applied[2],
         "band": [applied[3][0], applied[3][1]],
+    }
+
+
+def load_ec_cd(path):
+    """The ``heating.ech`` ECCD section. A missing/disabled section keeps ``eff_cd = 0``."""
+    cfg = Config.load(path)
+    ec_cd = cfg.get("heating", "ech", "ec_cd", default={}) or {}
+    params = cfg.get("heating", "ech", "params", default={}) or {}
+    return {
+        "yaml": os.path.abspath(path),
+        "ec_cd_enabled": bool(ec_cd.get("enabled", False)),
+        "ec_cd": ec_cd,
+        "ech_params": params,
+    }
+
+
+def load_fueling(path):
+    """The ``fueling`` section. Missing/disabled pellet keeps ``pellet.on = False``."""
+    cfg = Config.load(path)
+    gas = cfg.get("fueling", "gas", default={}) or {}
+    pellet = cfg.get("fueling", "pellet", default={}) or {}
+    return {
+        "yaml": os.path.abspath(path),
+        "gas": gas,
+        "pellet": pellet,
+        "pellet_enabled": bool(pellet.get("enabled", False)),
+    }
+
+
+def load_nbi(path):
+    """The ``heating.nbi`` section. Missing/disabled keeps ``nbi.on = False``."""
+    cfg = Config.load(path)
+    nbi = cfg.get("heating", "nbi", default={}) or {}
+    return {
+        "yaml": os.path.abspath(path),
+        "nbi": nbi,
+        "nbi_enabled": bool(nbi.get("enabled", False)),
     }
 
 
@@ -232,6 +272,9 @@ def main():
     out_dir = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "runs/15s")
     os.makedirs(out_dir, exist_ok=True)
     dep = load_deposition(deposition_yaml())
+    ec_cfg = load_ec_cd(deposition_yaml())
+    fuel_cfg = load_fueling(deposition_yaml())
+    nbi_cfg = load_nbi(deposition_yaml())
     ref = D.dina_reference()
     ref_end = float(ref["time_ms"][-1])
     hist, ctrl_hist, voltages = [], [], []
@@ -254,6 +297,10 @@ def main():
         R = m9.registry(st, timer)
         ctrl = D.make_controller(S)
         last = None
+    m7ec.apply_ec_cd(S, st, ec_cfg["ec_cd"], ec_cfg["ech_params"])
+    m7p.apply_gas(S, fuel_cfg["gas"])
+    m7p.apply_pellet(st, fuel_cfg["pellet"])
+    m7n.apply_nbi(st, nbi_cfg["nbi"])
     table = ech_table(S)
     xpt_seen = ctrl.xpt_switch_time_ms
     at_ckpt = None
@@ -271,6 +318,9 @@ def main():
         flush=True,
     )
     print(f"deposition={dep}", flush=True)
+    print(f"ec_cd={ec_cfg['ec_cd_enabled']} eff_cd={st.memo.get('pow_emo.eff_cd', 0.0)}", flush=True)
+    print(f"nbi={nbi_cfg['nbi_enabled']} nbi_on={st.memo.get('nbi.on', False)}", flush=True)
+    print(f"pellet={fuel_cfg['pellet_enabled']} s_pel_on={st.memo.get('pellet.on', False)}", flush=True)
     print(f"ech_table={table}", flush=True)
     print(f"t_end_ms={t_end} ip_stop={ip_stop} ckpt_ms={ckpt_ms} ref_end_ms={ref_end}", flush=True)
     if resume_pkl:

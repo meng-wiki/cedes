@@ -7,3 +7,4 @@ runs/*
 runs/ecrh-75-80/*
 !runs/ecrh-75-80/state_t75000.pkl
 .venv/
+.tmp/

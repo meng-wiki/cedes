@@ -1,0 +1,194 @@
+# Full-discharge (0-520 s, five phases) variant of iter_15MA_40ka_kmc.yaml.
+# Same physics/machine as the 15 s smoke test; only the source-term schedule is
+# switched on to the five-phase case-design waveform (docs/iter_15ma_case_design.md §3):
+#   A init 0-3.5 s, B ramp 3.5-78.5 s, C L-H 78.5-108.5 s (NBI/EC 10 s ramps,
+#   ne 0.5->1.0e20), D flat-top 108.5-403.5 s (NBI 33 MW + EC 20 MW + fuelling),
+#   E exit 403.5-520 s (403.5 s NBI down, 413.3 s H-L, 413.3-479.3 s Ip ramp-down,
+#   445 s pellet stop, 480-520 s burn-out).
+# Run with tools/run_full_discharge.py (wraps tools/run_15s_ecrh.py with
+# t_end = 520000 ms and this config).
+# Mode B. Same physics as mode A. The eleven poloidal circuits and VS3 are
+# voltage-driven: feedforward from volt.dat plus the magnetic controller.
+shot: 15
+mode: predictive
+closure:
+  params: none
+  sigma_base: 1.0
+time:
+  t_start_ms: 0
+  t_end_ms: 520000
+  dt_ms: 2.0
+  schedule:
+    # DINA 15MA keeps tay = 2 ms. equil2's tay *= 1.2 does not run: next stays 1.
+    vacuum_ms: 2
+    zerod_ms: 2
+    phase_c_ms: 2
+    ramp_ms: 2
+    flat_ms: 2
+solver:
+  engine: host
+  outer: anderson
+  newton_max_iter: 12
+  tol: 1.0e-6
+  outer_max_iter: 12
+  # Phase C tightens this gate to min(value, 0.02). lam_tol is not relaxed.
+  outer_accept: 0.08
+  lam_tol: 0.5
+  outer_newton_iter: 2
+  ip_range_kA: [50, 20000]
+machine:
+  nR: 65
+  nZ: 129
+  n_tf_turns: 1
+  tables_cache: runs/iter_tables
+equilibrium:
+  sign_ip: 1
+scenario:
+  root: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/15MA_40ka
+  machine: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/iter/tokamak_config.dat
+  impurity: /home/nkuai/data/workarea/DINA-IMAS-iter/machines/imp
+  controllers: /home/nkuai/data/workarea/DINA-IMAS-iter/imas/co-simulation/Controllers
+  control: voltage
+  ramp_model: dina
+  t_eq_s: 1.2
+  breakdown_ip: linear
+  t_vacuum_s: 1.1
+  t_2d_s: 3.5
+  tt_rampup_s: 75
+  coef_p_lh: 1.0
+  t_end_s: 520
+circuits:
+  known_current: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+  voltage_driven: [12]
+  vs: [12]
+  shorted: []
+vs_pid:
+  # Used when contr_vert_vs3.flat is missing. A loaded vertical block
+  # replaces this voltage through the VS entry of the driver.
+  kp: 8000
+  ki: 20000
+  kd: 2000
+  vmax: 575
+  deadband_m: 0
+  deriv_tau_s: 0.002
+  slew_v_per_ms: 40
+  implicit: newton
+  sign: 1
+  start_ms: 3500
+  z_ref_m: 0.124
+  gain_schedule: {ip_ref_A: 15000000, min: 0.05}
+cde:
+  n_nodes: 41
+  resistivity: sauter
+  coefficients: configs/resistivity_sauter.yaml
+  # DIFMF_3 forces kbu = 0. This path does not add a bootstrap source.
+  bootstrap: false
+# equil does not assign q_test, so zyb does not run. Default mode is off.
+ip_fit: off
+transport:
+  profiles: point
+  te_shape: analytic
+  alpha_te: 2
+  beta_te: 1
+  alpha_ne: 2
+  beta_ne: 1
+  te_edge_eV: 25
+  # p' leaves the 1.2 s equilibrium over 1 s. A 200 ms blend let λ leave 0.5
+  # near 1.30 s. lam_tol stays 0.5.
+  blend_ms: 1000
+  sigma_scale: 1
+  density:
+    model: programmed
+  temperature:
+    model: evolve
+    ti: evolve
+    init: zerod
+    floor_eV: 2
+    allow_auxiliary: true
+    line_density: dina
+    chi:
+      model: {L: bgb, H: coppi_tang}
+      params: configs/temperature_iter.yaml
+      chi_min: 1.0e-5
+      chi_max: 100
+      neo_i: "off"
+    radiation: brems
+    numerics: {n_inner: 2, n_sub: 1}
+ec_heating:
+  enabled: false
+# ECCD (P2): DINA native aj0_ech path, enabled by pow_emo's eff_cd + c_e2.
+# c_e2 unit = A (per-launcher driven current); pow_emo does
+#   tpl_ech1 = eff_cd * c_e2 * 1e-3  (kA).
+# eta = 25.5 kA/MW * P = 20 MW = 510 kA = 5.1e5 A  ->  I_EC = 0.51 MA.
+# (source_term_spec.md §3.3's "25.5 A/W" is a unit typo for 25.5 kA/MW.)
+# Full-discharge: power is the five-phase P_EC(t) waveform (ech_power_calc).
+heating:
+  ech:
+    params:
+      power_t_s: [0.0, 78.5, 88.5, 403.5, 413.5, 479.0, 520.0]
+      power_MW: [0.0, 0.0, 20.0, 20.0, 10.0, 10.0, 0.0]
+      freq_GHz: 170.0
+      rho_dep: 0.2
+      width_rho: 0.05
+      r_axis_m: 6.2
+      z_axis_m: 0.4
+      a_minor_m: 2.0
+    ec_cd:
+      enabled: true
+      eff_cd: 1.0
+      c_e2_A: 5.1e5
+  nbi:
+    # 1 MeV D beam, five-phase P_NBI(t) (spec §1; case_design §3):
+    #   0 @0, 0 @78.5, 33 @88.5 (10 s ramp), 33 @403.5, 0 @413.5 (10 s down), 0 @520.
+    enabled: true
+    power_t_s: [0.0, 78.5, 88.5, 403.5, 413.5, 520.0]
+    power_MW: [0.0, 0.0, 33.0, 33.0, 0.0, 0.0]
+    energy_eV: 1.0e6
+    species: D
+    R_tan: 5.3
+    Z_tan: 0.4
+    phi_tan: 0.009
+    sigma_eff: 1.2e-20
+    d_D: 1.0
+    d_T: 0.0
+    d_H: 0.0
+    eta_cd: 0.035
+    f_back: 1.0
+# Fuelling (P3): gas puff waveform + pellet (spec §4/§5).
+# gas.t_s in seconds, gas.n_d_1e19 the programmed D density in 1e19 m^-3
+# (write n_e[1e20] * d_D * 10; d_D = 0.5, so flat-top n_e = 1.0e20 -> 5.0).
+# Full-discharge ne(t) (case_design §3): 0.01@0, 0.05@3.5, 0.5@78.5, 0.5@88.5,
+# 1.0@96.5, 1.0@403.5, 0.5@479, 0.1@520 (1e20 m^-3).
+fueling:
+  gas:
+    t_s: [0.0, 3.5, 78.5, 88.5, 96.5, 403.5, 479.0, 520.0]
+    n_d_1e19: [0.05, 0.25, 2.5, 2.5, 5.0, 5.0, 2.5, 0.5]
+  pellet:
+    # P3 validation window 350-400 s, 8 Hz x 33 mm^3 (case_design §2, D phase).
+    enabled: true
+    t0: 350.0
+    t1: 400.0
+    f_pel: 8.0
+    r_p0_m: 1.99e-3
+    n_solid: 6.0e28
+    A_eff: 2.55
+    v_p: 300.0
+    C_NGS: 8.75e-10
+    R_axis_m: 6.2
+    a_minor_m: 2.0
+    R_inj_m: 5.6
+    Z_inj_m: 0.4
+    d_D: 0.45
+    d_T: 0.55
+    d_H: 0.0
+# equil2 electron heating after 3.5 s, read by tools/run_15s_ecrh.py.
+# The band on normalized radius is [center - radius, center + radius],
+# clamped to [0, 1]. Power density is constant inside and 0 outside.
+# center 0 and radius 0.33333 keep the previous [0, 0.33333] band.
+# power_MW null keeps the emo.dat electron table. A number is that
+# constant MW after 3.5 s. The ion channel stays on emo.dat.
+electron_deposition_center: 0.0
+electron_deposition_radius: 0.33333
+electron_deposition_power_MW: null
+output:
+  dir: runs/full_discharge

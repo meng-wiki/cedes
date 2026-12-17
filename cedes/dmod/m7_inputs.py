@@ -362,9 +362,19 @@ def n_dd_read(S, st=None):
     """``n_dd_read`` (break_new.f:6992, body :7002): ``pd0_p`` and ``n_d = 0.1 pd0_p`` from /c_nd_c3/ (t in s).
 
     Outside the table the current ``n_d`` is used (and scaled by 0.1 again), as in DINA.
+    That fallback double-scales the already-scaled ``n_d`` (1e20 -> 1e19), a unit bug, so
+    it is guarded here: the 15MA table runs to 5000 s and never trips, this only protects
+    against a future shorter table that ends before the discharge.
     """
     (t_t, y_t), _ = _table(S, st, "n_dd_read.table", "c_nd_c3", "t_t_c3", "pn_d_t_c3", "n_t_c3", 1000.)
-    n_d = _table_interp(float(S.ge2.tt), t_t, y_t, float(S.c_break1.n_d_s))
+    tt = float(S.ge2.tt)
+    if len(t_t) < 2 or tt < float(t_t[0]) or tt > float(t_t[-1]):
+        raise RuntimeError(
+            f"n_dd_read: tt={tt:.3f} ms outside c_nd_c3 table "
+            f"[{float(t_t[0]):.3f}, {float(t_t[-1]):.3f}] ms; "
+            f"DINA fallback would double-scale n_d (1e20 -> 1e19), refusing"
+        )
+    n_d = _table_interp(tt, t_t, y_t, float(S.c_break1.n_d_s))
     S.c_imas2.pd0_p = n_d
     S.c_break1.n_d_s = n_d * 0.1
 

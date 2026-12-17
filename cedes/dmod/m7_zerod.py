@@ -398,7 +398,7 @@ def en_01(S, memo):
     a12 = -n_e * S_iz * 1.0e7 * V_n
     a21 = -psi_n * V_p / tay_p + g_v * (1.0 + t_a / tay)
     a22 = V_v0 / tay + n_e * S_iz * 1.0e7 * V_n
-    f1 = float(S.c_break6.v_p0_s) * n_d0 / tay
+    f1 = float(S.c_break6.v_p0_s) * n_d0 / tay + memo.get("pellet.s_pel", 0.0)
     f2 = float(b5.v_v00_s) / tay * n00 + g_v * (pn_prog + t_a / tay * n_d0)
     n_d, n0 = mat_prep(a11, a12, a21, a22, f1, f2)
     S.c_neut1.p_n0 = n0
@@ -441,8 +441,10 @@ def en_01(S, memo):
     a12 = -delta * n_e * n_d / T_e ** 1.5
     a21 = a12
     a22 = alfa * n_i / tay + delta * n_e * n_i / T_e ** 1.5 + alfa * n_i / tay_ei + p_ch_1
-    f1 = P_oh + P_ech + alfa * float(b1.n_e0_s) * float(b1.t_e0_s) / tay
-    f2 = p_ch_1 * T0 + alfa * n_d0 * float(b1.t_i0_s) / tay
+    p_nbi_e = memo.get("nbi.wpe", 0.0) / V_p
+    p_nbi_i = memo.get("nbi.wpq", 0.0) / V_p
+    f1 = P_oh + P_ech + p_nbi_e + alfa * float(b1.n_e0_s) * float(b1.t_e0_s) / tay
+    f2 = p_ch_1 * T0 + p_nbi_i + alfa * n_d0 * float(b1.t_i0_s) / tay
     if ec["i_temp"] == 1 and me["i_en"] > 0:
         b1.t_e_s, b1.t_i_s = mat_prep(a11, a12, a21, a22, f1, f2)
 

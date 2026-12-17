@@ -252,7 +252,7 @@ def enit_kav(S, st=None):
     en16.qpq[s] = al * qbeam
     en17.nal = 1
     nij, ndop, ndh = int(S.en27.nij), int(en14.ndop), int(S.keys8.ndh)
-    en9.qe0[s] = (ndh * en16.qdh[s] - en16.qtor[s] + en16.qpe[s] * nij
+    en9.qe0[s] = (ndh * en16.qdh[s] - en16.qtor[s] - en21.qce[s] + en16.qpe[s] * nij
                   + en17.qae[s] * 1 + en14.qde0[s] * ndop)
     en9.qq0[s] = en16.qpq[s] * nij + en17.qaq[s] * 1 + en14.qdq0[s] * ndop
 

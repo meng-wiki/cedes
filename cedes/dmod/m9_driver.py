@@ -140,10 +140,12 @@ def free_step(S, st, R):
     R["index_calc"](S, st)
     R["bta"](S, st)
     n = int(S.n_m.n)
+    R["ech_power_calc"](S, st)
     if int(S.keys5.next) not in (9998, 9997):
         go = R["pre_energy"](S, st)
         tpl_help = float(memo["equil_c.tpl_help"])
         if go:
+            R["pellet_calc"](S, st)
             for _ in range(3):
                 for name in ("en_01", "en_01_min", "into_impu", "den_imp_bal", "den_imp_0d", "to_0d", "en_loss"):
                     R[name](S, st)
@@ -154,6 +156,7 @@ def free_step(S, st, R):
             S.ge1e.tpl = tpl_help
             R["dopp_00"](S, st)
             R["write_data_in_time_kav"](S, st)
+            R["nbi_calc"](S, st)
             R["enit_kav"](S, st)
             R["dopp_kav"](S, st)
             R["time_step_00"](S, st)
@@ -249,8 +252,11 @@ def registry(st, timer=None):
     from cedes.dmod import m5_profiles as m5
     from cedes.dmod import m6_tpl_cal as m6
     from cedes.dmod import m7_dopp as m7d
+    from cedes.dmod import m7_ec_cd as m7ec
     from cedes.dmod import m7_enit as m7e
     from cedes.dmod import m7_inputs as m7i
+    from cedes.dmod import m7_nbi as m7n
+    from cedes.dmod import m7_pellet as m7p
     from cedes.dmod import m7_zerod as m7z
     from cedes.dmod import m8_time_step as m8
     from cedes.dmod import m9_gaps as m9g
@@ -275,6 +281,7 @@ def registry(st, timer=None):
         "bta": lambda S, st_: m5.bta(S),
         "q_calc": lambda S, st_: m5.q_calc(S, memo),
         "pre_energy": m7i.pre_energy,
+        "ech_power_calc": m7ec.ech_power_calc,
         "en_01": lambda S, st_: m7z.en_01(S, memo),
         "en_01_min": lambda S, st_: m7z.en_01_min(S),
         "into_impu": lambda S, st_: m7z.into_impu(S),
@@ -288,6 +295,8 @@ def registry(st, timer=None):
         "imp_time_step": lambda S, st_: m7z.imp_time_step(S),
         "neut_time_step": lambda S, st_: m7z.neut_time_step(S),
         "enit_kav": m7e.enit_kav,
+        "nbi_calc": m7n.nbi_calc,
+        "pellet_calc": m7p.pellet_calc,
         "dopp_kav": m7d.dopp_kav,
                 "kpl_out": m1.kpl_out,
         "time_out": m7i.time_out,
