@@ -1519,7 +1519,12 @@ def _main(S, st, R):
         # 的 "enit"（Coppi-Tang + 3·新经典），"enit_nb" 去留待 Chief 定。
         stage = TransportStage(getattr(S, "_transport_cfg", None), source="enit")
         S._transport_stage = stage
-    stage.step(S, st, tay)
+    # W79（dt 单位修复）：S.ge2.tay 是毫秒（tay_ms=2.0），但 TransportStage.step 的
+    # dt 参数是秒（默认 2.0e-3 s，read_view 返回 t_s=tt*1e-3 秒）。原 `stage.step(S, st, tay)`
+    # 把 2.0 ms 当 2.0 s 灌进求解器 → c_time=1.5k/dt 缩小 1000× → 源项过注入 1000×，
+    # 首步 Ti 9.2→362 keV（nkuai 全集成首步爆）的根因。乘 1e-3 换算到秒（与 m7_zerod.py:278
+    # `tay*1.0e-3` 同一约定）。
+    stage.step(S, st, tay * 1.0e-3)
     q = S.dfm4.q
     if float(S.c_q_test.q_test) <= 0.1:
         S.c_q_test.q_test = 0.97
