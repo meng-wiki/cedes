@@ -46,7 +46,7 @@ _spec.loader.exec_module(source_ledger)
 
 from cedes.tp1d.stage import TransportStage, read_geom, read_view  # noqa: E402
 from cedes.tp1d.state import TransportState  # noqa: E402
-from cedes.tp1d.sources import load_source_configs  # noqa: E402
+from cedes.tp1d.sources import assemble, load_source_configs  # noqa: E402
 from cedes.tp1d import solver  # noqa: E402
 from cedes.tp1d.coefficients import coefficients  # noqa: E402
 from cedes.tp1d.stage import build_coeff_input  # noqa: E402
@@ -191,6 +191,62 @@ def unit_bgb(S):
     ratio = chi_e_bgb[core].mean() / max(chi_e_off[core].mean(), 1e-30)
     ok = ratio > 1.5  # BGB 芯部 χ_e 应明显大于 neo（T^1.5 标度提供固定点）
     print(f"unit_bgb：chi_e(BGB)/chi_e(neo) 芯部均值={ratio:.4g}  "
+          f"{'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def unit_del_scaling(S):
+    """W65：del_ ∝ n²/Te^1.5（交换系数标度，对拍 m7_enit.py:218）。
+
+    密度 ×2（pne/pd0/pt0/ph0 全 ×2 → pot 不变、pg ×2）→ del ×4；
+    Te ×2（te0 ×2 → tge ×2）→ del ×2^-1.5。
+    """
+    base = coefficients(build_coeff_input(S), source="enit").to_si()["del"]
+
+    ci_n = build_coeff_input(S)
+    ci_n.pne = ci_n.pne * 2.0
+    ci_n.pd0 = ci_n.pd0 * 2.0
+    ci_n.pt0 = ci_n.pt0 * 2.0
+    ci_n.ph0 = ci_n.ph0 * 2.0
+    del_n2 = coefficients(ci_n, source="enit").to_si()["del"]
+
+    ci_t = build_coeff_input(S)
+    ci_t.te0 = ci_t.te0 * 2.0
+    del_t2 = coefficients(ci_t, source="enit").to_si()["del"]
+
+    core = slice(1, 10)
+    r_n = del_n2[core] / np.maximum(base[core], 1e-30)
+    r_t = del_t2[core] / np.maximum(base[core], 1e-30)
+    ok_n = np.allclose(r_n, 4.0, rtol=1e-6)
+    ok_t = np.allclose(r_t, 0.5 ** 1.5, rtol=1e-6)
+    print(f"unit_del_scaling：n×2→del×{float(np.median(r_n)):.4f}（期望 4.0）"
+          f"{'PASS' if ok_n else 'FAIL'}  Te×2→del×{float(np.median(r_t)):.4f}"
+          f"（期望 {0.5 ** 1.5:.4f}）{'PASS' if ok_t else 'FAIL'}")
+    return 0 if (ok_n and ok_t) else 1
+
+
+def unit_ech_merge(S):
+    """W65：ech provider merge=True 后 ECH 并入 SourceSet.P_e。
+
+    合成非零 q_ecrh，比较「有 ech 配置」vs「去掉 ech 配置」的 ∫P_e dV 差值，
+    应恰等于 ∫q_ecrh dV（证明 ECH 已并入求解器电子源，不再只进账本）。
+    """
+    import dataclasses
+    view = read_view(S)
+    q_ecrh = np.full_like(view.q_ecrh, 1.0e6)   # 合成 1 MW/m³ ECH 沉积
+    ech_pow = float(np.sum(q_ecrh * view.dV) / 1e6)
+
+    cfg_with = load_source_configs(CONFIG)
+    cfg_without = [c for c in cfg_with if c.kind != "ech"]
+    view_on = dataclasses.replace(view, q_ecrh=q_ecrh)
+    view_off = dataclasses.replace(view, q_ecrh=np.zeros_like(q_ecrh))
+    ss_with = assemble(cfg_with, view_on, 88.5, 0.0)
+    ss_without = assemble(cfg_without, view_off, 88.5, 0.0)
+    pe_with = float(np.sum(ss_with.P_e * view.dV) / 1e6)
+    pe_without = float(np.sum(ss_without.P_e * view.dV) / 1e6)
+    delta = pe_with - pe_without
+    ok = abs(delta - ech_pow) / max(ech_pow, 1e-30) < 1e-6
+    print(f"unit_ech_merge：ΔP_e={delta:.6g} MW  ∫q_ecrh={ech_pow:.6g} MW  "
           f"{'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
@@ -341,6 +397,8 @@ def main():
     rc |= smoke_500(S)
     rc |= smoke_fixed_point(S)
     rc |= unit_bgb(S)
+    rc |= unit_del_scaling(S)
+    rc |= unit_ech_merge(S)
     rc |= unit_convection(S)
     rc |= unit_gas(view, configs)
     rc |= unit_alpha(view, configs)
