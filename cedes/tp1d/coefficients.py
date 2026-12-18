@@ -292,6 +292,7 @@ def coefficients(inp: CoeffInput, source: str = "enit") -> CoeffSet:
     qlog = 16.0
     pot = (2.0 * pd0[s] + 3.0 * pt0[s] + 1.0 * ph0[s]) / pne[s]
     tgi = 0.5 * (tq0[s] + tq0[sm])
+    tgi = np.where(tgi <= 0.0, 1.0, tgi)   # W69：负/零离子温 → (tgi/tge)^1.5、sqrt(tge/tgi) 出 NaN
     vii = 7.2e6 / (np.sqrt(pot) * np.abs(tgi) ** 1.5) * pg * qlog / 15.0
     vei = vii * np.sqrt(1836.0) * (tgi / tge) ** 1.5
     vee = vei / zeff ** 2

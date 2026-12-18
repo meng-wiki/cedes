@@ -185,19 +185,27 @@ def clamp_limits(te, ti, ne, t_floor=20.0, n_floor=1.0e17):
 
 
 def clamp_diffusivity(rho, chi_e_g2, chi_i_g2, dt):
-    """P3-c：χ⟨g²⟩ ≤ 0.4·Δρ²/dt 钳制（spec §10 CFL），超限钳制并 WARN。
+    """P3-c：0 ≤ χ⟨g²⟩ ≤ 0.4·Δρ²/dt 钳制（spec §10 CFL），超限/负/NaN 钳制并 WARN。
 
     返回 (chi_e_c, chi_i_c, warned)。
+
+    W69 修复：原实现用 ``np.minimum`` 只钳上限——负 χ（反扩散）原样通过，会把温度
+    梯度当热源放大、非守恒造能（nkuai 首步 Ti ×54 失控的直接机制，探针 B 复现：
+    负 χ 下 Ti→1e52）。此处改 ``np.clip`` 同时钳下限 0、NaN→0，杜绝反扩散。
     """
     d_rho, _ = _cell_geometry(rho)
     with np.errstate(divide="ignore", invalid="ignore"):
         cap = np.where(d_rho > 0.0, CFL_MAX * d_rho ** 2 / dt, np.inf)
-    chi_e_c = np.minimum(np.asarray(chi_e_g2, float), cap)
-    chi_i_c = np.minimum(np.asarray(chi_i_g2, float), cap)
-    warned = bool((chi_e_c != np.asarray(chi_e_g2, float)).any()
-                  or (chi_i_c != np.asarray(chi_i_g2, float)).any())
+    che = np.asarray(chi_e_g2, float)
+    chi = np.asarray(chi_i_g2, float)
+    che = np.where(np.isfinite(che), che, 0.0)   # NaN → 0（NaN 会穿透 clip）
+    chi = np.where(np.isfinite(chi), chi, 0.0)
+    chi_e_c = np.clip(che, 0.0, cap)
+    chi_i_c = np.clip(chi, 0.0, cap)
+    warned = bool((chi_e_c != che).any() or (chi_i_c != chi).any())
     if warned:
-        warnings.warn("χ⟨g²⟩ 超 CFL 上限 0.4·Δρ²/dt，已钳制（P3-c）", RuntimeWarning)
+        warnings.warn("χ⟨g²⟩ 超 CFL 上限或为负/NaN，已钳到 [0, 0.4·Δρ²/dt]（P3-c）",
+                      RuntimeWarning)
     return chi_e_c, chi_i_c, warned
 
 
@@ -381,6 +389,9 @@ def advance(state, recompute, dt, max_retry=3, evolve_density=False):
             te1, ti1 = energy_step(rho, Vp, ne, nd, nt, te0, ti0, te0, ti0,
                                    chi_e, chi_i, si["del"],
                                    ss.P_e + conv_e, ss.P_i + conv_i, dt_cur)
+            # W69：中间 Picard 解钳到地板，防负温喂进第二次 recompute（→ 负/NaN χ → 反扩散）
+            te1 = np.maximum(te1, 20.0)
+            ti1 = np.maximum(ti1, 20.0)
             si, ss = recompute(te1, ti1)
             chi_e, chi_i, _ = clamp_diffusivity(
                 rho, si["chi_e_times_g2"], si["chi_i_times_g2"], dt_cur)

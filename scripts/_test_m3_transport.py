@@ -316,6 +316,35 @@ def unit_convection(S):
     return 0 if ok else 1
 
 
+def unit_chi_clip():
+    """W69：clamp_diffusivity 钳负/NaN χ 到 0、超限到 cap（反扩散失控防回归）。
+
+    nkuai 首步爆根因 = 负 χ（反扩散）非守恒造能（探针 B：Ti→1e52）；旧 np.minimum
+    只钳上限、负 χ 原样穿透。此护栏杜绝再犯。
+    """
+    rho = np.linspace(0.0, 1.0, 5)
+    dt = 2.0e-3
+    che = np.array([0.5, -0.1, 1.0e9, np.nan, 0.01])   # 负、超限、NaN 混合
+    chi = np.array([0.5, 0.01, -0.2, 0.02, np.nan])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        che_c, chi_c, warned = solver.clamp_diffusivity(rho, che, chi, dt)
+
+    d_rho, _ = solver._cell_geometry(rho)
+    cap = np.where(d_rho > 0.0, 0.4 * d_rho ** 2 / dt, np.inf)
+
+    ok_neg = che_c[1] == 0.0 and chi_c[2] == 0.0                       # 负 → 0
+    ok_nan = (np.isfinite(che_c[3]) and che_c[3] == 0.0
+              and np.isfinite(chi_c[4]) and chi_c[4] == 0.0)           # NaN → 0
+    ok_cap = che_c[2] == cap[2]                                        # 超限 → cap
+    ok_keep = che_c[0] == 0.5 and che_c[4] == 0.01                     # 界内不变
+    ok_warn = warned is True
+    ok = ok_neg and ok_nan and ok_cap and ok_keep and ok_warn
+    print(f"unit_chi_clip：负→0={ok_neg}  NaN→0={ok_nan}  超限→cap={ok_cap}  "
+          f"界内不变={ok_keep}  warn={ok_warn}  {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def unit_gas(view, configs):
     """gas S_D：∫S_D dV == V_total·dn̄/dt（前向差分斜率，严格跟踪）。"""
     gas_cfg = _find(configs, "gas")
@@ -446,6 +475,7 @@ def main():
     rc |= unit_del_scaling(S)
     rc |= unit_ech_merge(S)
     rc |= unit_convection(S)
+    rc |= unit_chi_clip()
     rc |= unit_gas(view, configs)
     rc |= unit_alpha(view, configs)
     rc |= unit_pellet()
