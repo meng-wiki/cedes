@@ -149,10 +149,11 @@ def smoke_500(S):
 
 
 def smoke_fixed_point(S):
-    """BGB 固定点：t=88.5s（NBI 33MW 满功率）Ti 收敛到 Ti*∈[10,40]keV。
+    """BGB 固定点（§16.7 W67）：t=88.5s（NBI 33MW 满功率）Ti*∈[12,25]keV、Te*∈[10,50]keV。
 
-    用 solver.solve 直接推进（fixed_dt=False 自适应 dt），绕过 TransportStage.step
-    的 read_view 会把 t_s 重置回 checkpoint 时刻的副作用。
+    χ_BGB 已 ×F=CHI_BGB_SCALE 标定（锚 Eriksson Ti0=14.8keV）。用 solver.solve 直接推进
+    （fixed_dt=False 自适应 dt），绕过 TransportStage.step 的 read_view 会把 t_s 重置回
+    checkpoint 时刻的副作用。跑 1000 步（§16.7 定标窗口 500–1000 步上界）。
     """
     view = read_view(S)
     geom = read_geom(S)
@@ -164,14 +165,17 @@ def smoke_fixed_point(S):
     coeff_input = build_coeff_input(S)
     recompute = solver.make_recompute(coeff_input, configs, view, source="enit",
                                       t_s=88.5)
-    hist, _ = solver.solve(st, recompute, dt=DT_S, n_steps=N_STEPS,
+    hist, _ = solver.solve(st, recompute, dt=DT_S, n_steps=1000,
                            fixed_dt=False, evolve_density=True)
     ti_ax = float(hist["ti"][-1][0])
     te_ax = float(hist["te"][-1][0])
     ti0 = float(view.ti[0])
-    ok = 10.0e3 <= ti_ax <= 40.0e3
+    ok_ti = 12.0e3 <= ti_ax <= 25.0e3
+    ok_te = 10.0e3 <= te_ax <= 50.0e3
+    ok = ok_ti and ok_te
     print(f"BGB 固定点：Ti_ax {ti0:.4g} -> {ti_ax:.4g} eV  Te_ax={te_ax:.4g} eV  "
-          f"Ti*∈[10,40]keV={'PASS' if ok else 'FAIL'}")
+          f"Ti*∈[12,25]keV={'PASS' if ok_ti else 'FAIL'}  "
+          f"Te*∈[10,50]keV={'PASS' if ok_te else 'FAIL'}")
     return 0 if ok else 1
 
 
@@ -193,6 +197,46 @@ def unit_bgb(S):
     print(f"unit_bgb：chi_e(BGB)/chi_e(neo) 芯部均值={ratio:.4g}  "
           f"{'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
+
+
+def unit_bgb_scale(S):
+    """W67：χ_BGB 标定 ×F（hb/hg 同乘，物理项 ∝F，1e-5 地板不乘）。
+
+    差分隔离物理项：χ_e(F) − χ_e(0) = 10·F·(hb+hg)·gra2 精确线性（地板抵消），
+    故 χ_e(20)−χ_e(0) == 20·(χ_e(1)−χ_e(0)) 到机器精度。
+    """
+    def chi_e(scale):
+        ci = build_coeff_input(S)
+        ci.chi_bgb_scale = scale
+        return np.asarray(coefficients(ci, source="enit").to_si()["chi_e_times_g2"], float)
+
+    e0 = chi_e(0.0)
+    e1 = chi_e(1.0)
+    e20 = chi_e(20.0)
+    core = slice(1, 10)
+    d1 = e1 - e0
+    d20 = e20 - e0
+    ok = np.allclose(d20[core], 20.0 * d1[core], rtol=1e-9, atol=1e-20)
+    med = float(np.median((d20 / np.maximum(d1, 1e-30))[core]))
+    print(f"unit_bgb_scale：χ_e(F=20)物理项/χ_e(F=1)物理项 core 中位={med:.6f} "
+          f"(期望 20) {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def unit_bgb_failfast(S):
+    """W67：k_bohm=1 且 dfmax=None → 显式 ValueError（防 BGB 静默未激活）。"""
+    ci = build_coeff_input(S)
+    ci.k_bohm = 1
+    ci.dfmax = None
+    try:
+        coefficients(ci, source="enit")
+    except ValueError as e:
+        ok = "dfmax" in str(e)
+        print(f"unit_bgb_failfast：k_bohm=1+dfmax=None 抛 ValueError "
+              f"{'PASS' if ok else 'FAIL'}")
+        return 0 if ok else 1
+    print("unit_bgb_failfast：未抛异常 FAIL")
+    return 1
 
 
 def unit_del_scaling(S):
@@ -397,6 +441,8 @@ def main():
     rc |= smoke_500(S)
     rc |= smoke_fixed_point(S)
     rc |= unit_bgb(S)
+    rc |= unit_bgb_scale(S)
+    rc |= unit_bgb_failfast(S)
     rc |= unit_del_scaling(S)
     rc |= unit_ech_merge(S)
     rc |= unit_convection(S)

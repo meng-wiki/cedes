@@ -375,6 +375,8 @@ scp -P 30000 -r nkuai@10.137.151.35:$ROOT/runs/m3_* C:\Users\mengwq\.dsh\bot\wor
 | ⑦ | sawtooth 钩子 | §4.6：li_d+zyb 双触发检测、几何重建、保守重映射、mix 选项（默认 none）| T4/T5 |
 | ⑧ | qce 口径、qpr/line 不入方程 | M3 唯一档 enit：qce 口径 **1.0×**（W61 随 enit_nb 弃用，§13A 单列 3 新口径）；qpr/line merge=False 账本-only；**M4 辐射统一接口预留**：radiation.py provider 已就位，M4 把 merge 改 true 即进方程，本次不动 | gate 3 复核 |
 
+> **已知模型差异（W67，2026-12-18，§16.7）**：χ_BGB 标定放大 **F=20**（coefficients.py `CHI_BGB_SCALE`，hb/hg 同乘保留 √T/T^1.5 标度与 q² 结构）——DINA 参考常数 χ_BGB(15keV)≈5e-3 m²/s 弱 ~2 个量级（33MW NBI+α 平顶平衡需 ~0.5–1 m²/s），F 以 Ti*∈[12,25]keV 定标（实测 F=20 → Ti*=13.6keV、Te*=22.4keV @t=88.5s）。与 W41 alpha [−2%,+10%] 同性质，**不进 T3 参考对齐带**。fail-fast：k_bohm==1 且 dfmax None → raise。
+
 ---
 
 ## 8. 与架构 v2.0 的差异勘误（记录在案）

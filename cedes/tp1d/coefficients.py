@@ -32,6 +32,12 @@ _POW_SI = 1.0e6 / (6.25e8 / 1.0e6)      # 1600.0：stored "MW/cm³×PNOR" → W/
 _CM2_TO_M2 = 1.0e-4                      # cm²/s → m²/s（χ 扩散系数）
 _CM2_INV_TO_M2_INV = 1.0e4               # 1/cm² → 1/m²（gra2 / ⟨g²⟩）
 
+# χ_BGB 标定放大因子 F（§16.7 W67）：DINA 参考常数给 χ_BGB(15keV)≈5e-3 m²/s，
+# 但 33MW NBI+α 平顶平衡需 ≈0.5–1 m²/s（ITER 级 χ_i~1 m²/s）。整体放大 F
+# （hb/hg 同乘，保留 √T/T^1.5 标度与 q² 结构），F 以 M3c 案例 Ti*∈[12,25]keV
+# 定标（锚 Eriksson Ti0=14.8keV@Q=10.3）。已知模型差异（§16.7），不进 T3 参考带。
+CHI_BGB_SCALE: float = 20.0
+
 
 # --------------------------------------------------------------------------- #
 # 输入 / 输出数据类
@@ -86,6 +92,7 @@ class CoeffInput:
     tego: float
     dfmax: np.ndarray = field(default=None)   # dfm3.dfmax 极向通量（1e5 Wb 存储），k_bohm=1 BGB 用
     k_bohm: int = 0                            # c_bohm_gbohm_c12.k_bohm_c12（1 = 开 BGB）
+    chi_bgb_scale: float = field(default=None)  # χ_BGB 标定放大 F（§16.7）；None → CHI_BGB_SCALE
 
 
 @dataclass
@@ -163,13 +170,14 @@ def _bscoeff(pft, pq, pR, peps, pte, pne, pti, pni, pzeff, pzion):
 
 
 def _bohm_gyrobohm(inp: CoeffInput, q: np.ndarray, gra2: np.ndarray,
-                   s: slice, sm: slice):
+                   s: slice, sm: slice, scale: float = 1.0):
     """k_bohm=1 的 Bohm/gyro-Bohm 扩散（_enit_nb.py:119-147 向量化移植）。
 
     返回 (he, xi)：面间量（对齐 s=1..n-1），已含 1e-5 地板。
       hb = 2e-4·(a0/B_t)·ylp·q²      （Bohm）
       hg = 5e-6·ylt·sqrt(T_e)/B_t²   （gyro-Bohm）
       he = hb + hg，xi = 2·hb + 0.5·hg
+    ``scale``（§16.7）：χ_BGB 标定放大 F，hb/hg 同乘（保留 √T/T^1.5 标度与 q² 结构）。
     """
     n = inp.n
     r_m = inp.r_m
@@ -197,9 +205,9 @@ def _bohm_gyrobohm(inp: CoeffInput, q: np.ndarray, gra2: np.ndarray,
     ylp = np.where(np.isfinite(ylp), ylp, 0.0)
     ylt = np.where(np.isfinite(ylt), ylt, 0.0)
 
-    hb = 2.0e-4 * a0bt * ylp * (q[s] * q[s])
+    hb = scale * 2.0e-4 * a0bt * ylp * (q[s] * q[s])
     xlr = np.sqrt(np.abs(te0[s])) / (btor * btor)
-    hg = 5.0e-6 * ylt * xlr
+    hg = scale * 5.0e-6 * ylt * xlr
     he = hb + hg + 1.0e-5
     xi = 2.0 * hb + 0.5 * hg + 1.0e-5
     return he, xi
@@ -435,8 +443,15 @@ def coefficients(inp: CoeffInput, source: str = "enit") -> CoeffSet:
             dxq[s] = dxq[s] * inp.zhib
 
     # k_bohm=1 Bohm/gyro-Bohm（_enit_nb.py:284-287）：enit 档 BGB 分支
-    if source == "enit" and inp.k_bohm == 1 and inp.dfmax is not None:
-        he_s, xi_s = _bohm_gyrobohm(inp, q, gra2, s, sm)
+    if source == "enit" and inp.k_bohm == 1:
+        if inp.dfmax is None:
+            # §16.7 fail-fast：k_bohm==1 却无 dfmax 意味着 BGB 静默未激活（历史上
+            # 曾致 Ti 失控且难以定位）。此处显式抛错，杜绝「BGB 未激活」类事故重演。
+            raise ValueError(
+                "coefficients: k_bohm=1（BGB 档）要求 dfmax 非空；"
+                "dfmax=None 将静默跳过 BGB 导致 Ti 失控（§16.7 fail-fast）")
+        scale = CHI_BGB_SCALE if inp.chi_bgb_scale is None else float(inp.chi_bgb_scale)
+        he_s, xi_s = _bohm_gyrobohm(inp, q, gra2, s, sm, scale=scale)
         dxe[s] = 10.0 * he_s * gra2[s]           # 覆写 χ_e·⟨g²⟩
         dxq[s] = 10.0 * xi_s * gra2[s] + dxq[s]  # 叠加到新经典 χ_i·⟨g²⟩
         if key_t11 == 3:                          # _enit_nb.py:289-291
