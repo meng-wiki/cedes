@@ -33,6 +33,9 @@ CFL_MAX = 0.4           # χ⟨g²⟩·Δt/Δρ² 上限（spec §10）
 RESIDUAL_TOL = 0.20     # 单步最大相对增量（spec §5.3，>20% → dt 减半）
 MIN_DET = 1.0e-30       # 块奇异判定（P3-b）
 
+# W81 临时探针计数器（模块级，跨 advance 调用递增）
+_W81_STEP = 0
+
 
 # --------------------------------------------------------------------------- 块 Thomas
 def _solve_block(M, b):
@@ -351,6 +354,68 @@ def _convection_source(rho, Vp, S_D, S_T, te, ti, k=K_BOLTZ):
     return conv_e, conv_i
 
 
+# --------------------------------------------------------------------------- W81 临时探针
+def _w81_probe(state, recompute, dt_cur):
+    """W81 诊断探针（临时）：逐格 dump 收敛态 χ/del/源，坐实「χ偏弱 vs 源过注入」。
+
+    门控：env ``W81_PROBE_OUT`` 非空才生效，append 到该文件。每步一行摘要（``S,`` 前缀）；
+    step∈FULL_STEPS 时逐格 dump（``C,`` 前缀）+ 逐源账（``B,`` 前缀）。
+    纯读不写状态，任何异常吞掉（不影响生产跑）。
+    """
+    import os as _os
+    global _W81_STEP
+    try:
+        _out = _os.environ.get("W81_PROBE_OUT", "")
+        if not _out:
+            return
+        rho = np.asarray(state.geom.rho, float)
+        Vp = np.asarray(state.geom.Vp, float)
+        g2 = np.asarray(getattr(state.geom, "g2", np.ones_like(rho)), float)
+        te = np.asarray(state.te, float)
+        ti = np.asarray(state.ti, float)
+        ne = np.asarray(state.ne, float)
+        si, ss = recompute(te, ti)
+        chi_e_raw = np.asarray(si["chi_e_times_g2"], float)
+        chi_i_raw = np.asarray(si["chi_i_times_g2"], float)
+        chi_e_c, chi_i_c, _ = clamp_diffusivity(rho, chi_e_raw, chi_i_raw, dt_cur)
+        del_ = np.asarray(si["del"], float)
+        pe = np.asarray(ss.P_e, float)
+        pi = np.asarray(ss.P_i, float)
+        d_rho, _ = _cell_geometry(rho)
+        dV = Vp * d_rho
+        # χ[m²/s] = dxe/(10·g2)（dxe = 10·he[cm²/s]·gra2[1/cm²]，g2 = gra2×1e4[m⁻²]）
+        chi_e_m2s = np.where(g2 > 1.0e-30, chi_e_raw / (10.0 * g2), 0.0)
+        chi_i_m2s = np.where(g2 > 1.0e-30, chi_i_raw / (10.0 * g2), 0.0)
+        Pe_MW = float(np.sum(pe * dV)) / 1.0e6
+        Pi_MW = float(np.sum(pi * dV)) / 1.0e6
+        Pex_MW = float(np.sum(del_ * (te - ti) * dV)) / 1.0e6
+        lines = [
+            f"S,{_W81_STEP},{state.t_s:.6f},{te[0]:.6g},{ti[0]:.6g},{ne[0]:.6g},"
+            f"{Pe_MW:.6g},{Pi_MW:.6g},{Pex_MW:.6g},"
+            f"{float(chi_e_m2s.max()):.6g},{float(chi_i_m2s.max()):.6g},"
+            f"{float(chi_e_m2s[1]):.6g},{float(del_[1]):.6g},{dt_cur:.6g}"
+        ]
+        if _W81_STEP in (0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000):
+            for i in range(rho.shape[0]):
+                lines.append(
+                    f"C,{_W81_STEP},{i},{rho[i]:.6g},{te[i]:.6g},{ti[i]:.6g},"
+                    f"{chi_e_raw[i]:.6g},{chi_i_raw[i]:.6g},"
+                    f"{chi_e_c[i]:.6g},{chi_i_c[i]:.6g},"
+                    f"{chi_e_m2s[i]:.6g},{chi_i_m2s[i]:.6g},"
+                    f"{del_[i]:.6g},{pe[i]:.6g},{pi[i]:.6g}"
+                )
+            for s in ss.sources:
+                _pe = 0.0 if s.P_e is None else float(np.sum(np.asarray(s.P_e, float) * dV)) / 1.0e6
+                _pi = 0.0 if s.P_i is None else float(np.sum(np.asarray(s.P_i, float) * dV)) / 1.0e6
+                lines.append(f"B,{_W81_STEP},{s.name},{_pe:.6g},{_pi:.6g}")
+        with open(_out, "a") as _fh:
+            _fh.write("\n".join(lines) + "\n")
+    except Exception:
+        pass
+    finally:
+        _W81_STEP += 1
+
+
 def advance(state, recompute, dt, max_retry=3, evolve_density=False):
     """一步 Picard×2 推进（P1-b：残差 + dt 减半重试 + 诊断回填）。
 
@@ -420,6 +485,7 @@ def advance(state, recompute, dt, max_retry=3, evolve_density=False):
     state.last_dt = dt_cur
     state.n_picard = 2
     state.residual = res
+    _w81_probe(state, recompute, dt_cur)
     return state, converged
 
 

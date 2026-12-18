@@ -48,7 +48,7 @@ from cedes.tp1d.stage import TransportStage, read_geom, read_view  # noqa: E402
 from cedes.tp1d.state import TransportState  # noqa: E402
 from cedes.tp1d.sources import assemble, load_source_configs  # noqa: E402
 from cedes.tp1d import solver  # noqa: E402
-from cedes.tp1d.coefficients import coefficients, _bscoeff  # noqa: E402
+from cedes.tp1d.coefficients import coefficients, _bscoeff, _bohm_gyrobohm  # noqa: E402
 from cedes.tp1d.stage import build_coeff_input  # noqa: E402
 from cedes.constants import E_CHARGE  # noqa: E402
 from cedes.transport.sources import alpha_power  # noqa: E402
@@ -192,6 +192,44 @@ def smoke_fixed_point(S):
     return 0 if ok else 1
 
 
+def smoke_43e19(S):
+    """W82 §16.7c：4.3e19 冻结密度 + 53MW 等效源（t=88.5s NBI33+ECH20）→ Ti 有界。
+
+    W81 实锤：BGB χ 密度无关，resume 密度 4.3e19 下 χ~0.03-0.06 m²/s（偏弱 20-30×），
+    53MW 载不住 → Ti 失控 ~100keV。刚度仿真闭合 χ_eff=χ_BGB·(1e20/n_e) 修复后，4.3e19
+    下 χ_i≈0.19、χ_e≈0.08 m²/s，Ti 有界单数字 keV（不再冲 100keV）。
+
+    锚注：Physicist W82 预估 Ti≈8-12keV，实测 5s 处 Ti≈6.3keV 仍缓升（稳态外推 ~7.5keV）。
+    偏低主因是 alpha∝n²：4.3e19 源仅 ~60MW（53 辅助+欧姆，alpha 0.46MW 可略），而 1e20
+    满密度 alpha~240MW 把固定点顶到 14.3keV。断言取 [5,12]keV（有界不失控，贴 8-12 锚）。
+    """
+    view = read_view(S)
+    geom = read_geom(S)
+    st = TransportState(
+        geom=geom, rho=view.rho.copy(), ne=view.ne.copy(), nd=view.nd.copy(),
+        nt=view.nt.copy(), te=view.te.copy(), ti=view.ti.copy(),
+        zeff=view.zeff.copy(), t_s=88.5)
+    configs = load_source_configs(CONFIG)
+    coeff_input = build_coeff_input(S)
+    recompute = solver.make_recompute(coeff_input, configs, view, source="enit",
+                                      t_s=88.5)
+    hist, _ = solver.solve(st, recompute, dt=DT_S, n_steps=2500,
+                           fixed_dt=False, evolve_density=False)
+    ti_0 = float(hist["ti"][0][0])
+    ti_ax = float(hist["ti"][-1][0])
+    te_ax = float(hist["te"][-1][0])
+    ok_finite = (np.isfinite(hist["ti"][-1]).all()
+                 and np.isfinite(hist["te"][-1]).all())
+    ok_ti = 5.0e3 <= ti_ax <= 12.0e3
+    ok_te = 10.0e3 <= te_ax <= 50.0e3
+    ok = ok_finite and ok_ti and ok_te
+    print(f"4.3e19 冻结密度 53MW 2500步：Ti_ax {ti_0:.4g}->{ti_ax:.4g} eV  "
+          f"Te_ax={te_ax:.4g} eV  Ti∈[5,12]keV={'PASS' if ok_ti else 'FAIL'}  "
+          f"Te*∈[10,50]keV={'PASS' if ok_te else 'FAIL'}  "
+          f"no-NaN={'PASS' if ok_finite else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def unit_bgb(S):
     """P0：coefficients enit 档 k_bohm=1（BGB）vs k_bohm=0 差异正确。
 
@@ -250,6 +288,42 @@ def unit_bgb_failfast(S):
         return 0 if ok else 1
     print("unit_bgb_failfast：未抛异常 FAIL")
     return 1
+
+
+def unit_chi_stiffness(S):
+    """W82 §16.7c：刚度仿真闭合 χ_eff = χ_BGB·(n_ref/n_e) ∝ 1/n（电子/离子双通道同式）。
+
+    直接测 _bohm_gyrobohm 的 he/xi 刚度因子：
+      n=1e20 → stiff=1（不变）；n=4.3e19 → stiff=10/4.3≈2.326；n<1e19 → 钳 1e19（stiff=10）。
+    差分隔离物理项（scale=1 减 scale=0 消 1e-5 地板）→ 精确比。
+    """
+    n = build_coeff_input(S).n
+    s = slice(1, n)
+    sm = slice(0, n - 1)
+
+    def phys(pne_val):
+        ci = build_coeff_input(S)
+        ci.pne = np.full(n, float(pne_val))
+        he1, xi1 = _bohm_gyrobohm(ci, ci.q, ci.gra2, s, sm, scale=1.0)
+        he0, xi0 = _bohm_gyrobohm(ci, ci.q, ci.gra2, s, sm, scale=0.0)
+        return he1 - he0, xi1 - xi0
+
+    core = slice(1, 10)
+    pe_ref, pi_ref = phys(10.0)    # n=1e20 → stiff=1
+    pe_43, pi_43 = phys(4.3)       # n=4.3e19 → stiff=10/4.3
+    pe_lo, pi_lo = phys(0.5)       # n=5e18 → 钳 1e19 → stiff=10
+
+    r43 = float(pe_43[core].mean() / pe_ref[core].mean())
+    rlo = float(pe_lo[core].mean() / pe_ref[core].mean())
+    ri43 = float(pi_43[core].mean() / pi_ref[core].mean())
+    ok43 = np.isclose(r43, 10.0 / 4.3, rtol=1e-9, atol=1e-20)
+    oklo = np.isclose(rlo, 10.0, rtol=1e-9, atol=1e-20)
+    okdual = np.isclose(ri43, r43, rtol=1e-9, atol=1e-20)
+    ok = ok43 and oklo and okdual
+    print(f"unit_chi_stiffness：χ_e(4.3e19)/χ_e(1e20)={r43:.6f}(期望{10.0/4.3:.6f})  "
+          f"χ_e(0.5e19)/χ_e(1e20)={rlo:.6f}(期望10)  离子同式={okdual}  "
+          f"{'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
 
 
 def unit_del_scaling(S):
@@ -512,9 +586,11 @@ def main():
     rc = 0
     rc |= smoke_500(S)
     rc |= smoke_fixed_point(S)
+    rc |= smoke_43e19(S)
     rc |= unit_bgb(S)
     rc |= unit_bgb_scale(S)
     rc |= unit_bgb_failfast(S)
+    rc |= unit_chi_stiffness(S)
     rc |= unit_del_scaling(S)
     rc |= unit_ech_merge(S)
     rc |= unit_convection(S)

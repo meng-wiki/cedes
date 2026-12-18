@@ -38,6 +38,12 @@ _CM2_INV_TO_M2_INV = 1.0e4               # 1/cm² → 1/m²（gra2 / ⟨g²⟩�
 # 定标（锚 Eriksson Ti0=14.8keV@Q=10.3）。已知模型差异（§16.7），不进 T3 参考带。
 CHI_BGB_SCALE: float = 300.0  # W75 满密度 1e20 标定锚（F=300 常数无密度项，100s 处 Ti≈14.3keV）
 
+# 刚度仿真闭合（§16.7c W82）：χ_eff = χ_BGB · (n_ref / n_e)，电子/离子双通道同式。
+# 临界梯度下 χ_eff = q/(n·∇T) = P/(n·T·V·|∇T/T|) ∝ 1/n（刚度：q 随 ∇T/T 走，损耗与 n 反比）。
+# pne 以 1e19 m⁻³ 为单位，故 n_ref=1e20 m⁻³ → 10.0、n_e 下钳 1e19 m⁻³ → 1.0。
+STIFFNESS_NREF: float = 10.0   # n_ref = 1e20 m⁻³（pne 单位）
+STIFFNESS_NMIN: float = 1.0    # n_e 下钳 1e19 m⁻³（pne 单位），防除零/放大失控
+
 
 # --------------------------------------------------------------------------- #
 # 输入 / 输出数据类
@@ -182,6 +188,7 @@ def _bohm_gyrobohm(inp: CoeffInput, q: np.ndarray, gra2: np.ndarray,
       hg = 5e-6·ylt·sqrt(T_e)/B_t²   （gyro-Bohm）
       he = hb + hg，xi = 2·hb + 0.5·hg
     ``scale``（§16.7）：χ_BGB 标定放大 F，hb/hg 同乘（保留 √T/T^1.5 标度与 q² 结构）。
+    刚度仿真闭合（§16.7c W82）：he/xi 再乘 n_ref/n_e ∝ 1/n（n_e 面密度下钳 1e19）。
     """
     n = inp.n
     r_m = inp.r_m
@@ -214,6 +221,11 @@ def _bohm_gyrobohm(inp: CoeffInput, q: np.ndarray, gra2: np.ndarray,
     hg = scale * 5.0e-6 * ylt * xlr
     he = hb + hg + 1.0e-5
     xi = 2.0 * hb + 0.5 * hg + 1.0e-5
+    # 刚度仿真闭合（§16.7c W82）：χ_eff = χ_BGB·(n_ref/n_e) ∝ 1/n，电子/离子双通道同式。
+    # n_e 取面密度 zne（pne 单位 1e19 m⁻³），下钳 STIFFNESS_NMIN；n=1e20（zne=10）stiff=1 不动。
+    stiff = STIFFNESS_NREF / np.maximum(zne, STIFFNESS_NMIN)
+    he = he * stiff
+    xi = xi * stiff
     return he, xi
 
 
