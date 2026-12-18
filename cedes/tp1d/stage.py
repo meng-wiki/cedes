@@ -28,6 +28,7 @@ from cedes.tp1d.geometry import EqGeom  # noqa: F401  (read_geom 返回类型；
 from cedes.tp1d.sources import assemble, load_source_configs
 import cedes.tp1d.providers  # noqa: F401  （副作用导入：注册全部 provider，生产路径自足）
 from cedes.tp1d.state import TransportState, TransportView
+from cedes.transport.sources import alpha_power
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +367,29 @@ def write_profiles(S: Any, tp: "TransportState", source: str = "enit") -> None:
     S.en9.qe0[s] = (ndh * coeff.qdh[s] - coeff.qtor[s] - coeff.qce[s] + qpe[s] * nij
                     + coeff.qae[s] + qde0[s] * ndop)
     S.en9.qq0[s] = qpq[s] * nij + coeff.qaq[s] + qdq0[s] * ndop
+
+    # W92 账本回写（Physicist W91 签字条件 3）：让 source_powers 读 live 值而非
+    # checkpoint 冻结旧值（W81 诊断：P_alpha 冻结 0.47MW、P_exch 读冻结 del 出 ±百MW 伪影）。
+    # 这些数组由 coefficients() 现算（raw dmod 原单位，与 enit_kav 同式，_test_tp1d_coeff
+    # 证机器精度一致），与上方 en9.qe0/qq0 用同一 coeff，保证总源与各分量自洽。
+    S.en16.qdh[s] = coeff.qdh[s]
+    S.en16.qtor[s] = coeff.qtor[s]
+    S.en21.qce[s] = coeff.qce[s]
+    S.en17.sal[s] = coeff.sal[s]
+    # alpha 分量写 Bosch–Hale（非 coeff.qae/qaq 的 sech）：账本要反映输运实际注入的
+    # live alpha（BH 口径 30.86MW@100s，sech 口径 29.68MW），两口径差 ~4%，sech 低估；
+    # 写 BH 使 en17 与输运 alpha provider 实注逐点一致，Ti 账本闭合 <1e-3。en9.qe0/qq0
+    # 仍用 coeff.qae/qaq（sech，dmod 口径），与 en17 的差是既有 M1 已知口径差，不改。
+    nd_si = np.asarray(tp.nd, dtype=np.float64)
+    nt_si = np.asarray(tp.nt, dtype=np.float64)
+    ne_si = np.asarray(tp.ne, dtype=np.float64)
+    ratio = (nd_si / 2.0 + nt_si / 3.0) / np.maximum(ne_si, 1.0)
+    qae_bh, qaq_bh, _ = alpha_power(nd_si, nt_si, np.asarray(tp.ti, dtype=np.float64),
+                                    np.asarray(tp.te, dtype=np.float64), ratio)
+    S.en17.qae[s] = qae_bh[s] / _POW_SI
+    S.en17.qaq[s] = qaq_bh[s] / _POW_SI
+    S.en26["del"][s] = coeff.del_[s]
+    S.en26["del"][0] = 0.0  # 轴镜像（对齐 enit_kav :90）
 
 
 def write_diag(S: Any, led: "LedgerReport") -> str:
