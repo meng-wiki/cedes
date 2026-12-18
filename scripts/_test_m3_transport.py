@@ -85,6 +85,8 @@ CONFIG = {
         "gas": {
             "t_s": [0.0, 3.5, 78.5, 88.5, 96.5, 403.5, 479.0, 520.0],
             "n_d_1e19": [0.05, 0.25, 2.5, 2.5, 5.0, 5.0, 2.5, 0.5],
+            "t_t_s": [0.0, 1.5, 3.5, 15.0, 75.005, 85.005, 95.005, 105.005, 115.0, 580.0, 6100.0],
+            "n_t_1e19": [0.0, 0.0, 0.0, 0.5669, 2.0, 2.0, 4.5, 5.0, 5.05, 5.05, 5.05],
         },
         "pellet": {
             "enabled": True, "t0": 350.0, "t1": 400.0, "f_pel": 8.0,
@@ -97,10 +99,11 @@ CONFIG = {
 
 
 def _m3_cfg():
-    """CONFIG + M3b 配置键（§3.4）。"""
+    """CONFIG + M3b 配置键（§3.4 + §11.3 密度演化）。"""
     return {
         **CONFIG,
-        "transport": {"density": {"model": "evolve", "pellets": "events"}},
+        "transport": {"density": {"model": "evolve", "pellets": "events",
+                                  "track_tau_s": 1.0}},
         "sawtooth": {"mix": "none"},
         "coupling": {"mode": "one_shot"},
     }
@@ -463,7 +466,10 @@ def unit_collision_floor():
 
 
 def unit_gas(view, configs):
-    """gas S_D：∫S_D dV == V_total·dn̄/dt（前向差分斜率，严格跟踪）。"""
+    """gas S_D/S_T：∫(S_D+S_T) dV == V_total·d(n̄_d+n̄_t)/dt（前向差分斜率，严格跟踪）。
+
+    track_tau_s=0（CONFIG 无 transport.density）→ 纯斜率跟随，无值跟踪。§11.4 S_T 单位 parity。
+    """
     gas_cfg = _find(configs, "gas")
     t_s = 75.0
     dt_s = DT_S
@@ -471,18 +477,95 @@ def unit_gas(view, configs):
     if spec.S_D is None:
         print("[FAIL] gas S_D 为 None（上坡段应注入）")
         return 1
-    t_arr = np.asarray(gas_cfg.params["t_s"], dtype=float)
-    n_arr = np.asarray(gas_cfg.params["n_d_1e19"], dtype=float)
-    n_now = float(np.interp(t_s, t_arr, n_arr)) * 1.0e19
-    n_next = float(np.interp(t_s + dt_s, t_arr, n_arr)) * 1.0e19
-    dn_dt = (n_next - n_now) / dt_s
+    if spec.S_T is None:
+        print("[FAIL] gas S_T 为 None（T 程序存在，上坡段应注入）")
+        return 1
     V_total = float(np.sum(view.dV))
-    expected = V_total * dn_dt
+
+    def _prog_slope(key_t, key_n):
+        t_arr = np.asarray(gas_cfg.params[key_t], dtype=float)
+        n_arr = np.asarray(gas_cfg.params[key_n], dtype=float)
+        n_now = float(np.interp(t_s, t_arr, n_arr)) * 1.0e19
+        n_next = float(np.interp(t_s + dt_s, t_arr, n_arr)) * 1.0e19
+        return (n_next - n_now) / dt_s
+
+    dn_d_dt = _prog_slope("t_s", "n_d_1e19")
+    dn_t_dt = _prog_slope("t_t_s", "n_t_1e19")
+
+    got_d = float(np.sum(spec.S_D * view.dV))
+    exp_d = V_total * dn_d_dt
+    rel_d = abs(got_d - exp_d) / max(exp_d, 1e-30)
+
+    got_t = float(np.sum(spec.S_T * view.dV))
+    exp_t = V_total * dn_t_dt
+    rel_t = abs(got_t - exp_t) / max(exp_t, 1e-30)
+
+    got_sum = got_d + got_t
+    exp_sum = V_total * (dn_d_dt + dn_t_dt)
+    rel_sum = abs(got_sum - exp_sum) / max(exp_sum, 1e-30)
+
+    ok = rel_d < 1e-9 and rel_t < 1e-9 and rel_sum < 1e-9
+    print(f"gas S_D：∫S_D dV={got_d:.6g}  V_total·dn̄_d/dt={exp_d:.6g}  rel={rel_d:.2e}  "
+          f"{'PASS' if rel_d < 1e-9 else 'FAIL'}")
+    print(f"gas S_T：∫S_T dV={got_t:.6g}  V_total·dn̄_t/dt={exp_t:.6g}  rel={rel_t:.2e}  "
+          f"{'PASS' if rel_t < 1e-9 else 'FAIL'}")
+    print(f"gas S_D+S_T：∫(S_D+S_T)dV={got_sum:.6g}  V_total·d(n̄_d+n̄_t)/dt={exp_sum:.6g}  "
+          f"rel={rel_sum:.2e}  {'PASS' if rel_sum < 1e-9 else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def unit_gas_tracking(view):
+    """§11.4：值跟踪单位 parity + 收敛合成测试（τ=1s，10s 内 −9% 偏移闭合 ≥90%）。
+
+    track_tau_s=1.0 经 load_source_configs 从 transport.density 注入 gas params；
+    验证 (a) 单步 ∫S_D dV == V_total·(dn̄_d/dt + (n̄_prog−⟨n_d⟩)/τ)；(b) 合成 ODE
+    d⟨n_d⟩/dt = dn̄_d/dt + (n̄_prog−⟨n_d⟩)/τ 跑 10s，resume −9% 偏移闭合 ≥90%。
+    """
+    cfg_trk = {**CONFIG,
+               "transport": {"density": {"model": "evolve", "track_tau_s": 1.0,
+                                         "pellets": "events"}}}
+    gas_cfg = _find(load_source_configs(cfg_trk), "gas")
+    if abs(float(gas_cfg.params["track_tau_s"]) - 1.0) > 1e-12:
+        print("[FAIL] track_tau_s 未从 transport.density 注入 gas params")
+        return 1
+
+    t_arr = np.asarray(CONFIG["fueling"]["gas"]["t_s"], dtype=float)
+    n_d_arr = np.asarray(CONFIG["fueling"]["gas"]["n_d_1e19"], dtype=float)
+    V_total = float(np.sum(view.dV))
+    tau = 1.0
+
+    # (a) 跟踪项单位 parity：单步 ∫S_D dV == V_total·(dn̄_d/dt + (n̄_prog−⟨n_d⟩)/τ)
+    t_s = 75.0
+    dt_s = DT_S
+    spec = gas_provider(view, gas_cfg, t_s, dt_s)
     got = float(np.sum(spec.S_D * view.dV))
-    rel = abs(got - expected) / max(expected, 1e-30)
-    ok = rel < 1e-9
-    print(f"gas S_D：∫S_D dV={got:.6g}  V_total·dn̄/dt={expected:.6g}  rel={rel:.2e}  "
-          f"{'PASS' if ok else 'FAIL'}")
+    n_now = float(np.interp(t_s, t_arr, n_d_arr)) * 1.0e19
+    n_next = float(np.interp(t_s + dt_s, t_arr, n_d_arr)) * 1.0e19
+    dn_dt = (n_next - n_now) / dt_s
+    n_bar = float(np.sum(view.nd * view.dV)) / V_total  # ⟨n_d⟩ 体积平均
+    expected = V_total * (dn_dt + (n_now - n_bar) / tau)
+    rel = abs(got - expected) / max(abs(expected), 1e-30)
+    ok_units = rel < 1e-9
+
+    # (b) 收敛合成：10s 内 −9% 初始偏移闭合 ≥90%
+    t = 75.0
+    n = n_bar
+    while t < 85.0 - dt_s * 0.5:
+        n_prog = float(np.interp(t, t_arr, n_d_arr)) * 1.0e19
+        n_next = float(np.interp(t + dt_s, t_arr, n_d_arr)) * 1.0e19
+        dn_dt = (n_next - n_prog) / dt_s
+        n += dt_s * (dn_dt + (n_prog - n) / tau)
+        t += dt_s
+    offset0 = abs(n_now - n_bar)
+    offset_final = abs(float(np.interp(t, t_arr, n_d_arr)) * 1.0e19 - n)
+    closed = (offset0 - offset_final) / max(offset0, 1e-30)  # 闭合比例
+    ok_conv = closed >= 0.90
+
+    ok = ok_units and ok_conv
+    print(f"gas 跟踪单位：∫S_D dV={got:.6g}  V_total·(slope+跟踪)={expected:.6g}  "
+          f"rel={rel:.2e}  {'PASS' if ok_units else 'FAIL'}")
+    print(f"gas 跟踪收敛：偏移 {offset0:.4g} -> {offset_final:.4g} 闭合 {closed * 100:.2f}%  "
+          f"{'PASS' if ok_conv else 'FAIL'}")
     return 0 if ok else 1
 
 
@@ -597,6 +680,7 @@ def main():
     rc |= unit_chi_clip()
     rc |= unit_collision_floor()
     rc |= unit_gas(view, configs)
+    rc |= unit_gas_tracking(view)
     rc |= unit_alpha(view, configs)
     rc |= unit_pellet()
     rc |= unit_substeps()

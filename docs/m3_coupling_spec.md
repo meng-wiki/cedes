@@ -1,6 +1,6 @@
 # M3 耦合规格：difmf3 电流扩散耦合 + 全放电编排
 
-版本 v1.1 ｜ 2026-12-18 ｜ Architect ｜ 状态：待评审（gate 1）；v1.1 = W61 enit_nb 弃用联动（§1/§5.1/§6.1/§7）
+版本 v1.2 ｜ 2026-12-18 ｜ Architect ｜ 状态：待评审（gate 1）；v1.1 = W61 enit_nb 弃用联动（§1/§5.1/§6.1/§7）；v1.2 = W84 密度演化启用规格（新 §11，W82 裁定 (c) 落地）
 前置：docs/transport_architecture.md v2.0（§5/§8）、docs/m2_solver_spec.md v1.0
 （§13A 容差 + §16 BGB/对流修复方案）、work_log_2026-12-17.md（W48 gate 3 盯点清单）、docs/run_on_nkuai.md。
 
@@ -433,3 +433,112 @@ scp -P 30000 -r nkuai@10.137.151.35:$ROOT/runs/m3_* C:\Users\mengwq\.dsh\bot\wor
   c_ech3.tpl_ech2（ECCD kA 积分）、c_ech1.tpl_ech1=eff_cd·c_e2·1e-3（kA）。
 - 源项：c_ech8.p_e2[0]（EC MW，ech_power_calc 逐步刷新）；en16e.qbeam（W/cm³）；
   en9.qe0/qq0（dmod 单位源总和，M3 由 write_profiles 回写）。
+
+---
+
+## 11. 密度演化启用规格（W84 · 2026-12-18 · W82 裁定 (c) 落地）
+
+> **背景**：75→100 s 是密度爬升段，但 config `transport.density.model: programmed`
+> 使 evolve_density=False、密度冻结在 resume 值——这是探针伪影，不是真平顶。
+> W82 裁定：(c) 单独不够（F=300 下 75–96.5 s 段会先失控到 ~100 keV），
+> **必须与 χ_eff ∝ 1/n 刚度闭合（系数层，Coder 并行实现）同测**。本规格只出
+> 密度演化接线 + 核读结论；χ_eff 实现口径以 m2_solver_spec §16.7c 为准。
+
+### 11.1 核读结论 A：dmod 侧密度编程路径（任务 1）
+
+1-D 相每步密度链（全在 m10_equil2.py 步序内）：
+
+| 环节 | 代码 | 作用 |
+|---|---|---|
+| `n_dd_read` | m7_inputs.py:361-379（调用点 m10_equil2.py:1284/1396） | `c_nd_c3` 表（t 秒 ×1000→ms；值 = **D 密度 1e19**）→ `c_imas2.pd0_p`；`c_break1.n_d_s = pd0_p×0.1`（1e20） |
+| `den_read_t` | m10_equil2.py:167-179（调用点 :1283/1395） | `c_dens_c8` 表（t 秒→ms）→ `c_imas2.pt0_p`（**T 密度 1e19**） |
+| `dens_prog_dt` | m10_equil2.py:244-265（kcchp=1） | `al1_d=pd0_p/⟨pd0⟩`、`al1_t=pt0_p/⟨pt0⟩` 逐格缩放 pd0/pt0、pne=pd0+pt0 |
+| `vic_dens_dt` | m10_equil2.py:294-346 | 仅 E 相 ramp-down（tt>tt_dw≈413 s）改写 pd0_p/pt0_p；75–100 s 无活动 |
+
+**关键事实**：dmod 的密度演化 = `dens_prog_dt` **每步瞬时跟踪程序值（等效 τ=0）**。
+M3b 已从步序移除 dens_prog_dt（本 spec §4.2 行 #4），n_dd_read/den_read_t 保留
+（供控制器 0-D 参考 + 账本「编程密度跟踪」行 n_d_s vs pd0_p×0.1）。
+
+**程序波形（1e19 m⁻³）**：
+- D（config `fueling.gas.n_d_1e19`，apply_gas m7_pellet.py:108-128 写 c_nd_c3；
+  run_15s_ecrh.py:320 resume 后重写）：2.395@75 s → 2.5@78.5–88.5 → 5.0@96.5 →
+  平顶 5.0 至 403.5 s。
+- T（`c_dens_c8`，dens.dat 原生，smoke 与全放电同表）：2.0@75.005–85.005 →
+  4.5@95.005 → 5.0@105.005 → 5.05@115 s+。
+- **程序 ne(t)=n_d+n_t**：≈4.40e19@75 s → ≈9.75e19@100 s → 1.00e20@105 s →
+  1.005e20@115 s+ 平顶。**75→100 s 密度爬升 ×2.2，不是平顶**。
+
+**resume 存点实测（state_t75000.pkl，source_ledger 离线读）**：pd0_p=pt0_p=2.0
+（smoke 程序值）、体积平均 ne=**3.99e19**（50/50，d_D=0.501）、V_tot=6.777e8 m³、
+轴值 pne[0]=4.34（M2 附录 A 的 4.34 是轴值非平均）。程序 75 s 处 4.40e19 →
+resume 偏移 **−9%**（smoke 存点程序 2.0+2.0 vs 全放电程序 2.395+2.0）。
+
+### 11.2 核读结论 B：tp1d 侧现状与缺口（任务 2）
+
+**已就位的链路**（config 一改即可动）：
+- `stage.step()`（stage.py:513-566）每亚步 `advance(evolve_density=self.evolve_density())`；
+- accessor（stage.py:413-432）：`evolve_density()` 读 `transport.density.model=="evolve"`（默认 programmed）；
+  `pellet_events()` 读 `transport.density.pellets=="events"`（默认 off）；
+- `solver._density_substep`（solver.py:308-324）：显式 `nd+=dt·S_D`、`nt+=dt·S_T`、
+  `ne=nd+nt`、地板 1e17；advance 能量收敛后 recompute(te2,ti2) 取 ss.S_D/S_T 做一次显式子步（solver.py:480）；
+- 对流项（W62，solver.py:327-354）：evolve_density=True 时 (5/2)TΓ（源积分 lag）进 pe/pi。
+
+**源侧缺口（必须补，否则单开 evolve_density 到不了 1e20）**：
+- gas provider（providers/gas.py）现状：只跟**斜率**（`_program_slope`，dt_s>0 前向差分）
+  且**只注入 D**：`S_D=V_total·dn̄_d/dt·shape`，仅 dn/dt>0 时非零；**无 T 源、无值跟踪**。
+- 后果量化（斜率跟随保留 −9% 初始偏移、nt 冻结）：nd@96.5s ≈ 2.0+(5.0−2.395)=4.605、
+  nt=2.0 → **ne@100s ≈ 6.6e19，差 34% 到不了 1e20**。dmod 参考则随程序精确爬坡
+  （dens_prog_dt τ=0 跟踪）到 1.0e20@105 s。
+
+### 11.3 规格：启用方案（任务 3）
+
+**Config 改动（configs/iter_15MA_full_discharge.yaml）**：
+1. `transport.density.model: evolve`（:100-101，唯一强制改动）；
+2. `fueling.gas` 增 **`n_t_1e19`**（可选键，缺省 = 不注入 T、向后兼容）。全放电 yaml
+   按 c_dens_c8（dens.dat）补 T 程序（1e19）：
+   `[0.0,0.0,0.0,0.5669,2.0,2.0,4.5,5.0,5.05,5.05,5.05] @ [0,1.5,3.5,15,75.005,85.005,95.005,105.005,115,580,6100] s`；
+3. 增 **`transport.density.track_tau_s: 1.0`**（新键；>0 启用程序值跟踪，0 = 纯斜率跟随）；
+4. 建议同设 `transport.density.pellets: events`（350–400 s 窗口，75–100 s 无事件 → no-op，为后续窗口就位）。
+
+**gas provider 改动（Coder）**：
+- a) **S_T 通道**：n_t_1e19 存在时按同式 `S_T=V_total·dn̄_t/dt·shape_T`（shape_T=nt/N_T），
+  斜率与跟踪逻辑与 D 完全对称；
+- b) **值跟踪**：track_tau_s>0 时 `S_D += (n̄_d,prog − ⟨n_d⟩)·V_total·shape_D/τ_track`（S_T 同）。
+  稳定性：τ=1 s、dt=2 ms → dt/τ=2e-3，显式子步余量充足；−9% 初始偏移约 5–10 s 闭合。
+  跟踪项可为负 → 479–520 s 下坡段自然成为粒子汇，顺带修复 M3b 已知缺口「无汇」（E 相收益，非本窗口验收项）；
+- c) **单位铁律**：程序值 1e19 → ×1e19 转 m⁻³（W79 1000× 教训；现有 S_D 路径已对，
+  S_T/跟踪项同步）；单测 `unit_gas` 扩展：`∫(S_D+S_T)dV == V_total·d(n̄_d+n̄_t)/dt`。
+
+**χ_eff ∝ 1/n 配合接口（本规格对 Coder 并行件的接线约束）**：
+- n_e 取 **live 演化密度**：write_profiles 每步把 st 回写 `S.en1.pne`（1e19）→ 下步
+  `build_coeff_input(S)` → `CoeffInput.pne` → coefficients.py 乘
+  `(1e20/max(n_e,1e19))`（实现式 = `10/max(pne,1.0)`），钳 ≥1e19（§16.7c 公式）。
+- 一步滞后（2 ms）按设计接受（显式密度子步在能量求解之后，下步系数才见新 n）。
+- **禁止**用 config 程序值或 checkpoint 冻结值代入 1/n 因子。
+
+**防双计前置（W82 ②，启用前必做）**：验证跑启用 config EC 20 MW 前，config 设
+`electron_deposition_power_MW: 0.0`（m10_equil2.py:163-164 置 emoe=0，屏蔽
+emo.dat 53 MW 的 EC 分量），否则 53+20=73 MW 重演失控；emoq 残余离子份额由 Coder
+核对清零或按 config EC 功率重算。
+
+**验证项（Coder/Tester）**：① 确认全放电场景 `burn_scheduled()=False`
+（scenario_time.hold_density_flattop 只压 smoke 变体，不得干预全放电 pd0_p/pt0_p）；
+② NBI 加料项（78.5–88.5 s）：`S_D=beam_rate·d_D/V_total`（providers/nbi.py），
+Δn_D~1.5e18 量级，照常计入账本、无需额外处理。
+
+### 11.4 验收判据（任务 4）
+
+**密度**（gate 2 数值口径）：
+- ne(100 s) ∈ [0.90, 1.10]e20（程序外推 9.75e19）；ne(105 s) ∈ [0.95, 1.05]e20；
+- 96.5–403.5 s 账本「编程密度跟踪」行（n_d_s vs pd0_p×0.1）偏差 ≤ ±5%；
+- d_D 保持 ∈ [0.47, 0.53]（成分不漂移）。
+
+**温度（与 χ_eff ∝ 1/n 同测，W82 ①–⑧ 正式口径，m2_solver_spec §16.7c）**：
+- 75→100 s 全程 Te∈[10,50]keV（**不得出现 80 keV 级冲高**）；Ti 单调有界、
+  dTi/dt≤5 keV/s；100 s 处 Ti∈[12,20]keV；低密度段（75–96.5 s）Ti∈[5,12]、
+  Te∈[10,35]（记录值）；P_alpha 有界；clamp WARN<1%；Ti 账本闭合<1e-3；nkuai 复跑同口径。
+
+**单测**：gas S_T/跟踪单位 parity；跟踪收敛合成测试（τ=1 s 下 10 s 内偏移闭合 ≥90%）。
+
+**运行方式**：nkuai；resume `runs/ecrh-75-80/state_t75000.pkl`；75→100 s
+（12500 步 × 2 ms）；W81 探针（W81_PROBE_OUT）保留可开关。

@@ -98,7 +98,12 @@ transport:
   blend_ms: 1000
   sigma_scale: 1
   density:
-    model: programmed
+    model: evolve
+    # §11 v1.2：程序值跟踪时间常数（s）。>0 时 gas 源按 (n̄_prog−⟨n⟩)/τ_track
+    # 向程序密度闭合（闭合 resume −9% 偏移，下坡段转负成粒子汇）；0 = 纯斜率跟随。
+    track_tau_s: 1.0
+    # pellet 事件亚步（§4.5）；75–100 s 无事件 → no-op，为 350–400 s 窗口就位。
+    pellets: events
   temperature:
     model: evolve
     ti: evolve
@@ -163,6 +168,10 @@ fueling:
   gas:
     t_s: [0.0, 3.5, 78.5, 88.5, 96.5, 403.5, 479.0, 520.0]
     n_d_1e19: [0.05, 0.25, 2.5, 2.5, 5.0, 5.0, 2.5, 0.5]
+    # T 程序（c_dens_c8，dens.dat 原生，§11.3）：2.0@75.005–85.005 → 4.5@95.005 →
+    # 5.0@105.005 → 5.05@115 s+。程序 ne = n_d + n_t（≈4.40e19@75s → 9.75e19@100s → 1.00e20@105s）。
+    t_t_s: [0.0, 1.5, 3.5, 15.0, 75.005, 85.005, 95.005, 105.005, 115.0, 580.0, 6100.0]
+    n_t_1e19: [0.0, 0.0, 0.0, 0.5669, 2.0, 2.0, 4.5, 5.0, 5.05, 5.05, 5.05]
   pellet:
     # P3 validation window 350-400 s, 8 Hz x 33 mm^3 (case_design §2, D phase).
     enabled: true

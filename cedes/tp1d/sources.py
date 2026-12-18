@@ -257,6 +257,7 @@ def load_source_configs(cfg: Mapping) -> list[SourceConfig]:
     nbi = _cfg_section(cfg, "heating", "nbi", default={}) or {}
     pel = _cfg_section(cfg, "fueling", "pellet", default={}) or {}
     gas = _cfg_section(cfg, "fueling", "gas", default={}) or {}
+    density = _cfg_section(cfg, "transport", "density", default={}) or {}
 
     # 顺序对齐 source_ledger 账本通道（便于 parity 逐通道比对）。固有源（欧姆 /
     # emo / 总辅助 / alpha / 轫致 / 回旋 / qpr / 线辐射 / 交换）恒启用（dmod 始终
@@ -301,7 +302,7 @@ def load_source_configs(cfg: Mapping) -> list[SourceConfig]:
         "气喷加料", "gas",
         enabled=bool(gas.get("enabled", True)),
         power_t_s=_tuple_or_empty(gas.get("t_s")),
-        params=dict(gas),
+        params={**dict(gas), "track_tau_s": float(density.get("track_tau_s", 0.0) or 0.0)},
     ))
 
     return out
