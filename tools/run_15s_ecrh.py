@@ -387,6 +387,11 @@ def main():
                 "q_ech_MW": q_ech,
                 "one_d": int(one_d),
                 "step_s": dt,
+                "ne0_1e19": float(S.en1.pne[0]),
+                "nd0_1e19": float(S.en1.pd0[0]),
+                "nt0_1e19": float(S.en1.pt0[0]),
+                "emoe_MW": float(S.en14.emoe) / PNOR * 1.0e6,
+                "emoq_MW": float(S.en14.emoq) / PNOR * 1.0e6,
             }
             row.update(powers)
             prof = te_on_rho(S)
@@ -406,6 +411,8 @@ def main():
                     f"Rmin={row['xleft_m']:.4f} Rmax={row['xright_m']:.4f} "
                     f"k={row['elong']:.4f} Z={row['zmag_m']:.5f} "
                     f"Te={row['te0_eV']:.4g} Ti={row['ti0_eV']:.4g} "
+                    f"ne={row['ne0_1e19']:.4g} nd={row['nd0_1e19']:.4g} nt={row['nt0_1e19']:.4g} "
+                    f"emoe={row['emoe_MW']:.4g} emoq={row['emoq_MW']:.4g} "
                     f"Pohm={row['P_ohm_MW']:.4g} Pecrh={row['P_ecrh_MW']:.4g} "
                     f"Pemo={row['P_emo_MW']:.4g} Pnbi={row['P_nbi_MW']:.4g} "
                     f"Pech={row['P_ech_MW']:.4g} Pemodat={row['P_emo_dat_MW']:.4g} "

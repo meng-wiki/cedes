@@ -196,8 +196,11 @@ fueling:
 # center 0 and radius 0.33333 keep the previous [0, 0.33333] band.
 # power_MW null keeps the emo.dat electron table. A number is that
 # constant MW after 3.5 s. The ion channel stays on emo.dat.
+# W86 / W82 ② 防双计：emo.dat 电子表 53 MW（DINA 参考 aux 已含 EC+NBI）与下方
+# heating.ech 20 MW 双计成 73 MW。置 0.0 关闭 emo 电子注入，只留 ec_cd + nbi
+# 两条独立通道。emoq（离子）本场景恒 0（emo.dat 离子列全 0），无需额外置零。
 electron_deposition_center: 0.0
 electron_deposition_radius: 0.33333
-electron_deposition_power_MW: null
+electron_deposition_power_MW: 0.0
 output:
   dir: runs/full_discharge

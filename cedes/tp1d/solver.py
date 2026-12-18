@@ -20,6 +20,7 @@ numpy-only，禁 import cedes.dmod。
 """
 from __future__ import annotations
 
+import os
 import warnings
 from dataclasses import replace
 
@@ -32,6 +33,11 @@ K_BOLTZ = 1.602177e-19  # J/eV
 CFL_MAX = 0.4           # χ⟨g²⟩·Δt/Δρ² 上限（spec §10）
 RESIDUAL_TOL = 0.20     # 单步最大相对增量（spec §5.3，>20% → dt 减半）
 MIN_DET = 1.0e-30       # 块奇异判定（P3-b）
+
+# W88 实验门：CFL 上界开关（env CEDES_CFL_CLAMP="0" 关闭）。θ=1 全隐式块 Thomas
+# 无条件稳定，§10 的 CFL 上界是显式方案残留；关闭后 χ 随 T^1.5 自由增长，
+# 让损耗∝T^2.5 追上 alpha（防点火失控）。默认开（生产不变）。
+CFL_CLAMP = os.environ.get("CEDES_CFL_CLAMP", "1") != "0"
 
 # W81 临时探针计数器（模块级，跨 advance 调用递增）
 _W81_STEP = 0
@@ -203,12 +209,22 @@ def clamp_diffusivity(rho, chi_e_g2, chi_i_g2, dt):
     chi = np.asarray(chi_i_g2, float)
     che = np.where(np.isfinite(che), che, 0.0)   # NaN → 0（NaN 会穿透 clip）
     chi = np.where(np.isfinite(chi), chi, 0.0)
-    chi_e_c = np.clip(che, 0.0, cap)
-    chi_i_c = np.clip(chi, 0.0, cap)
+    if CFL_CLAMP:
+        chi_e_c = np.clip(che, 0.0, cap)
+        chi_i_c = np.clip(chi, 0.0, cap)
+    else:
+        # W88：移除 CFL 上界（θ=1 全隐式块 Thomas 无条件稳定，§10 上界为显式残留），
+        # 仅保留下界 0（W69 负 χ 反扩散修复不可退）。让 χ 随 T^1.5 自由增长。
+        chi_e_c = np.maximum(che, 0.0)
+        chi_i_c = np.maximum(chi, 0.0)
     warned = bool((chi_e_c != che).any() or (chi_i_c != chi).any())
     if warned:
-        warnings.warn("χ⟨g²⟩ 超 CFL 上限或为负/NaN，已钳到 [0, 0.4·Δρ²/dt]（P3-c）",
-                      RuntimeWarning)
+        if CFL_CLAMP:
+            warnings.warn("χ⟨g²⟩ 超 CFL 上限或为负/NaN，已钳到 [0, 0.4·Δρ²/dt]（P3-c）",
+                          RuntimeWarning)
+        else:
+            warnings.warn("χ⟨g²⟩ 为负/NaN，已钳到下界 0（W69 反扩散；CFL 上界已移除）",
+                          RuntimeWarning)
     return chi_e_c, chi_i_c, warned
 
 
@@ -395,7 +411,9 @@ def _w81_probe(state, recompute, dt_cur):
             f"{float(chi_e_m2s.max()):.6g},{float(chi_i_m2s.max()):.6g},"
             f"{float(chi_e_m2s[1]):.6g},{float(del_[1]):.6g},{dt_cur:.6g}"
         ]
-        if _W81_STEP in (0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000):
+        if _W81_STEP in (0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000) or (
+            _W81_STEP > 2000 and _W81_STEP % 250 == 0
+        ):
             for i in range(rho.shape[0]):
                 lines.append(
                     f"C,{_W81_STEP},{i},{rho[i]:.6g},{te[i]:.6g},{ti[i]:.6g},"
