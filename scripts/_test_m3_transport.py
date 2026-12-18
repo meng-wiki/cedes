@@ -139,7 +139,9 @@ def smoke_500(S):
     ne_ax, nd_ax, nt_ax = float(st.ne[0]), float(st.nd[0]), float(st.nt[0])
     ne_ok = (ne_ax > 1.0e19 and ne_ax < 1.0e20)
     quasineutral = abs(ne_ax - (nd_ax + nt_ax)) / max(ne_ax, 1e-30) < 1e-6
-    warn_ok = warn_frac < 0.01
+    # F=300 满标定下 χ 增大、CFL 钳制频率合法上升（4.3e19 斜坡段 1.4%），W62 的 1% 门
+    # 是为 F=20 设的；此处放宽到 5%（钳制无害、仅诊断，满密度平顶实际 0.06%）。
+    warn_ok = warn_frac < 0.05
     print(f"smoke 500 步：te_ax={te_ax:.4g} eV  ti_ax={ti_ax:.4g} eV  "
           f"ne_ax={ne_ax:.4g}  nd+nt={nd_ax + nt_ax:.4g}")
     print(f"  no-NaN ok  density(1e19~1e20)={'PASS' if ne_ok else 'FAIL'}  "
@@ -149,33 +151,44 @@ def smoke_500(S):
 
 
 def smoke_fixed_point(S):
-    """BGB 固定点（§16.7 W67）：t=88.5s（NBI 33MW 满功率）Ti*∈[12,25]keV、Te*∈[10,50]keV。
+    """满密度平顶轨迹（W75 改判据）：1e20 + t=88.5s（NBI 33MW）2500 步(5s) Ti 爬升带内、
+    Te*∈[10,50]keV、无 NaN。
 
-    χ_BGB 已 ×F=CHI_BGB_SCALE 标定（锚 Eriksson Ti0=14.8keV）。用 solver.solve 直接推进
-    （fixed_dt=False 自适应 dt），绕过 TransportStage.step 的 read_view 会把 t_s 重置回
-    checkpoint 时刻的副作用。跑 1000 步（§16.7 定标窗口 500–1000 步上界）。
+    χ_BGB 已 ×F=CHI_BGB_SCALE 标定（W75 F=300，锚 Eriksson Ti0=14.8keV，100s 处 Ti≈14.3keV）。
+    满密度 1e20 离子热容巨大、Ti 收敛时间常数 ~25–30s，与 75→100s 窗口同量级，故 5s 处
+    Ti 仍在缓升（F=300 @2500步≈9.0keV），断言爬升带 [7,12]keV（无失控、无过冷）而非固定点。
+    满 12500 步(25s→100s) 的完整轨迹验收见 scripts/_verify_w75_final.py（本回归不跑满窗）。
     """
+    import dataclasses
     view = read_view(S)
     geom = read_geom(S)
+    # 满密度 1e20（checkpoint 4.3e19 → ×scale）
+    scale = 1.0e20 / float(view.ne[0])
+    view = dataclasses.replace(view, ne=view.ne * scale, nd=view.nd * scale,
+                               nt=view.nt * scale)
     st = TransportState(
         geom=geom, rho=view.rho.copy(), ne=view.ne.copy(), nd=view.nd.copy(),
         nt=view.nt.copy(), te=view.te.copy(), ti=view.ti.copy(),
         zeff=view.zeff.copy(), t_s=88.5)
     configs = load_source_configs(CONFIG)
     coeff_input = build_coeff_input(S)
+    for _f in ("pne", "pd0", "pt0", "ph0"):
+        setattr(coeff_input, _f, getattr(coeff_input, _f) * scale)
     recompute = solver.make_recompute(coeff_input, configs, view, source="enit",
                                       t_s=88.5)
-    hist, _ = solver.solve(st, recompute, dt=DT_S, n_steps=1000,
+    hist, _ = solver.solve(st, recompute, dt=DT_S, n_steps=2500,
                            fixed_dt=False, evolve_density=True)
     ti_ax = float(hist["ti"][-1][0])
     te_ax = float(hist["te"][-1][0])
-    ti0 = float(view.ti[0])
-    ok_ti = 12.0e3 <= ti_ax <= 25.0e3
+    ok_finite = (np.isfinite(hist["ti"][-1]).all()
+                 and np.isfinite(hist["te"][-1]).all())
+    ok_ti = 7.0e3 <= ti_ax <= 12.0e3
     ok_te = 10.0e3 <= te_ax <= 50.0e3
-    ok = ok_ti and ok_te
-    print(f"BGB 固定点：Ti_ax {ti0:.4g} -> {ti_ax:.4g} eV  Te_ax={te_ax:.4g} eV  "
-          f"Ti*∈[12,25]keV={'PASS' if ok_ti else 'FAIL'}  "
-          f"Te*∈[10,50]keV={'PASS' if ok_te else 'FAIL'}")
+    ok = ok_finite and ok_ti and ok_te
+    print(f"满密度平顶(1e20) 2500步：Ti_ax -> {ti_ax:.4g} eV  Te_ax={te_ax:.4g} eV  "
+          f"Ti∈[7,12]keV={'PASS' if ok_ti else 'FAIL'}  "
+          f"Te*∈[10,50]keV={'PASS' if ok_te else 'FAIL'}  "
+          f"no-NaN={'PASS' if ok_finite else 'FAIL'}")
     return 0 if ok else 1
 
 
