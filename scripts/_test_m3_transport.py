@@ -48,7 +48,7 @@ from cedes.tp1d.stage import TransportStage, read_geom, read_view  # noqa: E402
 from cedes.tp1d.state import TransportState  # noqa: E402
 from cedes.tp1d.sources import assemble, load_source_configs  # noqa: E402
 from cedes.tp1d import solver  # noqa: E402
-from cedes.tp1d.coefficients import coefficients  # noqa: E402
+from cedes.tp1d.coefficients import coefficients, _bscoeff  # noqa: E402
 from cedes.tp1d.stage import build_coeff_input  # noqa: E402
 from cedes.constants import E_CHARGE  # noqa: E402
 from cedes.transport.sources import alpha_power  # noqa: E402
@@ -345,6 +345,36 @@ def unit_chi_clip():
     return 0 if ok else 1
 
 
+def unit_collision_floor():
+    """W71：碰撞频率 nue/nui floor 到 ≥0（负密度/NaN 温 → sqrt 不出 invalid value）。
+
+    nkuai 二次失控伴随 sqrt 负数（sqe/sqi=sqrt(nue/nui)），源=负密度/NaN 温污染自举
+    系数。floor 后 l31/l32/l34/alfa 有限、无 NaN、无 sqrt 警告。
+    """
+    n = 3
+    pft = np.full(n, 0.5)
+    pq = np.ones(n)
+    pR = np.ones(n)
+    peps = np.full(n, 0.3)
+    pte = np.array([1.0e4, np.nan, 1.0e4])     # 正常、NaN 温
+    pne = np.array([-1.0, 1.0, np.nan])        # 负密度、正常、NaN
+    pti = np.array([1.0e4, 1.0e4, np.nan])
+    pni = np.array([1.0, -2.0, 1.0])
+    pzeff = np.full(n, 2.0)
+    pzion = np.ones(n)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        l31, l32, l34, alfa = _bscoeff(pft, pq, pR, peps, pte, pne, pti, pni, pzeff, pzion)
+    bad = [x for x in w if "invalid value" in str(x.message)]
+    ok_no_warn = len(bad) == 0
+    ok_finite = (np.all(np.isfinite(l31)) and np.all(np.isfinite(l32))
+                 and np.all(np.isfinite(l34)) and np.all(np.isfinite(alfa)))
+    ok = ok_no_warn and ok_finite
+    print(f"unit_collision_floor：sqrt 警告={len(bad)}  有限={ok_finite}  "
+          f"{'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def unit_gas(view, configs):
     """gas S_D：∫S_D dV == V_total·dn̄/dt（前向差分斜率，严格跟踪）。"""
     gas_cfg = _find(configs, "gas")
@@ -476,6 +506,7 @@ def main():
     rc |= unit_ech_merge(S)
     rc |= unit_convection(S)
     rc |= unit_chi_clip()
+    rc |= unit_collision_floor()
     rc |= unit_gas(view, configs)
     rc |= unit_alpha(view, configs)
     rc |= unit_pellet()

@@ -141,6 +141,10 @@ def _bscoeff(pft, pq, pR, peps, pte, pne, pti, pni, pzeff, pzion):
                                      / np.abs(pti) ** 1.5), 17.0)
     nue = 6.921e1 * pq * pR * pne * pzeff * lne / (pte * pte * peps ** 1.5)
     nui = 4.900e1 * pq * pR * pni * pzion ** 4 * lni / (pti * pti * peps ** 1.5)
+    # W71：碰撞频率 floor 到 ≥0。负密度→负 nue/nui，NaN 温→NaN nue/nui（sqrt 前
+    # 若不 floor，sqe/sqi 出 invalid value，NaN 污染自举电流/σ → 电流扩散崩溃）。
+    nue = np.where((nue > 0.0) & np.isfinite(nue), nue, 0.0)
+    nui = np.where((nui > 0.0) & np.isfinite(nui), nui, 0.0)
 
     ft, zz = pft, pzeff
     sqe = np.sqrt(nue)
@@ -310,6 +314,10 @@ def coefficients(inp: CoeffInput, source: str = "enit") -> CoeffSet:
     re = vte / we
     de = re ** 2 * qi_ ** 2 / epi ** 1.5 * vee
     ve0 = np.sqrt(2.0) * qi_ * rs * vee / (vte * epi ** 1.5)
+    # W71：新经典碰撞频率 floor 到 ≥0（pot<0→NaN vii/vti→NaN vi0/ve0，负密度→负），
+    # 杜绝 sqrt(vi0)/sqrt(ve0) 的 invalid value，NaN 不再污染 pki/pke→新经典 χ。
+    vi0 = np.where((vi0 > 0.0) & np.isfinite(vi0), vi0, 0.0)
+    ve0 = np.where((ve0 > 0.0) & np.isfinite(ve0), ve0, 0.0)
 
     ft = 1.0 - (1.0 - epi) ** 2 / (np.sqrt(1.0 - epi ** 2) * (1.0 + 1.46 * np.sqrt(epi)))
     enu = 0.6913 * qlog * rs * qi_ * pg / (tge ** 2 * epi * np.sqrt(epi))
