@@ -1,8 +1,8 @@
 # M3 耦合规格：difmf3 电流扩散耦合 + 全放电编排
 
-版本 v1.0 ｜ 2026-12-18 ｜ Architect ｜ 状态：待评审（gate 1）
-前置：docs/transport_architecture.md v2.0（§5/§8）、docs/m2_solver_spec.md v1.0、
-work_log_2026-12-17.md（W48 gate 3 盯点清单）、docs/run_on_nkuai.md。
+版本 v1.1 ｜ 2026-12-18 ｜ Architect ｜ 状态：待评审（gate 1）；v1.1 = W61 enit_nb 弃用联动（§1/§5.1/§6.1/§7）
+前置：docs/transport_architecture.md v2.0（§5/§8）、docs/m2_solver_spec.md v1.0
+（§13A 容差 + §16 BGB/对流修复方案）、work_log_2026-12-17.md（W48 gate 3 盯点清单）、docs/run_on_nkuai.md。
 
 ---
 
@@ -24,7 +24,7 @@ work_log_2026-12-17.md（W48 gate 3 盯点清单）、docs/run_on_nkuai.md。
 **不做（留 M4+）**：
 - 0-D 相（tt ≤ 3500 ms）接管——free_step 的 en_01 块原样保留；
 - 辐射模块（qpr/line）进能量方程（W48 ⑧ 明确 M4 统一）；
-- χ_i 物理档（新经典）标定——M3 只跑 enit_nb 同源档（§7-②）；
+- χ_i 物理档（新经典）标定——M3 只跑 enit 唯一档（补 BGB 后与 dmod 参考同模型，§7-②）；
 - σ↔ψ 外层 Picard 迭代默认关闭（§3.4 预留开关）。
 
 ---
@@ -296,7 +296,7 @@ tp1d 钩子（TransportStage.step 内，read_geom 之后）：
 
 | # | 项 | 命令/脚本 | 判据 |
 |---|---|---|---|
-| 1 | 系数 parity（tp1d numpy vs dmod numba _enit_nb）| scripts/_test_tp1d_coeff.py（nkuai，numba 可用）| 相对 <1e-9（T2 口径）|
+| 1 | 系数 parity（tp1d numpy vs dmod numba _enit_nb）| scripts/_test_tp1d_coeff.py（nkuai，numba 可用）| 相对 <1e-9（T2 口径；enit 补 BGB 后与 numba k_bohm=1 同模型，§16.2）|
 | 2 | 单步能量 parity（tp1d solver vs legacy_dmod/_energy_nb numba 原版）| scripts/_test_m2_solver.py（nkuai 复跑）| 相对 <1e-9（T2 口径）|
 | 3 | M3 参考 dump：legacy 全放电三窗口逐步轨迹 | 新脚本 scripts/dump_m3_reference.py（模式仿 dump_m2_reference.py：每步 dump te0/tq0/pne/qe0/qq0/dxe/dxq/del/q/dm0/Ip/q95/锯齿事件）| 生成 runs/m3_ref/*.npz |
 | 4 | tp1d 全放电（或窗口）跑 + 对照报告 | tools/run_full_discharge.py + 新 tools/m3_compare.py（读 ref dump vs tp1d 轨迹，出 §6 T3/T4 表）| 全列带 |
@@ -348,7 +348,7 @@ scp -P 30000 -r nkuai@10.137.151.35:$ROOT/runs/m3_* C:\Users\mengwq\.dsh\bot\wor
 |---|---|---|
 | **M3-T1 耦合面 parity** | 每步 handoff 对拍 legacy：dfm8.sigk/dfm8.ajb 相对差 <1e-9（同式位级）；dfm9.aj0 vs (c_ech4.aj0_ech2+c_ener12.aj_cd 组合) 相对 <1e-6（归一法微差允许）；en9.qe0/qq0 写回 vs enit 同式 <1e-9 | T2 口径延伸 |
 | **M3-T2 完成性** | 0–520 s 全放电跑通（或 ≥3 窗口拼段），无 NaN/负密度/奇异；守恒：W_e/W_i 残差 <1%、P 各通道 §13A 口径；能量残差 <1%（含 i=49 边界传导入账，W48 T6 修订）| m2_solver_spec §13/§13A |
-| **M3-T3 全放电对照（宽松带）** | vs legacy_dmod 全放电（已知其 1-D 相为 0-D 能量+编程密度退化基线，W42 修复后状态）：① 芯部 Te_ax/Ti_ax 与 W_e/W_i 轨迹形状一致，带 ±30%；② Ip 轨迹在控制器带内（±5%）、q95 ±10%；③ C 相 L-H 过渡时间差 ≤±2 s；④ 弹丸窗口 ΔW_e 响应 ±10%；⑤ M2 窗口（75–75.2 s 冻结档回归）沿用 §13A 严格带（T1≤5%/T2≤10%/T3≤15-20%，σ 比豁免同 §13A）| W48 gate 3 口径 + §13A |
+| **M3-T3 全放电对照（宽松带）** | vs legacy_dmod 全放电（已知其 1-D 相为 0-D 能量+编程密度退化基线，W42 修复后状态）：① 芯部 Te_ax/Ti_ax 与 W_e/W_i 轨迹形状一致，带 ±30%；② Ip 轨迹在控制器带内（±5%）、q95 ±10%；③ C 相 L-H 过渡时间差 ≤±2 s；④ 弹丸窗口 ΔW_e 响应 ±10%；⑤ M2 窗口（75–75.2 s 冻结档回归）沿用 §13A 严格带（T1≤5%/T2≤10%/T3≤15-20%，σ 比豁免同 §13A）。**W61 口径（m2_solver_spec §16.5）**：enit 补 BGB 后与参考同模型 → §13A 单列 1（χ_i 结构差异）解除、Ti 通道升 T2 档；残留差异（对流项补齐前暂记、fe/fq、界面权重）按 §16.6 逐条归因后 gate | W48 gate 3 口径 + §13A + §16.5 |
 | **M3-T4 长稳 smoke** | §4.7 六条判据全过（500–1000 步 ×2 窗口）| W48 ⑥ |
 | **M3-T5 电流耦合物理合理性** | handoff 生效后（ntay≥4 自举通道开）：q/σ 反馈链无振荡（q0 轨迹相对 legacy 的差在 ±10% 且无高频分量）；锯齿事件后恢复判据（§4.7 ⑤）；Physicist 复核签字 | 物理口径（非数值 parity）|
 | **M3-T6 numba parity** | §5.1 四项全过（T2 补执行，gate 2 前提）| W47 遗留 |
@@ -367,13 +367,13 @@ scp -P 30000 -r nkuai@10.137.151.35:$ROOT/runs/m3_* C:\Users\mengwq\.dsh\bot\wor
 | # | 盯点 | M3 决策 | 落地/验证 |
 |---|---|---|---|
 | ① | eee bug（m7_nbi.py:170）两线到位 | dmod 侧 W42 已修；tp1d 侧 providers/nbi.py:46 不碰 eee（已核）。**M3 加回归**：_test_nbi.py/_test_nbi_adapter.py 增断言「束能量按 eV 直用、无 1e-3 缩」+ 全放电 NBI 窗 P_nbi 守恒（legacy 参照 26.6 MW）| T1/T3 |
-| ② | χ_i 单列 1 定夺 | **拍板：M3 唯一档 = enit_nb 同源档**（dxq=2·dxe，qce×1.5，x11 不加 3·neo）——parity 与参考对齐必须同源；物理档（新经典单列）以 providers 配置预留（chi_i_model: enit_nb \| neo），**不进 M3 验收基线**，M4 物理标定时启用。生产默认不得为 2·χ_e（W36 ① 伪影候选）——文档与 work_log 已立此约束 | gate 3 复核 |
+| ② | χ_i 档位定夺 | **拍板（W61 修订）：M3 唯一档 = enit 档 + k_bohm=1 BGB 分支补齐**——enit_nb 档只实现 k_bohm=0 路径（χ_i 低估 ~1280×），Physicist W61 裁定弃用（代码保留供排查）；enit 补 BGB 后与 dmod 参考（k_bohm=1）**同模型**，T3 对照成立且更优，qce 口径 1.0×。修复依据 docs/m2_solver_spec.md §16（16.1 根因 / 16.2 P0 修复 / 16.4 连带项 / 16.5 去留 / 16.6 验收）。物理档（新经典单列）以 providers 配置预留（chi_i_model: enit \| neo），**不进 M3 验收基线**，M4 物理标定时启用。生产默认不得为 2·χ_e（W36 ① 伪影候选；enit_nb 的 dxq=2·dxe 覆写随弃用退出）| gate 3 复核（§16.6 A–E 补验） |
 | ③ | alpha 按 dmod sal 相对 [−2%,+10%] | 采纳：M3-T3 增「alpha 窗口积分（providers/alpha vs en17.sal 的 3.5e6×sal 积分）」带 [−2%,+10%]（W41 先例同带）| T3 列带 |
 | ④ | 密度真实演化 S_e=S_D+S_T | §4.4/§4.5 全落地：准中性、gas 程序跟踪、pellet 事件亚步（F7 dt_s）、单位换算铁律 | T2/T3/T4 |
 | ⑤ | 边界通量入账本制度化 | ledger 增「boundary_cond」行（i=49 传导 → P_cond），每步 write_diag 落账；T6 判据含边界通量（W48 已修订口径）；M4 壁辐射沿用同一行 | T2 守恒行 |
 | ⑥ | 500+ 步 smoke | §4.7 双窗口 1000 步规程 | T4 |
 | ⑦ | sawtooth 钩子 | §4.6：li_d+zyb 双触发检测、几何重建、保守重映射、mix 选项（默认 none）| T4/T5 |
-| ⑧ | qce 1.5×、qpr/line 不入方程 | M3 维持 M2b 口径：qce 仍 ×1.5（enit_nb 同源档）、qpr/line merge=False 账本-only；**M4 辐射统一接口预留**：radiation.py provider 已就位，M4 把 merge 改 true 即进方程，本次不动 | gate 3 复核 |
+| ⑧ | qce 口径、qpr/line 不入方程 | M3 唯一档 enit：qce 口径 **1.0×**（W61 随 enit_nb 弃用，§13A 单列 3 新口径）；qpr/line merge=False 账本-only；**M4 辐射统一接口预留**：radiation.py provider 已就位，M4 把 merge 改 true 即进方程，本次不动 | gate 3 复核 |
 
 ---
 

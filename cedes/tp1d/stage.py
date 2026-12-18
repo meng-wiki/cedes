@@ -108,6 +108,8 @@ def build_coeff_input(S: Any, te=None, ti=None) -> CoeffInput:
         anom_e=float(S.en33.anom_e), anom_i=float(S.en33.anom_i),
         ro_bar=float(S.c_ener2.ro_bar), alf_bar=float(S.c_ener2.alf_bar),
         zhib=float(S.en25.zhib), tego=float(S.en25.tego),
+        dfmax=np.asarray(S.dfm3.dfmax[:n], float),
+        k_bohm=int(S.c_bohm_gbohm_c12.k_bohm_c12),
     )
 
 
@@ -225,13 +227,13 @@ def write_handoff(S: Any, h: CurrentHandoff) -> None:
 def suggest_dt(S: Any, tp: "TransportState", dt_cur: float) -> float:
     """向控制器输出 dt 建议（§4.3.4）。M3a 接线：委托 solver.suggest_dt。
 
-    系数用推进后剖面（tp.te/tp.ti）经 coefficients() 现算（M3 基线 enit_nb 档），
+    系数用推进后剖面（tp.te/tp.ti）经 coefficients() 现算（生产档 enit，含 k_bohm BGB），
     χ⟨g²⟩ 取 chi_e/chi_i；m8_time_step 取 min(dt_rec, 其它约束) 生效，控制器保留
     最终决定权。
     """
     from cedes.tp1d import solver  # 局部导入避免 solver→stage 反向依赖
     inp = build_coeff_input(S, te=np.asarray(tp.te, float), ti=np.asarray(tp.ti, float))
-    si = coefficients(inp, source="enit_nb").to_si()
+    si = coefficients(inp, source="enit").to_si()
     return solver.suggest_dt(
         np.asarray(tp.geom.rho, float), si["chi_e_times_g2"], si["chi_i_times_g2"],
         np.asarray(tp.te, float), np.asarray(tp.ti, float), dt_cur)
@@ -344,7 +346,7 @@ def write_profiles(S: Any, tp: "TransportState", source: str = "enit") -> None:
         qq0 = qpq·nij + qaq + qdq0·ndop
     qdh/qtor/qce/qae/qaq 由 coefficients() 现算（raw），qde0/qdq0 由 recompute_aux_deposition
     重算（勿读陈旧 S.en14），qpe/qpq 读 S.en16（enit_kav 已写入的束电子/离子分流）。
-    ``source`` 缺省 "enit"（T1 对拍 vs enit_kav，qce×1.0）；M3b 活耦合传 "enit_nb"（qce×1.5）。
+    ``source`` 缺省 "enit"（生产档，qce×1.0）；"enit_nb" 已弃用（W62，见 coefficients.py 弃用注记）。
     """
     n = int(S.n_m.n)
     S.en2.te0[:n] = np.asarray(tp.te, dtype=np.float64)
@@ -396,7 +398,7 @@ class TransportStage:
       coupling.mode             "one_shot" | "subcycled" | "picard"（subcycled/picard M3c）
     """
 
-    def __init__(self, cfg=None, source="enit_nb"):
+    def __init__(self, cfg=None, source="enit"):
         self.cfg = cfg or {}
         self.source = source
         self._last_q0 = None
@@ -509,8 +511,12 @@ class TransportStage:
 
     # ---- 一步编排（§4.1）---------------------------------------------
     def step(self, S: Any, st: TransportState, dt: float = 2.0e-3,
-             source: str | None = None) -> str:
-        """输运一步。返回 write_diag 的渲染字符串。"""
+             source: str | None = None, fixed_dt: bool = True) -> str:
+        """输运一步。返回 write_diag 的渲染字符串。
+
+        ``fixed_dt=False``（§16.4③ 自适应 dt）：步末按 suggest_dt 计算下一步建议
+        步长存 ``self.suggested_dt``，供调用方接线（BGB 大 χ 下避免 clamp WARN）。
+        """
         from cedes.tp1d import solver
         source = source or self.source
 
@@ -541,6 +547,16 @@ class TransportStage:
                                               t_s=t_sub, dt_s=sub_dt)
             st, _conv = solver.advance(st, recompute, sub_dt,
                                        evolve_density=self.evolve_density())
+
+        # 自适应 dt（§16.4③）：步末按当前 χ/T 建议下一步 dt
+        self.suggested_dt = dt
+        if not fixed_dt:
+            recompute = solver.make_recompute(coeff_input, configs, view, source=source,
+                                              t_s=float(st.t_s))
+            si, _ss = recompute(st.te, st.ti)
+            self.suggested_dt = float(solver.suggest_dt(
+                st.geom.rho, si["chi_e_times_g2"], si["chi_i_times_g2"],
+                st.te, st.ti, st.last_dt))
 
         # 写回（剖面 + 源总和 + 电流交接 + 账本）
         write_profiles(S, st, source=source)

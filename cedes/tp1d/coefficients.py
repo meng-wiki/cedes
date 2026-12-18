@@ -14,6 +14,11 @@ T1 parity 与 checkpoint 里 enit_kav 写入值逐通道比对），``si`` 字�
 0.5 因子与 ro_bar/alf_bar 实现位点差异为已知记录项（§13A 单列 2/4），不在
 本开关内。
 
+``k_bohm=1`` 时 enit 档补 Bohm/gyro-Bohm 分支（§16.1 P0）：dxe 覆写为
+``10·he·⟨g²⟩``、dxq 叠加 ``10·xi·⟨g²⟩``（_enit_nb.py:284-287）。BGB 的
+χ∝T^1.5 标度使损耗 ∝Ti^2.5 渐近快于 alpha ⟨σv⟩ 饱和，从而有有限固定点
+Ti*≈10–25keV（无它则 ~8keV 交叉后源恒大于损、必然失控）。
+
 单位换算常数显式命名（§8.2），单位事故只可能发生在本文件一处。
 """
 from __future__ import annotations
@@ -79,6 +84,8 @@ class CoeffInput:
     alf_bar: float
     zhib: float
     tego: float
+    dfmax: np.ndarray = field(default=None)   # dfm3.dfmax 极向通量（1e5 Wb 存储），k_bohm=1 BGB 用
+    k_bohm: int = 0                            # c_bohm_gbohm_c12.k_bohm_c12（1 = 开 BGB）
 
 
 @dataclass
@@ -155,13 +162,61 @@ def _bscoeff(pft, pq, pR, peps, pte, pne, pti, pni, pzeff, pzion):
     return l31, l32, l34, alfa
 
 
+def _bohm_gyrobohm(inp: CoeffInput, q: np.ndarray, gra2: np.ndarray,
+                   s: slice, sm: slice):
+    """k_bohm=1 的 Bohm/gyro-Bohm 扩散（_enit_nb.py:119-147 向量化移植）。
+
+    返回 (he, xi)：面间量（对齐 s=1..n-1），已含 1e-5 地板。
+      hb = 2e-4·(a0/B_t)·ylp·q²      （Bohm）
+      hg = 5e-6·ylt·sqrt(T_e)/B_t²   （gyro-Bohm）
+      he = hb + hg，xi = 2·hb + 0.5·hg
+    """
+    n = inp.n
+    r_m = inp.r_m
+    a_m = inp.a_m
+    pne = inp.pne
+    te0 = inp.te0
+    bt = inp.bt
+
+    r_in = 1.0e-2 * (r_m[n - 1] - a_m[n - 1])
+    r_out = 1.0e-2 * (r_m[n - 1] + a_m[n - 1])
+    btor = 0.1 * bt
+    pibtor = np.pi * btor
+    a0 = 0.5 * (r_out - r_in)
+    a0bt = a0 / btor
+
+    fluxj = inp.dfmax[s] * 1.0e-5
+    fluxjm = inp.dfmax[sm] * 1.0e-5
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rho = np.sqrt(np.abs(fluxj) / pibtor)
+        rhom = np.sqrt(np.abs(fluxjm) / pibtor)
+        drho = rho - rhom
+        zne = 0.5 * (pne[s] + pne[sm])
+        ylp = np.abs(pne[s] * te0[s] - pne[sm] * te0[sm]) / (drho * zne)
+        ylt = np.abs((te0[s] - te0[sm]) / drho)
+    ylp = np.where(np.isfinite(ylp), ylp, 0.0)
+    ylt = np.where(np.isfinite(ylt), ylt, 0.0)
+
+    hb = 2.0e-4 * a0bt * ylp * (q[s] * q[s])
+    xlr = np.sqrt(np.abs(te0[s])) / (btor * btor)
+    hg = 5.0e-6 * ylt * xlr
+    he = hb + hg + 1.0e-5
+    xi = 2.0 * hb + 0.5 * hg + 1.0e-5
+    return he, xi
+
+
 # --------------------------------------------------------------------------- #
 # 系数主计算（enit_kav 主循环 DO 1 I=2,N 的向量化移植）
 # --------------------------------------------------------------------------- #
 
 
 def coefficients(inp: CoeffInput, source: str = "enit") -> CoeffSet:
-    """enit_kav 系数移植。``source`` ∈ {"enit", "enit_nb"}（§8.1 / §13A 单列 1）。"""
+    """enit_kav 系数移植。``source`` ∈ {"enit", "enit_nb"}（§8.1 / §13A 单列 1）。
+
+    .. deprecated::
+        ``"enit_nb"``（同源档，qce×1.5、χ_i=2·χ_e）已弃用（W62 §16.5）：M3 唯一档为
+        ``"enit"``（qce×1.0，BGB k_bohm=1）。分支保留仅供排查，生产勿用。
+    """
     if source not in ("enit", "enit_nb"):
         raise ValueError(f"未知 source={source!r}（应 'enit' | 'enit_nb'）")
 
@@ -376,6 +431,15 @@ def coefficients(inp: CoeffInput, source: str = "enit") -> CoeffSet:
         dxq[s] = 2.0 * dxe[s]          # k_bohm=0 覆写 χ_i = 2·χ_e_CT
         qce[s] = 1.5 * qce[s]          # _enit_nb.py:239 的 1.5×
         if key_t11 == 3:
+            dxe[s] = dxe[s] * inp.zhib
+            dxq[s] = dxq[s] * inp.zhib
+
+    # k_bohm=1 Bohm/gyro-Bohm（_enit_nb.py:284-287）：enit 档 BGB 分支
+    if source == "enit" and inp.k_bohm == 1 and inp.dfmax is not None:
+        he_s, xi_s = _bohm_gyrobohm(inp, q, gra2, s, sm)
+        dxe[s] = 10.0 * he_s * gra2[s]           # 覆写 χ_e·⟨g²⟩
+        dxq[s] = 10.0 * xi_s * gra2[s] + dxq[s]  # 叠加到新经典 χ_i·⟨g²⟩
+        if key_t11 == 3:                          # _enit_nb.py:289-291
             dxe[s] = dxe[s] * inp.zhib
             dxq[s] = dxq[s] * inp.zhib
 

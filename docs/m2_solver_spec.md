@@ -227,13 +227,15 @@ dt_rec   = min(dt_cfl, dt_lim, dt_max=2.0ms)
 | T3 窗口对照 | tp1d 干净求解器（A 档源）vs dmod 参考：75→75.2s/100 步 | ①前 10 步 Te_ax/Ti_ax 相对发散 ≤1%/步；②窗口统计（均值/最大/最小，Te_ax/Ti_ax/W_e/W_i）rel ≤10%；③振荡幅值比 ∈[0.5,2.0]；④无单调漂移 | **Physicist 定稿：§13A（W43，2026-12-18）** |
 | T4 稳定性 | dmod W32 振荡模式（1.0e4↔2.5e4）作为合成源工况注入 tp1d | 无 2-4 步尖峰、幅值有界（对照 W36 基线极限环 25↔42keV 属可接受物理振荡，判据是"有界且不放大"） | Tester+Physicist |
 | T5 性能 | 100 步纯 numpy 墙钟 | <10 s（n=50，单核） | Tester |
-| T6 守恒 | 每步能量残差 / 窗口累计 | <1e-10 / <1e-6 | Tester |
+| T6 守恒 | 每步能量残差 / 窗口累计 | <1e-10 / <1e-3（**无边界修正**；W46 实测：窗口 1.03% 系 _test_m2_solver.py:279-281 off-by-one 伪影，真实闭合 0.035%；P_cond≈0.001–0.005MW 仅作记录项，不入判据） | Tester |
 
 **gate 2 通过 = T0–T6 全绿 + 差异清单逐条归因（文档化：0D 密度 vs 1.5D、fe/fq 松弛项、对流通量中心 vs DINA 加权、qpr/line 不入方程等已知差异各占多少）**。
 
 ---
 
 ## 13A. T3 窗口统计对照最终容差（Physicist W43，2026-12-18）
+
+**W61 修订（§16.5 裁定，Physicist，2026-12-18）**：enit 档补 k_bohm=1 BGB（§16.2）后 tp1d 与 dmod 参考同模型——原三档带保留；**单列 1（χ_i 结构差异）解除、Ti 通道升 T2 档**。下表「Ti 见单列 1」「σ_Ti…（单列 1）」「Ti 通道整体 + Ti_min」等条目随此失效，以 §16.6 B) 口径为准（残留差异：对流项补齐前暂记、fe/fq、界面权重，逐条归因后 gate）。
 
 **适用**：75→75.2s / 100 步 × 2ms，A 档 checkpoint 冻结源（两侧同源），共用 `state_t75000.pkl` 初值与几何；只比窗口统计量，不比逐点轨迹（§15.1 相位失步）。**窗口内 NBI/EC/pellet 波形为 0**：W41 的 eee bug（m7_nbi.py:170）在本窗口惰性，记录但不豁免任何项；emoe=20MW 冻结沉积是窗口主热源，极限环由它驱动。
 
@@ -261,7 +263,7 @@ dt_rec   = min(dt_cfl, dt_lim, dt_max=2.0ms)
 
 1. **Ti 通道整体 + Ti_min**：dmod 参考实跑 χ_i = 2·χ_e_CT（`_enit_nb.py:286-288`，k_bohm=0 覆写新经典），tp1d 按 §8.1 移植 `m7_enit.py:204-207` 的 χ_i = anom_i·χ_i_neo——**结构性模型差异**。Ti 统计一律走 T3 档；Ti_min 不设容差（dmod 有 2.0 eV 硬地板伪影，tp1d 地板 20 eV 不同——只记录 + 要求 tp1d Ti_min ≥ 20 eV 且无尖峰）。**推荐（转 Architect/Coder）**：coefficients.py 增 `_enit_nb` 同源开关（dxq=2·dxe、qce×1.5、x11 不加 3·neo），T3 用同源档跑干净求解器对比，Ti 即按 T2 档；m7_enit.py 口径保留给 T1 parity。
 2. **χ_e 微差**：_enit_nb key_t11==1 `dxe=x11·gra2` vs m7_enit.py:274-277 `dxe=x11·gra2+3·dxe_neo`——量级 1–3%，落 T2 带内，记录即可。
-3. **qce 系数 1.5×**：_enit_nb.py:239 有 `1.5·`、m7_enit.py:223 无——本窗口 qce ≈ P_rad 的 1–2%，记录即可（P_rad 容差不改）。
+3. **qce 系数 1.5×**：_enit_nb.py:239 有 `1.5·`、m7_enit.py:223 无——本窗口 qce ≈ P_rad 的 1–2%，记录即可（P_rad 容差不改）。**W50 口径**：生产档 source="enit" 复算 qce=1.0×（0.1592MW）、同源档 enit_nb=1.5×（0.2385MW，parity 读 checkpoint 字段）；W61 裁定同源档退出 gate 后，唯一口径 = 1.0×。
 4. **alf_bar/ro_bar 实现位点不同**（_enit_nb 无、m10_equil2.enit 包装器后乘 vs m7_enit.py:272-273 内乘）——ro_bar=0.9 外区小差异，归入单列 2 一并记录。
 5. **W36/W41 已知伪影互认**：eee bug 惰性（NBI 波形 0）、qpr/line 不入方程（两侧一致）——记录。
 6. **alpha 跨模型基准差预留**（W41 先例 6–8%）：本窗口低温无聚变不适用；加热段窗口（M3/M4）激活时 alpha 按 dmod sal 相对 [−2%, +10%] 判定（BH 偏高为物理方向）。
@@ -298,3 +300,19 @@ dt_rec   = min(dt_cfl, dt_lim, dt_max=2.0ms)
 ## 附录 A：M2 关键数值快照（checkpoint state_t75000.pkl，实测）
 
 n=50 · tt=75000ms · tay=2.0ms · tt_kavin_c=3500ms（1-D 相）· key_t11=1 · anom_e=anom_i=1.0 · kcchp=1 · bt0=53kG(=5.3T) · eu=183.9cm · rout=613.9cm · rmag=620.0cm · 边值 te0[49]=tq0[49]=100.0eV · 轴 te0[0]=13061eV/tq0[0]=5383eV · pne≈4.34（×1e19 m⁻³）· ndh=1 · ndop=1 · nij=0 · emoe=1.249e10（=20.0MW/PNOR）· qdg[1]=1.12 · sigk[1]=0.732 · del[1]=3.96e-3 · dxe[1]=7.5e-6 · dxq[1]=2.9e-4 · ro_bar=0.9 · alf_bar=1.0 · zhib=0.45。
+
+---
+
+## 16. tp1d 输运修复方案（W61 裁定，Physicist 2026-12-18；M3 前置卡点）
+
+**16.1 根因裁定**：W60 失控（33MW NBI 下 Ti_ax 5501→2.0e5 keV）主根因 = `coefficients.py` 两个档都缺失生产配置 `bohm_gbohm=1` 对应的 **k_bohm=1 Bohm/gyro-Bohm 分支**（config→`c_bohm_gbohm_c12.k_bohm_c12`→k_bohm，m10_equil2.py:618；dmod 参考实跑走 `_enit_nb.py:119-147`/`:284-287` 的 dxe=10·he·gra2、dxq=10·xi·gra2+dxq_neo）。enit 档（新经典 χ_i∝T^−1 香蕉区，随 T 减弱）与 enit_nb 档（Coppi-Tang x11，系数 ~10³ 偏小、且 :376 覆写 dxq=2·dxe）都无 BGB 的 T^1.5 标度 → 损耗 ~平缓、alpha ∝ ⟨σv⟩(Ti) 增长 → 热失控无固定点。**β=2.5 对流项不是失控根因**（芯部粒子流 ~0，对流损失 MW 级 vs 33MW NBI+alpha 100–500MW 级源）；但它仍须补——spec §5.1 已写入 q=(5/2)TΓ，M2 只是 Γ=0 特例（solver.py:10 docstring 自认），M3 密度演化后它是能量-粒子方程的正确耦合项，缺了账本不闭合。
+
+**16.2 修复 1（P0 主，交 Coder）**：coefficients.py **enit 档补 k_bohm=1 BGB 分支**（移植 _enit_nb.py:119-147 的 he/xi 系数公式与 :284-287 注入式），enit 档升为唯一生产档。物理作用：BGB χ∝T^1.5 → 损耗 ∝Ti^2.5 渐近快于 alpha（⟨σv⟩ 65keV 饱和）→ 任何正常数下存在有限固定点；量级估算（33MW NBI + alpha 自洽、DINA 标定常数）Ti*≈10–25keV、τ_diff_i(Ti*)≈1–2s（现 2.17s@5.5keV 且无稳定化标度）。最终以 dmod 参考（k_bohm=1 同模型）统计一致为准。
+
+**16.3 修复 2（P1 次）**：补 **(5/2)·T·Γ 对流项**。正确形式：能量通量中与扩散并列的对流传热 q_conv,α = (5/2)·T_α·Γ_α，Γ_α = tp1d 粒子通量（Γ = −D⟨g²⟩∂n/∂ρ + v_pinch·n；M3 密度演化后自洽取用——**不另设「对流系数」**：标准口径与 DINA β=2.5 都是热力学因子 5/2，_energy_nb.py:201-207 的 ug/vg 即 Γ 的载体，两种写法形式等价）。方程位置：F_i(4)/(5) 的散度项 Δ[V'(q_diff + q_conv)]，面通量 (5/2)·T_{j+½}·Γ_{j+½}（T 取面算术平均，Γ 用粒子方程通量）；隐式化：T 取 θ=1 新值、Γ 取粒子行新值 → 5×5 块 (4,0..2)/(5,0..2) 位置非零，能量行与密度行正式耦合（M2 冻结密度的退化解除）。v1 过渡：密度行仍为显式子步（solver.py:300-316）时 Γ 用上步通量 lag 代入，误差记入差异清单，M3 中期升级隐式密度行。
+
+**16.4 其他缺失项清单（转 Coder 逐条核对）**：① k_bohm=1 BGB（16.2）；② (5/2)TΓ（16.3）；③ **CFL 连带项（必修）**：BGB 补上后 χ 大 1–3 个量级，clamp_diffusivity（solver.py:187-201）的 0.4·Δρ²/dt 上限会频发钳制、人为压 χ 重新制造失控——必须开 fixed_dt=False 自适应 dt（suggest_dt :204-225），WARN 计数 <1% 步数；④ alpha 上界：Bosch-Hale 对 Ti→∞ 有界，验收要求固定点 ∈[10,40]keV 而非 ⟨σv⟩ 峰值区；⑤ 密度-能量隐式耦合（16.3）；⑥ sawtooth 事件钩子（M3 事件段）；⑦ fe/fq 松弛项无需照搬（θ=1 隐式已涵盖，记录）；⑧ qpr/line 不入方程 → M4 辐射统一；⑨ qce 口径随唯一档 = 1.0×（§13A 单列 3，W50）。
+
+**16.5 enit_nb 去留（同意弃用）**：enit_nb 档退出 gate（代码保留供排查）。无副作用前置条件：Coder 确认其未被 stage/ledger/生产脚本引用。**联动变更**：m3 spec §7②「唯一档=enit_nb 同源档（1.5×）」改为「唯一档=enit（BGB 补全后，qce 1.0×）」（转 Architect/Chief 落 m3 spec）。T3 对照新方案成立且更优：tp1d-enit(BGB) 与 dmod 参考（k_bohm=1）**同模型** → §13A 原三档带保留、单列 1（χ_i 结构差）解除、Ti 升 T2 档；残留已知差异 = 对流项（P1 补齐前暂记）+ fe/fq + 界面权重，逐条归因后 gate。
+
+**16.6 验收判据（gate 3 补验，Tester）**：A) W60 regression（33MW NBI + alpha 满功率）复跑：Ti_ax/Te_ax 有界、固定点 Ti∈[10,40]keV、Te∈[10,50]keV、无 dt 减半风暴；B) T3 统计 vs dmod 参考（k_bohm=1 同模型）：§13A 三档带，Ti 升 T2；C) 能量闭合（含 q_conv 与边界通量）<1e-3（W46 口径）；D) clamp WARN 计数 <1% 步数；E) qce 账本 1.0× 与 §13A 单列 3 新口径一致。

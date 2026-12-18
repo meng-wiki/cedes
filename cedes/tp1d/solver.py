@@ -202,7 +202,12 @@ def clamp_diffusivity(rho, chi_e_g2, chi_i_g2, dt):
 
 
 def suggest_dt(rho, chi_e_g2, chi_i_g2, te, ti, dt_cur, dt_max=2.0e-3):
-    """§10 本地 dt 控制。返回建议 dt（≤dt_max）。"""
+    """§10 本地 dt 控制：CFL 限幅 + 恢复系数（≤dt_max）。
+
+    - CFL：χ⟨g²⟩·Δt/Δρ² ≤ 0.4（面中心 κ 最大者主导）；
+    - 恢复：dt 每步最多放大 1.2×（dt 减半重试后缓慢恢复，防过冲）；
+    - 温度变化由 advance 的残差检查（>20% → dt 减半）单独控制，不在此重复。
+    """
     delta = rho[1:] - rho[:-1]
     dr2 = delta * delta
     kappa = np.maximum(chi_e_g2, chi_i_g2)
@@ -213,16 +218,8 @@ def suggest_dt(rho, chi_e_g2, chi_i_g2, te, ti, dt_cur, dt_max=2.0e-3):
         dt_cfl = 0.4 * dr2[nz].min() / kappa_mid[nz].max()
     else:
         dt_cfl = dt_max
-    # 温度变化限幅
-    dte = np.abs(np.diff(te[1:-1])).max()
-    dti = np.abs(np.diff(ti[1:-1])).max()
-    tmin = max(min(te[1:-1].min(), ti[1:-1].min()), 1.0)
-    dt_lim = 0.2 * dt_cur
-    if dte > 0.0:
-        dt_lim = min(dt_lim, 0.1 * dt_cur * tmin / dte)
-    if dti > 0.0:
-        dt_lim = min(dt_lim, 0.1 * dt_cur * tmin / dti)
-    return min(dt_cfl, dt_lim, dt_max)
+    dt_rec = 1.2 * dt_cur
+    return min(dt_cfl, dt_rec, dt_max)
 
 
 def _residual(te_new, ti_new, te_old, ti_old, floor=20.0):
@@ -316,6 +313,36 @@ def _density_substep(nd, nt, ne, S_D, S_T, dt, n_floor=1.0e17):
     return nd, nt, ne
 
 
+def _convection_source(rho, Vp, S_D, S_T, te, ti, k=K_BOLTZ):
+    """(5/2)·T·Γ 对流热源散度（§16.3，v1 lag 显式）。
+
+    Γ 用 tp1d 粒子通量；v1 密度行仍为源-only 显式子步，Γ 由源积分 lag
+    （DINA ug 等价，§16.3「ug/vg 即 Γ 的载体」）：
+      V'_face[j]·Γ_face[j] = cum[j] = Σ_{i≤j} (S_D+S_T)[i]·dV[i]（粒子率 s⁻¹）
+      q_conv,α,face[j] = (5/2)·k·T_α,face[j]·Γ_face[j]
+      conv_α[i] = −(1/Vp_i)·(V'·q_conv,α,face[i] − V'·q_conv,α,face[i-1])/Δρ_i
+    返回 (conv_e, conv_i)（长度 n，W/m³，加进 pe_src/pi_src）。与 dt 无关。
+    """
+    n = rho.shape[0]
+    d_rho, _ = _cell_geometry(rho)
+    dV = Vp * d_rho                    # 格心体积元（轴/边 d_rho=0 → 贡献≈0）
+    S_tot = np.asarray(S_D, float) + np.asarray(S_T, float)
+    cum = np.cumsum(S_tot * dV)        # cum[j] = Σ_{i≤j} S[i]·dV[i]（s⁻¹）
+    te_f = 0.5 * (te[1:] + te[:-1])    # 面温（j=0..n-2）
+    ti_f = 0.5 * (ti[1:] + ti[:-1])
+    f_e = 2.5 * k * te_f * cum[:-1]    # V'·q_conv,α 在面 j（W）
+    f_i = 2.5 * k * ti_f * cum[:-1]
+    conv_e = np.zeros(n)
+    conv_i = np.zeros(n)
+    denom = Vp[1:-1] * d_rho[1:-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        conv_e[1:-1] = -(f_e[1:] - f_e[:-1]) / denom
+        conv_i[1:-1] = -(f_i[1:] - f_i[:-1]) / denom
+    conv_e = np.where(np.isfinite(conv_e), conv_e, 0.0)
+    conv_i = np.where(np.isfinite(conv_i), conv_i, 0.0)
+    return conv_e, conv_i
+
+
 def advance(state, recompute, dt, max_retry=3, evolve_density=False):
     """一步 Picard×2 推进（P1-b：残差 + dt 减半重试 + 诊断回填）。
 
@@ -344,15 +371,22 @@ def advance(state, recompute, dt, max_retry=3, evolve_density=False):
     for _attempt in range(max_retry + 1):
         try:
             si, ss = recompute(te0, ti0)
+            # v1 对流（§16.3 lag）：Γ 用步首粒子源积分；M2 冻结密度 Γ=0（evolve_density=False）
+            if evolve_density:
+                conv_e, conv_i = _convection_source(rho, Vp, ss.S_D, ss.S_T, te0, ti0)
+            else:
+                conv_e = conv_i = 0.0
             chi_e, chi_i, _ = clamp_diffusivity(
                 rho, si["chi_e_times_g2"], si["chi_i_times_g2"], dt_cur)
             te1, ti1 = energy_step(rho, Vp, ne, nd, nt, te0, ti0, te0, ti0,
-                                   chi_e, chi_i, si["del"], ss.P_e, ss.P_i, dt_cur)
+                                   chi_e, chi_i, si["del"],
+                                   ss.P_e + conv_e, ss.P_i + conv_i, dt_cur)
             si, ss = recompute(te1, ti1)
             chi_e, chi_i, _ = clamp_diffusivity(
                 rho, si["chi_e_times_g2"], si["chi_i_times_g2"], dt_cur)
             te2, ti2 = energy_step(rho, Vp, ne, nd, nt, te1, ti1, te0, ti0,
-                                   chi_e, chi_i, si["del"], ss.P_e, ss.P_i, dt_cur)
+                                   chi_e, chi_i, si["del"],
+                                   ss.P_e + conv_e, ss.P_i + conv_i, dt_cur)
             te2, ti2, ne = clamp_limits(te2, ti2, ne)
             res = _residual(te2, ti2, te0, ti0)
             if res <= RESIDUAL_TOL:
