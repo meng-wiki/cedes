@@ -34,10 +34,10 @@ CFL_MAX = 0.4           # χ⟨g²⟩·Δt/Δρ² 上限（spec §10）
 RESIDUAL_TOL = 0.20     # 单步最大相对增量（spec §5.3，>20% → dt 减半）
 MIN_DET = 1.0e-30       # 块奇异判定（P3-b）
 
-# W88 实验门：CFL 上界开关（env CEDES_CFL_CLAMP="0" 关闭）。θ=1 全隐式块 Thomas
+# W88/W90 CFL 上界开关（env CEDES_CFL_CLAMP="1" 重开）。θ=1 全隐式块 Thomas
 # 无条件稳定，§10 的 CFL 上界是显式方案残留；关闭后 χ 随 T^1.5 自由增长，
-# 让损耗∝T^2.5 追上 alpha（防点火失控）。默认开（生产不变）。
-CFL_CLAMP = os.environ.get("CEDES_CFL_CLAMP", "1") != "0"
+# 让损耗∝T^2.5 追上 alpha（防点火失控）。W90 全窗验收 Ti@100s=14.5keV PASS → 默认关。
+CFL_CLAMP = os.environ.get("CEDES_CFL_CLAMP", "0") != "0"
 
 # W81 临时探针计数器（模块级，跨 advance 调用递增）
 _W81_STEP = 0

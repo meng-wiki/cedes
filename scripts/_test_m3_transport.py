@@ -407,31 +407,46 @@ def unit_convection(S):
 
 
 def unit_chi_clip():
-    """W69：clamp_diffusivity 钳负/NaN χ 到 0、超限到 cap（反扩散失控防回归）。
+    """W69+W88/W90：clamp_diffusivity 钳负/NaN χ 到 0（反扩散失控防回归）；上界随 CFL_CLAMP。
 
     nkuai 首步爆根因 = 负 χ（反扩散）非守恒造能（探针 B：Ti→1e52）；旧 np.minimum
-    只钳上限、负 χ 原样穿透。此护栏杜绝再犯。
+    只钳上限、负 χ 原样穿透。此护栏杜绝再犯。W90 CFL 默认翻关：超限应保持原值，
+    负/NaN 仍钳 0（下界护栏不退）。
     """
     rho = np.linspace(0.0, 1.0, 5)
     dt = 2.0e-3
     che = np.array([0.5, -0.1, 1.0e9, np.nan, 0.01])   # 负、超限、NaN 混合
     chi = np.array([0.5, 0.01, -0.2, 0.02, np.nan])
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        che_c, chi_c, warned = solver.clamp_diffusivity(rho, che, chi, dt)
-
     d_rho, _ = solver._cell_geometry(rho)
     cap = np.where(d_rho > 0.0, 0.4 * d_rho ** 2 / dt, np.inf)
 
-    ok_neg = che_c[1] == 0.0 and chi_c[2] == 0.0                       # 负 → 0
-    ok_nan = (np.isfinite(che_c[3]) and che_c[3] == 0.0
-              and np.isfinite(chi_c[4]) and chi_c[4] == 0.0)           # NaN → 0
-    ok_cap = che_c[2] == cap[2]                                        # 超限 → cap
-    ok_keep = che_c[0] == 0.5 and che_c[4] == 0.01                     # 界内不变
-    ok_warn = warned is True
-    ok = ok_neg and ok_nan and ok_cap and ok_keep and ok_warn
-    print(f"unit_chi_clip：负→0={ok_neg}  NaN→0={ok_nan}  超限→cap={ok_cap}  "
-          f"界内不变={ok_keep}  warn={ok_warn}  {'PASS' if ok else 'FAIL'}")
+    def run(clamp_on):
+        old = solver.CFL_CLAMP
+        solver.CFL_CLAMP = clamp_on
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return solver.clamp_diffusivity(rho, che, chi, dt)
+        finally:
+            solver.CFL_CLAMP = old
+
+    # 关 CFL（W90 默认）：超限保持原值、负/NaN 钳 0、warn 仍触发（负/NaN 有钳）
+    che_off, chi_off, warned_off = run(False)
+    ok_neg = che_off[1] == 0.0 and chi_off[2] == 0.0                       # 负 → 0
+    ok_nan = (np.isfinite(che_off[3]) and che_off[3] == 0.0
+              and np.isfinite(chi_off[4]) and chi_off[4] == 0.0)           # NaN → 0
+    ok_keep_hi = che_off[2] == 1.0e9                                       # 超限保持
+    ok_keep = che_off[0] == 0.5 and che_off[4] == 0.01                     # 界内不变
+    ok_warn = warned_off is True
+
+    # 开 CFL：超限钳到 cap（护栏可重开，W90 之后仍保留此分支）
+    che_on, _, _ = run(True)
+    ok_cap = che_on[2] == cap[2]
+
+    ok = ok_neg and ok_nan and ok_keep_hi and ok_keep and ok_warn and ok_cap
+    print(f"unit_chi_clip：负→0={ok_neg}  NaN→0={ok_nan}  超限保持(关CFL)={ok_keep_hi}  "
+          f"超限→cap(开CFL)={ok_cap}  界内不变={ok_keep}  warn={ok_warn}  "
+          f"{'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
 

@@ -37,7 +37,7 @@ _CM2_INV_TO_M2_INV = 1.0e4               # 1/cm² → 1/m²（gra2 / ⟨g²⟩�
 # 但 33MW NBI+α 平顶平衡需 ≈0.5–1 m²/s（ITER 级 χ_i~1 m²/s）。整体放大 F
 # （hb/hg 同乘，保留 √T/T^1.5 标度与 q² 结构），F 以 M3c 案例 Ti*∈[12,25]keV
 # 定标（锚 Eriksson Ti0=14.8keV@Q=10.3）。已知模型差异（§16.7），不进 T3 参考带。
-CHI_BGB_SCALE: float = float(os.environ.get("CEDES_CHI_BGB_SCALE", "300.0"))  # W75 满密度 1e20 标定锚（F=300 常数无密度项，100s 处 Ti≈14.3keV）；W87 nkuai live 重扫 F 用 env 覆盖
+CHI_BGB_SCALE: float = float(os.environ.get("CEDES_CHI_BGB_SCALE", "500.0"))  # W90 nkuai live 重扫定稿：F=500 全窗 75→100s 给 Ti@100s=14.5keV（锚 Eriksson 14.8）；F=300 在 live 1e20 密度下 alpha∝n² 点火 → Ti=22.9keV 失控
 
 # 刚度仿真闭合（§16.7c W82）：χ_eff = χ_BGB · (n_ref / n_e)，电子/离子双通道同式。
 # 临界梯度下 χ_eff = q/(n·∇T) = P/(n·T·V·|∇T/T|) ∝ 1/n（刚度：q 随 ∇T/T 走，损耗与 n 反比）。
