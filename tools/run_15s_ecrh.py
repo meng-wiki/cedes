@@ -50,29 +50,114 @@ COILS_12 = (
 RHO_TE = np.linspace(0.0, 1.0, 100)
 
 
-def te_on_rho(S):
-    """Te (eV) at 100 normalized radii, including rho = 0 and rho = 1.
+def on_rho(S, arr):
+    """Transport-grid array (nodes ``ge3.a``, 0 axis → 1 edge) → RHO_TE (100 radii).
 
-    Nodes are ``ge3.a`` (0 on axis, 1 at the edge), where ``en2.te0`` is stored.
+    Monotonize ``ge3.a``, extend to [0, 1], then ``np.interp``. Generic form of
+    ``te_on_rho``, shared by the W137 per-second profile archive.
     """
     n = int(S.n_m.n)
     a = np.asarray(S.ge3.a[:n], dtype=np.float64)
-    te = np.asarray(S.en2.te0[:n], dtype=np.float64)
+    v = np.asarray(arr[:n], dtype=np.float64)
     keep = [0]
     for i in range(1, n):
         if a[i] > a[keep[-1]]:
             keep.append(i)
     if len(keep) < 2:
-        return np.full(RHO_TE.shape, float(te[0]))
+        return np.full(RHO_TE.shape, float(v[0]))
     aa = a[keep]
-    tt = te[keep]
+    vv = v[keep]
     if aa[0] > 0.0:
         aa = np.concatenate(([0.0], aa))
-        tt = np.concatenate(([tt[0]], tt))
+        vv = np.concatenate(([vv[0]], vv))
     if aa[-1] < 1.0:
         aa = np.concatenate((aa, [1.0]))
-        tt = np.concatenate((tt, [tt[-1]]))
-    return np.interp(RHO_TE, aa, tt)
+        vv = np.concatenate((vv, [vv[-1]]))
+    return np.interp(RHO_TE, aa, vv)
+
+
+def te_on_rho(S):
+    """Te (eV) at 100 normalized radii, including rho = 0 and rho = 1."""
+    return on_rho(S, S.en2.te0)
+
+
+# W137：75→85s 逐秒全剖面存档（Ti/Te/ne + 各源项 P(ρ) + 电流驱动 j_cd(ρ)）。
+# 源项/电流驱动逐通道只有 DINA 侧 S 数组可读（stage.py 的 SourceSet 是合并后
+# P_e/P_i、CurrentHandoff.j_ni 也是 j_ec+j_nb 合并），故存档在此读 S，不在 stage.py。
+_POW_SI = 1600.0   # "MW/cm³×PNOR" → W/m³（stage._POW_SI 同源，spec §0.1）
+
+
+def new_profile_acc():
+    """Empty per-second profile accumulator (serialised to profiles_75_85.json)."""
+    return {
+        "rho": [float(x) for x in RHO_TE],
+        "time_s": [],
+        "ti_eV": [],
+        "te_eV": [],
+        "ne_1e19": [],
+        "source_Wm3": {
+            "ohm": [], "ech": [], "nbi": [], "alpha": [],
+            "exch": [], "brems": [], "cyclo": [],
+        },
+        "jcd_raw": {"bootstrap": [], "eccd": [], "nbcd": []},
+        "jcd_kA": {"bootstrap": [], "eccd": [], "nbcd": []},
+    }
+
+
+def record_profiles(S, t_s, acc):
+    """Append one per-second snapshot of Ti/Te/ne + source P(ρ) + j_cd(ρ).
+
+    t_s is time in seconds. Source densities are stored in W/m³ (raw ×1600);
+    current drive is stored both raw (DINA ``aj`` convention, on ρ) and as its
+    kA integral ``Σ aj·spo·ha`` (spec §0.1, i=1..n-1).
+    """
+    n = int(S.n_m.n)
+    te = np.asarray(S.en2.te0[:n], dtype=np.float64)
+    ti = np.asarray(S.en2.tq0[:n], dtype=np.float64)
+    pne = np.asarray(S.en1.pne[:n], dtype=np.float64)
+    del_raw = np.asarray(S.en26["del"][:n], dtype=np.float64)
+    s = slice(1, n)
+    spo = np.asarray(S.mid2.spo[:n], dtype=np.float64)
+    ha = np.asarray(S.ge3.ha[:n], dtype=np.float64)
+
+    acc["time_s"].append(float(t_s))
+    acc["ti_eV"].append(on_rho(S, ti).tolist())
+    acc["te_eV"].append(on_rho(S, te).tolist())
+    acc["ne_1e19"].append(on_rho(S, pne).tolist())
+
+    src = {
+        "ohm": np.asarray(S.en16.qdh[:n], np.float64),
+        "ech": np.asarray(S.c_ech4.sb_ech2[:n], np.float64),
+        "nbi": np.asarray(S.en16.qpe[:n], np.float64)
+               + np.asarray(S.en16.qpq[:n], np.float64),
+        "alpha": np.asarray(S.en17.qae[:n], np.float64)
+                 + np.asarray(S.en17.qaq[:n], np.float64),
+        "exch": del_raw * (te - ti),
+        "brems": np.asarray(S.en16.qtor[:n], np.float64),
+        "cyclo": np.asarray(S.en21.qce[:n], np.float64),
+    }
+    for key, arr in src.items():
+        acc["source_Wm3"][key].append((on_rho(S, arr) * _POW_SI).tolist())
+
+    jcd = {
+        "bootstrap": S.dfm8.ajb,
+        "eccd": S.c_ech4.aj0_ech2,
+        "nbcd": S.c_ener12.aj_cd,
+    }
+    for key, arr in jcd.items():
+        acc["jcd_raw"][key].append(on_rho(S, arr).tolist())
+        raw = np.asarray(arr[:n], dtype=np.float64)
+        acc["jcd_kA"][key].append(float(np.sum(raw[s] * spo[s] * ha[s])))
+
+
+def write_profiles_json(acc, out_dir):
+    """Flush the per-second profile accumulator to ``profiles_75_85.json``."""
+    path = os.path.join(out_dir, "profiles_75_85.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(acc, fh)
+    os.replace(tmp, path)
+    return path
 
 
 def load_deposition(path):
@@ -353,6 +438,11 @@ def main():
             f"Te_rho0_eV={float(prof0[0])} Te_rho1_eV={float(prof0[-1])}",
             flush=True,
         )
+    # W137：75→85s 逐秒全剖面存档。resume 起点 t=75s 先录一份，之后每整秒录一份。
+    prof_acc = new_profile_acc()
+    next_arch_ms = 76000.0
+    if resume_pkl:
+        record_profiles(S, 75.0, prof_acc)
     te_path = os.path.join(out_dir, "te_rho.csv")
     te_fh = open(te_path, "w", buffering=1)
     te_fh.write("time_s," + ",".join(f"{x:.16g}" for x in RHO_TE) + "\n")
@@ -399,6 +489,9 @@ def main():
             row["te_rho1_eV"] = float(prof[-1])
             hist.append(row)
             te_fh.write(f"{t / 1000.0:.3f}," + ",".join(f"{v:.8g}" for v in prof) + "\n")
+            if t >= next_arch_ms - 1e-6:
+                record_profiles(S, t / 1000.0, prof_acc)
+                next_arch_ms += 1000.0
             if ckpt_ms > 0.0 and v is not None and tt_used >= ckpt_ms - 1e-6 and t <= t_end + 1e-6:
                 voltages.append((tt_used, t, np.asarray(v, dtype=np.float64).copy()))
             ip_ref = float(np.interp(t, ref["time_ms"], ref["ip_A"])) if t <= ref_end + 1e-9 else float("nan")
@@ -469,6 +562,8 @@ def main():
     finally:
         te_fh.flush()
         te_fh.close()
+        if prof_acc.get("time_s"):
+            write_profiles_json(prof_acc, out_dir)
     if t_seg2 is not None:
         wall_seg2 = time.perf_counter() - t_seg2
     if voltages:
@@ -484,6 +579,7 @@ def main():
               "voltages": volt_path,
               "n_voltage_rows": len(voltages),
               "te_profile": te_path,
+              "profiles": os.path.join(out_dir, "profiles_75_85.json"),
               "at_80": hist[-1] if hist else None,
           })
     print(
