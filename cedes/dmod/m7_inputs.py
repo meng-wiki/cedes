@@ -26,6 +26,7 @@ import os
 import numpy as np
 
 from cedes.dmod import geom
+from cedes.transport.dina_zyb import raise_q_landing
 
 # p_e1.dat / p_e2.dat (key_ech == 1 only; the ITER case has neither)
 RUN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -161,6 +162,11 @@ def zyb(S, st):
     dm0[:NPO] = D[1:NPO + 1]
     psi[:NPO] = P[1:NPO + 1]
     q[:NPO] = Q[1:NPO + 1]
+    # W144 fix1（抬落点）：Kadomtsev 全重联把 q0 送到 ≈1.0（阈值 0.97 余量仅 3%），
+    # 网格/螺旋度噪声即再触发。把 q<1.05 的核心区抬到 1.05，并从最外点向内重建
+    # psi/dm0（q=-pfi/psi，difmf_1 同式），保持 dm0[k_out] 固定（区外磁通不变）。
+    # 抬到 1.05 后电阻扩散需几十 ms 才把 q0 拉回 0.97，锯齿周期回到物理量级。
+    raise_q_landing(q[:n], S.dfm2.pfi[:n], psi[:n], dm0[:n], ha[:n])
 
     pav = eni = ene = 0.0
     for i in range(2, ii + 1):

@@ -46,6 +46,12 @@ from cedes.dmod import m3_ptoke1 as m3
 from cedes.dmod import m7_dopp as m7d
 from cedes.dmod import scenario_time
 from cedes.dmod.m7_zerod import _s_inter3, _spread
+from cedes.cde.sawtooth import shear_at_q1
+from cedes.transport.dina_zyb import (
+    SAWTOOTH_Q_AFTER,
+    SAWTOOTH_REFRACTORY_MS,
+    SAWTOOTH_S_CRIT,
+)
 
 F = np.float64
 NPO = 310
@@ -89,6 +95,25 @@ def _div(a, b):
 
 def _M(st):
     return st.memo.setdefault("m10", {})
+
+
+def _sawtooth_gate(S, M, q, n):
+    """W144 fix2+3：Porcelli 剪切 + 最小锯齿间隔门控（配合 :func:`raise_q_landing`）。
+
+    fix3（refractory）：SAWTOOTH_REFRACTORY_MS 内不触发，兜底抬落点后 q0 需电阻扩散
+    几十 ms 才从 1.05 拉回 0.97 的物理时间。
+    fix2（Porcelli）：s1 = ρ dq/dρ 在最外 q=1 交点，≥ SAWTOOTH_S_CRIT 才触发，排除
+    「刚崩完 q≈1 平直、s1≈0 立即再触发」（Porcelli, Boucher, Rosenbluth, PPCF 38 (1996) 2163）。
+    """
+    tt = float(S.ge2.tt)
+    if tt - M.get("sawtooth.last_ms", -1.0e9) < SAWTOOTH_REFRACTORY_MS:
+        return False
+    a_edge = float(S.ge3.ai[n - 1])
+    if a_edge <= 0.0:
+        return False
+    rho = np.asarray(S.ge3.ai[:n], dtype=np.float64) / a_edge
+    s1 = shear_at_q1(rho, np.asarray(q[:n], dtype=np.float64))
+    return s1 >= SAWTOOTH_S_CRIT
 
 
 def _interp_last(tt, t_t, y_t, val):
@@ -1534,7 +1559,8 @@ def _main(S, st, R):
         if q[i] <= q_min:
             q_min = float(q[i])
     ntay = int(S.ge2.ntay)
-    if ntay > 10 and q_min <= q_test:
+    if ntay > 10 and q_min <= q_test and _sawtooth_gate(S, M, q, n):
+        M["sawtooth.last_ms"] = float(S.ge2.tt)
         R["zyb"](S, st)
         R["pp_calc"](S, st)
         R["pff_calc"](S, st)

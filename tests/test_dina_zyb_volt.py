@@ -4,7 +4,12 @@ import numpy as np
 
 from cedes.cde.difmf3 import ajf_weight
 from cedes.transport.dina_energy import bsq_fasp, q_imp_of, volt_inductive
-from cedes.transport.dina_zyb import mix_profiles, should_mix
+from cedes.transport.dina_zyb import (
+    SAWTOOTH_Q_AFTER,
+    mix_profiles,
+    raise_q_landing,
+    should_mix,
+)
 
 
 def test_zyb_waits_for_equil2_and_flattens_temperature():
@@ -22,6 +27,40 @@ def test_zyb_waits_for_equil2_and_flattens_temperature():
     pd = np.ones(6)
     out = mix_profiles(q, te, ti, ha, ai, dm0, dfmax, vi, pd, pd)
     assert out["te"].shape == te.shape
+
+
+def test_raise_q_landing_pins_core_q_at_q_after():
+    n = 6
+    # 崩塌后 q0 ≈ 1.0（落在 0.97 阈值上方余量仅 3%），核心平直
+    q = np.array([1.0, 1.0, 1.02, 1.3, 1.6, 2.0])
+    ha = np.full(n, 0.2)
+    pfi = np.linspace(0.1, 1.0, n)
+    psi = np.empty(n)
+    dm0 = np.zeros(n)
+    for i in range(n - 1, 0, -1):
+        psi[i] = -pfi[i] / q[i]
+        dm0[i - 1] = dm0[i] - psi[i] * ha[i]
+    anchor = dm0[2]  # k_out=2 是最后一个 q<q_after 的格
+    raise_q_landing(q, pfi, psi, dm0, ha)
+    assert np.all(q[:3] == SAWTOOTH_Q_AFTER)           # 核心抬到 1.05
+    assert q[3] == 1.3 and q[4] == 1.6 and q[5] == 2.0  # 区外不动
+    assert np.isclose(dm0[2], anchor)                   # 锚点磁通不变
+    for i in range(1, 3):                                # 重建一致：psi=-pfi/q_after、dm0 累加
+        assert np.isclose(psi[i], -pfi[i] / SAWTOOTH_Q_AFTER)
+        assert np.isclose(psi[i], (dm0[i] - dm0[i - 1]) / ha[i])
+
+
+def test_raise_q_landing_noop_when_core_q_already_above_q_after():
+    q = np.array([1.2, 1.3, 1.4, 1.5, 1.6, 2.0])
+    q0 = q.copy()
+    ha = np.full(6, 0.2)
+    pfi = np.linspace(0.1, 1.0, 6)
+    psi = np.full(6, 1.0)
+    dm0 = np.linspace(0.0, -1.0, 6)
+    dm00 = dm0.copy()
+    raise_q_landing(q, pfi, psi, dm0, ha)
+    assert np.allclose(q, q0)
+    assert np.allclose(dm0, dm00)
 
 
 def test_ajf_zero_leaves_the_inductive_volt():

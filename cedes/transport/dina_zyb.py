@@ -91,6 +91,9 @@ def mix_profiles(q, te, ti, ha, ai, dm0, dfmax, vi, pd, pt):
         q[1] = q[2]
         q[0] = q[1]
         dm0[0] = dm0[1] - psi[1] * ha[1]
+    # W144 fix1（抬落点）：镜像生产路径 m7_inputs.zyb 的抬落点，用本函数自身的
+    # q=-2·ai·fmax/psi 约定（与 line 87 同式），把核心 q 抬到 1.05。
+    raise_q_landing(q, 2.0 * ai * fmax, psi, dm0, ha)
     ene = eni = pav = 0.0
     for i in range(1, ii + 1):
         pdc = 0.5 * (pd[i] + pd[i - 1])
@@ -105,3 +108,42 @@ def mix_profiles(q, te, ti, ha, ai, dm0, dfmax, vi, pd, pt):
         te[: ii + 1] = tec
         ti[: ii + 1] = tqc
     return {"te": te, "ti": ti, "q": q, "dm0": dm0, "ires": 1, "hit": True}
+
+
+# ------------------------------------------------------------------ W144
+SAWTOOTH_Q_AFTER = 1.05        # 崩塌后 q0 落点（触发阈值 0.97 余量 3% → 8%）
+SAWTOOTH_S_CRIT = 0.15         # Porcelli 剪切阈值 s1 = ρ dq/dρ |q=1
+SAWTOOTH_REFRACTORY_MS = 150.0  # 最小锯齿间隔（电阻扩散时间量级，兜底）
+
+
+def raise_q_landing(q, pfi, psi, dm0, ha, q_after=SAWTOOTH_Q_AFTER):
+    """W144 fix1（抬落点）：把崩塌后的核心 q 抬到 ``q_after``。
+
+    Kadomtsev 全重联把 q0 送到 ≈1.0（触发阈值 0.97 余量仅 3%），网格/螺旋度噪声
+    即再触发，周期比真实电阻扩散时间短几十倍。把 q<q_after 的核心区抬到 q_after，
+    并从最外交点 k_out 向内重建 psi/dm0（q=-pfi/psi，与 difmf_1 同式），保持
+    dm0[k_out] 固定（区外磁通不变）。抬到 1.05 后电阻扩散需几十 ms 才拉回 0.97。
+
+    与 cde/sawtooth.py ``clamp`` 的梯度缩放同义；与 m6_tpl_cal.py n_dif==1 分支的
+    rebuild 同一约定（psi=-pfi/q、dm0 累加）。0-based 数组就地修改，
+    psi[i]=(dm0[i]-dm0[i-1])/ha[i]、q[i]=-pfi[i]/psi[i]（i=1..n-1）。
+    """
+    q = np.asarray(q, dtype=np.float64)
+    pfi = np.asarray(pfi, dtype=np.float64)
+    psi = np.asarray(psi, dtype=np.float64)
+    dm0 = np.asarray(dm0, dtype=np.float64)
+    ha = np.asarray(ha, dtype=np.float64)
+    n = q.shape[0]
+    if n < 3:
+        return
+    k_out = 0
+    for i in range(1, n):
+        if q[i] < q_after:
+            k_out = i
+    if k_out < 1:
+        return
+    for i in range(k_out, 0, -1):
+        if ha[i] != 0.0:
+            psi[i] = -pfi[i] / q_after
+            dm0[i - 1] = dm0[i] - psi[i] * ha[i]
+    q[: k_out + 1] = q_after
