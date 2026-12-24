@@ -484,6 +484,13 @@ def main():
                 "emoq_MW": float(S.en14.emoq) / PNOR * 1.0e6,
             }
             row.update(powers)
+            # W147：q95/q0 时序。q95 用平衡 95% 极向磁通轮廓（S.halo5.q_95，q_calc 每步刷新）；
+            # q_rho95 用 1D q 剖面在 ρ≈0.95 处的值（on_rho(S, dfm4.q)[95]，对应任务字面定义 index≈95）；
+            # q0 用轴心 q（S.dfm4.q[1]，与 q_ax 同源），供芯部锯齿对比。
+            row["q0"] = float(S.dfm4.q[1])
+            row["q95"] = float(S.halo5.q_95)
+            qprof = on_rho(S, S.dfm4.q)
+            row["q_rho95"] = float(qprof[95])
             prof = te_on_rho(S)
             row["te_rho0_eV"] = float(prof[0])
             row["te_rho1_eV"] = float(prof[-1])
