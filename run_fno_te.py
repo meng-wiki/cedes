@@ -17,9 +17,10 @@
 
 其中 ``--power null`` 表示用 emo.dat 电子表，``--power 8`` 表示常数 8 MW。
 
-三个沉积旋钮既可以是「全程常数」（三个标量键，或上面的命令行覆盖），也可以
-通过 yaml 的 ``electron_deposition`` 表做成阶跃保持的时间序列。命令行覆盖
-始终是「全程常数」；时间序列表请写在 yaml 里传入（见 docs/fno-te-samples.md）。
+三个沉积旋钮默认是一个 ``electron_deposition`` 时间表（见 fno_te_config.yaml，
+阶跃保持）；也可以用三个标量键（``electron_deposition_center/radius/power_MW``）
+表示「全程常数」。命令行覆盖（--center/--radius/--power）始终是「全程常数」，
+会把时间表降级成标量键；时间序列表请写在 yaml 里传入（见 docs/fno-te-samples.md）。
 """
 from __future__ import annotations
 
@@ -62,28 +63,65 @@ _DEPOSITION_KEYS = (
 
 
 def _read_deposition(path):
-    """从一份 yaml 里读出三个沉积键的原始字符串值（按行找，不解析 YAML）。"""
-    values = {}
+    """三个沉积键的「标量」默认值（按行找，不解析 YAML）。
+
+    优先读三个标量键 ``electron_deposition_center/radius/power_MW``；
+    若缺失（默认配置已是 ``electron_deposition`` 时间表），取时间表
+    第一段作为默认，供命令行覆盖沿用。
+    """
+    values = {k: None for k in _DEPOSITION_KEYS}
     with open(path, "r", encoding="utf-8") as fh:
-        for line in fh:
-            for key in _DEPOSITION_KEYS:
-                if line.startswith(key + ":"):
-                    values[key] = line.split(":", 1)[1].strip()
+        lines = fh.readlines()
+    for line in lines:
+        for key in _DEPOSITION_KEYS:
+            if line.startswith(key + ":"):
+                values[key] = line.split(":", 1)[1].strip()
+    if any(v is None for v in values.values()):
+        in_table = False
+        for line in lines:
+            if line.startswith("electron_deposition:") and not line.startswith("electron_deposition_"):
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if line.strip() != "" and not line[0].isspace():
+                break
+            s = line.strip()
+            for col, key in (("center", "electron_deposition_center"),
+                             ("radius", "electron_deposition_radius"),
+                             ("power_MW", "electron_deposition_power_MW")):
+                if s.startswith(col + ":"):
+                    values[key] = _first_of_list(s)
     return values
+
+
+def _first_of_list(s):
+    """取一行 yaml 列表字符串的第一项：'center: [0.0, 0.4, 0.4]' -> '0.0'。"""
+    lb = s.find("[")
+    rb = s.rfind("]")
+    if lb < 0 or rb < 0:
+        return None
+    inner = s[lb + 1: rb].strip()
+    return inner.split(",")[0].strip() if inner else ""
 
 
 def _write_per_run_yaml(src, dst, center, radius, power):
     """复制一份完整 yaml，只改三个沉积键，写到 dst。
 
     未在命令行给出的键，沿用 src（默认 fno_te_config.yaml 或用户覆盖的
-    那份 yaml）里当前的值。命令行覆盖是「全程常数」，所以这里同时剥掉
-    src 里可能存在的 ``electron_deposition`` 时间序列表，避免表优先于标量。
+    那份 yaml）里当前的值。命令行覆盖是「全程常数」，所以这里把 src 里
+    可能存在的 ``electron_deposition`` 时间序列表降级成三个标量键
+    （默认值取表第一段），避免表优先于标量。
     """
     cur = _read_deposition(src)
+    c = center if center is not None else cur["electron_deposition_center"]
+    r = radius if radius is not None else cur["electron_deposition_radius"]
+    p = power if power is not None else cur["electron_deposition_power_MW"]
     with open(src, "r", encoding="utf-8") as fh:
         lines = fh.readlines()
     out = []
     skip_table = False
+    emitted = False
     for line in lines:
         if skip_table:
             # ``electron_deposition:`` 表块内：缩进行继续跳过，顶格非空行结束块。
@@ -92,18 +130,29 @@ def _write_per_run_yaml(src, dst, center, radius, power):
             else:
                 continue
         if line.startswith("electron_deposition:") and not line.startswith("electron_deposition_"):
+            # 时间表降级成三个标量键（全程常数）。
+            out.append(f"electron_deposition_center: {c}\n")
+            out.append(f"electron_deposition_radius: {r}\n")
+            out.append(f"electron_deposition_power_MW: {p}\n")
+            emitted = True
             skip_table = True
             continue
         if line.startswith("electron_deposition_center:"):
-            val = center if center is not None else cur["electron_deposition_center"]
-            line = f"electron_deposition_center: {val}\n"
+            line = f"electron_deposition_center: {c}\n"
         elif line.startswith("electron_deposition_radius:"):
-            val = radius if radius is not None else cur["electron_deposition_radius"]
-            line = f"electron_deposition_radius: {val}\n"
+            line = f"electron_deposition_radius: {r}\n"
         elif line.startswith("electron_deposition_power_MW:"):
-            val = power if power is not None else cur["electron_deposition_power_MW"]
-            line = f"electron_deposition_power_MW: {val}\n"
+            line = f"electron_deposition_power_MW: {p}\n"
         out.append(line)
+    if not emitted and not any(
+        ln.startswith("electron_deposition_center:")
+        or ln.startswith("electron_deposition_radius:")
+        or ln.startswith("electron_deposition_power_MW:")
+        for ln in out
+    ):
+        out.append(f"electron_deposition_center: {c}\n")
+        out.append(f"electron_deposition_radius: {r}\n")
+        out.append(f"electron_deposition_power_MW: {p}\n")
     with open(dst, "w", encoding="utf-8") as fh:
         fh.writelines(out)
     return dst

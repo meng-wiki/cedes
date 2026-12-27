@@ -29,7 +29,7 @@ H 模那支 `(1 - ai^1.5)^2` 的沉积形状在这 0.8 s 里不会用到。存�
 
 电压仍由 KMC 闭环 `get_voltages` 按当前状态计算。续跑**不会**写出线圈电压表，也不要改成读取 75–80 s 电压 csv 做前馈。
 
-## 三个 yaml 键
+## 三个标量键（全程常数的可选写法）
 
 实际被 `tools/run_15s_ecrh.py` 读取的文件是
 
@@ -37,7 +37,9 @@ H 模那支 `(1 - ai^1.5)^2` 的沉积形状在这 0.8 s 里不会用到。存�
 configs/iter_15MA_40ka_kmc.yaml
 ```
 
-不是 `configs/iter_15MA_40ka.yaml`。不设环境变量时，驱动只读这一份。
+不是 `configs/iter_15MA_40ka.yaml`。不设环境变量时，驱动只读这一份。**默认的
+`fno_te_config.yaml` 已经改成 `electron_deposition` 时间表（见下一节）；下面三个
+标量键是「全程常数」的可选写法，存在时间表时会被时间表覆盖。**
 
 | 键 | 含义 | 默认 | 单位 |
 |---|---|---|---|
@@ -65,11 +67,11 @@ CEDES_DEPOSITION_YAML
 
 为该组 yaml 的路径。不设则仍是 `configs/iter_15MA_40ka_kmc.yaml`。
 
-## 时间序列表（electron_deposition）
+## 时间序列表（electron_deposition，默认）
 
-除了上面三个「全程常数」标量键，还可以用一个 `electron_deposition` 表把
-`center` / `radius` / `power_MW` 做成随时间**阶跃保持**（previous/floor）的
-时间序列。四列等长，`time_s` 单位是秒、严格递增：
+`fno_te_config.yaml` 默认就是用 `electron_deposition` 表把 `center` / `radius` /
+`power_MW` 做成随时间**阶跃保持**（previous/floor）的时间序列。四列等长，
+`time_s` 单位是秒、严格递增：
 
 ```yaml
 electron_deposition:
@@ -86,11 +88,11 @@ electron_deposition:
 - `75.4 <= t < 75.8`：第 1 段（`center=0.4, radius=0.2, power=8.0`）；
 - `t >= 75.8`：最后一段（第 2 段）。
 
-存在 `electron_deposition` 表时，`tools/run_15s_ecrh.py` 优先读它，忽略三个
-标量键。表里 `power_MW` 填 `null`（不要加引号）表示该段仍用 emo.dat 电子表，
+存在 `electron_deposition` 表时（默认即如此），`tools/run_15s_ecrh.py` 优先读它，
+忽略三个标量键。表里 `power_MW` 填 `null`（不要加引号）表示该段仍用 emo.dat 电子表，
 和标量键的 `null` 语义一致，不引入 NaN。`run_fno_te.py` 的
-`--center/--radius/--power` 命令行覆盖始终是「全程常数」，会剥掉 yaml 里已有
-的时间序列表。
+`--center/--radius/--power` 命令行覆盖始终是「全程常数」，会把 yaml 里已有的
+时间序列表降级成三个标量键（默认值取表第一段）。
 
 ## 机器上的解释器和路径
 

@@ -37,26 +37,23 @@ export PYTHONPATH="$ROOT:/home/nkuai/data/workarea/cedes-iter-ecrh-15s/.pydeps"
 
 ## 1. 三步跑出第一组
 
-**第 ① 步：改三个键。** 打开仓库根目录的 `fno_te_config.yaml`，文件最顶部就是
-三个旋钮，只改这三行，其余一律不动：
+**第 ① 步：改时间表。** 打开仓库根目录的 `fno_te_config.yaml`，文件最顶部就是
+`electron_deposition` 时间表（阶跃保持），只改这个表，其余一律不动：
 
 ```yaml
-electron_deposition_center: 0.0        # 带中心，[0, 1]
-electron_deposition_radius: 0.33333    # 带半宽，>= 0
-electron_deposition_power_MW: null     # null=用 emo.dat 电子表；数字=常数 MW
+electron_deposition:
+  time_s: [75.0, 75.4, 75.8]      # 秒，严格递增
+  center: [0.0, 0.4, 0.4]         # 带中心，[0, 1]
+  radius: [0.33333, 0.2, 0.2]     # 带半宽，>= 0
+  power_MW: [null, 8.0, 8.0]      # null=用 emo.dat 电子表；数字=常数 MW
 ```
 
-两个具体例子：
+阶跃保持：`t < time_s[0]` 用第 0 段；`time_s[i] <= t < time_s[i+1]` 用第 i 段；
+`t >= time_s[-1]` 用最后一段。`power_MW` 填 `null` 时**不要加引号**。
 
-| 例子 | center | radius | power_MW | 含义 |
-| --- | --- | --- | --- | --- |
-| A | `0.0` | `0.33333` | `null` | 轴心、半宽 0.33333、用 emo.dat 电子表 |
-| B | `0.4` | `0.2` | `8` | 偏轴 0.4、半宽 0.2、常数 8 MW |
-
-`power_MW` 填 `null` 时**不要加引号**；填数字就直接写，如 `8`。
-
-> 这三个键是「全程常数」。要 `center` / `radius` / `power_MW` 随时间变化
-> （阶跃保持的时间序列），在 yaml 里写 `electron_deposition` 表即可，见
+> 要「全程常数」，也可以写三个标量键 `electron_deposition_center/radius/power_MW`
+> （存在 `electron_deposition` 表时会被表覆盖），或用 `run_fno_te.py` 的
+> `--center/--radius/--power` 命令行覆盖。详见
 > [docs/fno-te-samples.md](docs/fno-te-samples.md) 的「时间序列表」一节。
 
 **第 ② 步：跑一条命令。** 输出目录写一个你想要的路径：

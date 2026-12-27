@@ -7,15 +7,8 @@
 ## 沉积旋钮（时间序列表）
 
 电子加热沉积有三个旋钮——带中心 `center`、半宽 `radius`、电子功率 `power_MW`——写在
-[`fno_te_config.yaml`](fno_te_config.yaml) 顶部。默认是「全程常数」：
-
-```yaml
-electron_deposition_center: 0.0
-electron_deposition_radius: 0.33333
-electron_deposition_power_MW: null   # null = 用 emo.dat 电子表
-```
-
-要按时间改变它们，用 `electron_deposition` 表（**阶跃保持**，`time_s` 单位秒、严格递增）：
+[`fno_te_config.yaml`](fno_te_config.yaml) 顶部。默认是 `electron_deposition` 时间表
+（**阶跃保持**，`time_s` 单位秒、严格递增）：
 
 ```yaml
 electron_deposition:
@@ -23,6 +16,14 @@ electron_deposition:
   center: [0.0, 0.4, 0.4]
   radius: [0.33333, 0.2, 0.2]
   power_MW: [null, 8.0, 8.0]         # null=该段用 emo.dat 表；数字=该段常数 MW
+```
+
+要「全程常数」，也可以用三个标量键：
+
+```yaml
+electron_deposition_center: 0.0
+electron_deposition_radius: 0.33333
+electron_deposition_power_MW: null   # null = 用 emo.dat 电子表
 ```
 
 完整说明见 **[docs/fno-te-samples.md](docs/fno-te-samples.md)** 的「时间序列表」一节。
