@@ -1,0 +1,62 @@
+W137 — 75→85s 输运模拟结果图完成标记
+生成时间: 2026-12-24 (Asia/Shanghai)
+
+重跑: 是。nkuai 全集成重跑 75→85s 段（resume runs/ecrh-75-80/state_t75000.pkl → t_end=85000ms，5000 步，wall 201.2s，STOP reached t_end）。
+nkuai 跑目录: /home/nkuai/data/workarea/cedes-iter-ecrh-15s/runs/w137_75_85
+
+数据来源说明:
+- w92_bh 全窗 history.json 只存中心值(ti0/te0/ne0) + 积分功率，且 te_rho.csv 仅 Te 剖面；
+  无径向 Ti/ne/源项 P(ρ)/电流驱动 j_cd(ρ) 存档 → 全部 7 图改由重跑 w137_75_85 的
+  profiles_75_85.json（每整秒一个完整剖面）与 history.json 提供。
+- profiles_75_85.json schema: rho[100], time_s[11] (75..85s),
+  ti_eV/te_eV/ne_1e19[11×100], source_Wm3{ohm,ech,nbi,alpha,exch,brems,cyclo}[11×100] (W/m³),
+  jcd_raw{bootstrap,eccd,nbcd}[11×100] (DINA aj), jcd_kA{bootstrap,eccd,nbcd}[11] (kA, Σaj·spo·ha)。
+
+7 图完成状态（均写入 docs/assets/）:
+1. 10_ti_profile_75_85.png  DONE  Ti(ρ) 11 剖面(75..85s)  数据源: w137_75_85 profiles_75_85.json ti_eV
+2. 11_te_profile_75_85.png  DONE  Te(ρ) 11 剖面           数据源: w137_75_85 profiles_75_85.json te_eV
+3. 12_ne_profile_75_85.png  DONE  ne(ρ) 11 剖面           数据源: w137_75_85 profiles_75_85.json ne_1e19
+4. 13_heating_radial.png    DONE  7 通道 P(ρ) 代表时刻(75/78/81/85s) 数据源: w137_75_85 profiles_75_85.json source_Wm3
+5. 14_heating_evolution.png DONE  7 通道积分功率 P(MW) vs t 数据源: w137_75_85 history.json (P_ohm/ech/nbi/alpha/exch/brem/cyclo_MW)
+6. 15_jcd_radial.png        DONE  j_cd(ρ) 3 通道代表时刻   数据源: w137_75_85 profiles_75_85.json jcd_raw
+7. 16_jcd_evolution.png     DONE  3 通道 j_cd(kA) vs t    数据源: w137_75_85 profiles_75_85.json jcd_kA
+
+关键终态(85s): Ti_axis=4313 eV、Te_axis=7095 eV、ne_axis=4.805e19、Pnbi=17.98 MW、Pech=13 MW、
+bootstrap=397.7 kA、ECCD=331.4 kA、NBCD=629.1 kA(合计 1358.2 kA 非感应)。
+锯齿(sawtooth)在 Ti/Te 剖面演化图(10/11)与中心值轨迹中清晰可见。
+横轴 ρ、轴标签英文(nkuai 无中文字体)。
+
+## W141 优化（2026-12-24）
+- 10_ti_profile / 11_te_profile / 12_ne_profile：连续 colormap(viridis) → 离散 tab20 11 色 + 逐时刻图例(t=75..85s)。
+- 13_heating_radial / 15_jcd_radial：代表时刻线改用与 10/11/12 一致的 TIME_COLORS（时间→颜色映射统一，index k ↔ t[k]）。
+- 新增 8. 17_axis_te_ti_evolution.png DONE 芯部 Te(t)/Ti(t) 双子图(75-85s) 数据源: w137_75_85 history.json te0_eV/ti0_eV（S.en2.te0[0]/tq0[0] 轴心值，2ms 分辨率），锯齿周期性崩落清晰可见。
+- 14/16 未改动（仍用命名离散色 tab:*）。
+- 芯部取值口径：history.json 的 te0_eV/ti0_eV = 轴心(ρ=0 格)值，非体积平均，最能反映锯齿崩落。
+
+## W144 锯齿「恢复期机制」三修复 + 重跑（2026-12-24，commit b973b94）
+- 三条修复（Physicist W143 修法落地）：
+  1. 【抬落点】zyb/mix_profiles Kadomtsev 重构后显式抬 q 落点：q<1.05 核心区抬到 q=1.05 并自最外点向内重建 psi/dm0（q=-pfi/psi，difmf_1 同式），保持 dm0[k_out] 固定。常量 SAWTOOTH_Q_AFTER=1.05。
+  2. 【Porcelli 剪切判据】触发前加 s1=ρ·dq/dρ|q=1 ≥ s_crit=0.15（复用 cde/sawtooth.py shear_at_q1），排除「刚崩完 q=1 平台立即再触发」。常量 SAWTOOTH_S_CRIT=0.15。
+  3. 【最小锯齿间隔 refractory】150ms 内触发判据不生效（M["sawtooth.last_ms"]）。常量 SAWTOOTH_REFRACTORY_MS=150.0。
+- 改动文件：cedes/dmod/m10_equil2.py(_sawtooth_gate + 触发接线)、cedes/dmod/m7_inputs.py(zyb 尾段调 raise_q_landing)、
+  cedes/transport/dina_zyb.py(raise_q_landing/should_mix/常量 + mix_profiles 接线)、tests/test_dina_zyb_volt.py(单测 7 通过)。
+- nkuai 重跑: runs/w144_75_85（同 W137 跑法，config iter_15MA_full_discharge.yaml，resume state_t75000.pkl → t_end=85000ms，5000 步，wall 201.3s，STOP reached t_end）。
+- 锯齿周期对比（[sawtooth] 打印行触发时间戳）:
+  - 修复前 w137_75_85: 8 事件，周期 [746,366,324,292,1908,1678,1286] ms，mean 943ms，min 292ms，max 1908ms；落点 q0≈1.02–1.03。
+  - 修复后 w144_75_85: 5 事件，周期 [1576,1450,1976,3124] ms，mean 2032ms，min 1450ms，max 3124ms；落点 q0≈1.0494–1.0497（钉在 1.05）。
+  - 效果：事件 8→5，平均周期 943→2032ms（约 2.15×），短周期(292–366ms)再触发被消除，落点抬到 1.05。
+- 热平衡对比（75→85s 中心值 mean/peak/min，eV）:
+  - Ti: mean 4557→5372(+18%)，peak 8183→7932，min 2362→3333。
+  - Te: mean 7509→8476(+13%)，peak 17863→17286，min 2591→3699。
+  - 峰值几乎不变、min 抬升（崩落变浅变少）→ 平均热平衡大体守恒，仅因崩落频次降低而略增。
+- 8 张图全部改用 w144_75_85 数据重出（tools/plot_75_85_w144.py，sed 改 RUN 路径自 tools/plot_75_85.py）：
+  10/11/12 剖面、13/14 热源、15/16 电流驱动、17 芯部 Te/Ti 锯齿。锯齿形态更新为 5 事件/10s。
+
+## W147 q95 提取 + 芯部 q0 对比（2026-12-24）
+- 动机：现有输出未存 q 剖面（history.json 无 q0/q95、profiles_75_85.json 无 q）→ 重跑 w147_q95_75_85，在 history.json 逐 2ms 存档 q0/q95/q_rho95。
+- 改动：tools/run_15s_ecrh.py history row 加 row["q0"]=S.dfm4.q[1]、row["q95"]=S.halo5.q_95（m5_profiles.py q_calc 在 95% 极向磁通轮廓上每步刷新）、row["q_rho95"]=on_rho(S,S.dfm4.q)[95]（1D ρ=0.95 交叉核对）。
+- 重跑：runs/w147_q95_75_85（同 W144 跑法，config iter_15MA_full_discharge.yaml，resume state_t75000.pkl → t_end=85000ms，5000 步，wall 202.3s，STOP reached t_end）。
+- q95(t)（75→85s，95% 磁通轮廓）: mean=2.396，min=2.297，max=2.456；start(75s)=2.3904，end(85s)=2.2966。边缘 q95 全程 >2.3、缓慢单调下漂（2.39→2.30，10s 内 -0.09），无震荡/无下降风险。q_rho95(1D ρ=0.95) mean=2.511，两口径差 ~4.8%（偏移 ~0.11，ρ=0.95 略高于磁通轮廓）。
+- q0(t)（芯部）: mean=1.002，min=0.919，max=1.05。锯齿震荡区间 0.92–1.05，max=1.05 = W144 抬落点（SAWTOOTH_Q_AFTER），min≈0.92 为触发前 q 平台最低值。
+- 5 个锯齿事件（[sawtooth] 打印行）: @75630/77206/78656/80632/83756 ms，周期 [1576,1450,1976,3124] ms，落点 q0 1.0494–1.0497。与 W144 一致。
+- 新增 9. 18_q95_evolution.png DONE 边缘 q95(t) 叠 q_rho95 交叉核对 + 芯部 q0(t) 锯齿双子图(75-85s) 数据源: w147_q95_75_85 history.json q0/q95/q_rho95（2ms 分辨率）。出图脚本 tools/plot_18_q95.py。
