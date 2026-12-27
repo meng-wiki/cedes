@@ -46,6 +46,7 @@ from cedes.dmod import m3_ptoke1 as m3
 from cedes.dmod import m7_dopp as m7d
 from cedes.dmod import scenario_time
 from cedes.dmod.m7_zerod import _s_inter3, _spread
+from cedes.dmod.electron_deposition import DEFAULT_CENTER, DEFAULT_RADIUS, Deposition
 
 F = np.float64
 NPO = 310
@@ -107,21 +108,24 @@ def _table_once(M, key, build):
 
 
 # Electron qde0 after 3.5 s. Defaults are the previous w_heat1 / w_heat2 and
-# the emo.dat electron table. Ions are not part of this setting.
-_electron_center = 0.0
-_electron_radius = 0.33333
-_electron_power_MW = None
+# the emo.dat electron table. Ions are not part of this setting. The knobs can
+# be a single constant (the three scalar yaml keys) or a step-hold time series
+# (the ``electron_deposition`` table) — see :mod:`cedes.dmod.electron_deposition`.
+_electron_deposition = Deposition.constant(DEFAULT_CENTER, DEFAULT_RADIUS, None)
 
 
-def electron_band():
-    """Normalized-radius interval [center-radius, center+radius], clamped to [0, 1]."""
-    lo = float(_electron_center) - float(_electron_radius)
-    hi = float(_electron_center) + float(_electron_radius)
-    if lo < 0.0:
-        lo = 0.0
-    if hi > 1.0:
-        hi = 1.0
-    return lo, hi
+def _deposition_at(tt_ms):
+    """``(center, radius, power_MW)`` at solver time ``tt_ms`` (ms), step-hold."""
+    return _electron_deposition.at(tt_ms)
+
+
+def electron_band(tt_ms=None):
+    """Normalized-radius interval [center-radius, center+radius], clamped to [0, 1].
+
+    ``tt_ms`` selects the step-hold segment; omitted, the constant (or the first
+    segment of a time series) is used.
+    """
+    return _electron_deposition.band(tt_ms)
 
 
 def set_electron_deposition(center=0.0, radius=0.33333, power_MW=None):
@@ -130,14 +134,25 @@ def set_electron_deposition(center=0.0, radius=0.33333, power_MW=None):
     ``power_MW`` is None or "" to keep the ``c_emo_c7`` electron table.
     A number replaces that table with a constant MW. ``emoq`` is unchanged.
     """
-    global _electron_center, _electron_radius, _electron_power_MW
-    _electron_center = float(center)
-    _electron_radius = float(radius)
-    if power_MW is None or (isinstance(power_MW, str) and power_MW.strip() == ""):
-        _electron_power_MW = None
-    else:
-        _electron_power_MW = float(power_MW)
-    return _electron_center, _electron_radius, _electron_power_MW, electron_band()
+    global _electron_deposition
+    _electron_deposition = Deposition.constant(
+        DEFAULT_CENTER if center is None else center,
+        DEFAULT_RADIUS if radius is None else radius,
+        power_MW,
+    )
+    c, r, p = _deposition_at(0.0)
+    return c, r, p, _electron_deposition.band(0.0)
+
+
+def set_electron_deposition_table(time_s, center, radius, power_MW):
+    """Step-hold time series of electron deposition (``time_s`` in seconds).
+
+    The four columns must be equal length and ``time_s`` strictly increasing;
+    each ``power_MW`` entry is None/"" (keep emo.dat) or a constant MW.
+    """
+    global _electron_deposition
+    _electron_deposition = Deposition.from_table(time_s, center, radius, power_MW)
+    return _electron_deposition
 
 
 # ------------------------------------------------------------------ tables
@@ -160,8 +175,9 @@ def shape_emo(S, st):
             emoq = q_t[i - 1] + t_coef * (q_t[i] - q_t[i - 1])
             e14.emoe = emoe * PNOR
             e14.emoq = emoq * PNOR
-    if _electron_power_MW is not None:
-        e14.emoe = float(_electron_power_MW) * PNOR
+    _center, _radius, power = _deposition_at(tt)
+    if power is not None:
+        e14.emoe = float(power) * PNOR
 
 
 def den_read_t(S, st):
@@ -559,7 +575,7 @@ def enit(S, st):
         M["enit.w_heat1"] = 0.
         M["enit.w_heat2"] = 0.33333
     w_heat1, w_heat2 = M["enit.w_heat1"], M["enit.w_heat2"]
-    elo, ehi = electron_band()
+    elo, ehi = electron_band(ttb)
     if i_en == 1:
         M["enit.k_bohm"] = int(S.c_bohm_gbohm_c12.k_bohm_c12)
     k_bohm = M["enit.k_bohm"]

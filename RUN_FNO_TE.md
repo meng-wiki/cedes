@@ -55,6 +55,10 @@ electron_deposition_power_MW: null     # null=用 emo.dat 电子表；数字=常
 
 `power_MW` 填 `null` 时**不要加引号**；填数字就直接写，如 `8`。
 
+> 这三个键是「全程常数」。要 `center` / `radius` / `power_MW` 随时间变化
+> （阶跃保持的时间序列），在 yaml 里写 `electron_deposition` 表即可，见
+> [docs/fno-te-samples.md](docs/fno-te-samples.md) 的「时间序列表」一节。
+
 **第 ② 步：跑一条命令。** 输出目录写一个你想要的路径：
 
 ```bash

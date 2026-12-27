@@ -16,6 +16,10 @@
         --center 0.4 --radius 0.2 --power 8
 
 其中 ``--power null`` 表示用 emo.dat 电子表，``--power 8`` 表示常数 8 MW。
+
+三个沉积旋钮既可以是「全程常数」（三个标量键，或上面的命令行覆盖），也可以
+通过 yaml 的 ``electron_deposition`` 表做成阶跃保持的时间序列。命令行覆盖
+始终是「全程常数」；时间序列表请写在 yaml 里传入（见 docs/fno-te-samples.md）。
 """
 from __future__ import annotations
 
@@ -72,13 +76,24 @@ def _write_per_run_yaml(src, dst, center, radius, power):
     """复制一份完整 yaml，只改三个沉积键，写到 dst。
 
     未在命令行给出的键，沿用 src（默认 fno_te_config.yaml 或用户覆盖的
-    那份 yaml）里当前的值。
+    那份 yaml）里当前的值。命令行覆盖是「全程常数」，所以这里同时剥掉
+    src 里可能存在的 ``electron_deposition`` 时间序列表，避免表优先于标量。
     """
     cur = _read_deposition(src)
     with open(src, "r", encoding="utf-8") as fh:
         lines = fh.readlines()
     out = []
+    skip_table = False
     for line in lines:
+        if skip_table:
+            # ``electron_deposition:`` 表块内：缩进行继续跳过，顶格非空行结束块。
+            if line.strip() != "" and not line[0].isspace():
+                skip_table = False
+            else:
+                continue
+        if line.startswith("electron_deposition:") and not line.startswith("electron_deposition_"):
+            skip_table = True
+            continue
         if line.startswith("electron_deposition_center:"):
             val = center if center is not None else cur["electron_deposition_center"]
             line = f"electron_deposition_center: {val}\n"
@@ -97,6 +112,8 @@ def _write_per_run_yaml(src, dst, center, radius, power):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="从 75 s 存点续跑 400 步，生成一组 FNO 的 Te(ρ) 样本。",
+        epilog="命令行覆盖（--center/--radius/--power）始终是全程常数；"
+               "要时间序列表请写在 yaml 的 electron_deposition 表里传入。",
     )
     ap.add_argument("out_dir", help="输出目录，例如 runs/fno-te/s0001_c0.40_r0.20_p8")
     ap.add_argument("--center", default=None,

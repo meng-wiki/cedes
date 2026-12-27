@@ -4,6 +4,29 @@
 > 本科生快速开始请看 **[RUN_FNO_TE.md](RUN_FNO_TE.md)**，一条命令跑通。
 > 下方的 EXL-50U 14795 说明是其他分支/历史内容，与本分支无关。
 
+## 沉积旋钮（时间序列表）
+
+电子加热沉积有三个旋钮——带中心 `center`、半宽 `radius`、电子功率 `power_MW`——写在
+[`fno_te_config.yaml`](fno_te_config.yaml) 顶部。默认是「全程常数」：
+
+```yaml
+electron_deposition_center: 0.0
+electron_deposition_radius: 0.33333
+electron_deposition_power_MW: null   # null = 用 emo.dat 电子表
+```
+
+要按时间改变它们，用 `electron_deposition` 表（**阶跃保持**，`time_s` 单位秒、严格递增）：
+
+```yaml
+electron_deposition:
+  time_s: [75.0, 75.4, 75.8]
+  center: [0.0, 0.4, 0.4]
+  radius: [0.33333, 0.2, 0.2]
+  power_MW: [null, 8.0, 8.0]         # null=该段用 emo.dat 表；数字=该段常数 MW
+```
+
+完整说明见 **[docs/fno-te-samples.md](docs/fno-te-samples.md)** 的「时间序列表」一节。
+
 ---
 
 CEDES 是 EXL-50U 平顶段的自由边界、电流驱动放电模拟器，用 Python 和 JAX 在 CPU 上运行。每个 1 ms 物理步同时求解自由边界平衡、未知导体电路和一维电流扩散。温度和密度不求解输运方程，而由一个汤姆孙散射点锚定的解析剖面给出。

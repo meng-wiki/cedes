@@ -73,8 +73,20 @@ def te_on_rho(S):
 
 
 def load_deposition(path):
-    """The three electron-deposition keys. Missing power keeps the emo.dat table."""
+    """Electron deposition: the ``electron_deposition`` time table, else the three scalar keys."""
     cfg = Config.load(path)
+    table = cfg.get("electron_deposition", default=None)
+    if table:
+        time_s = table.get("time_s", [])
+        center = table.get("center", [])
+        radius = table.get("radius", [])
+        power = table.get("power_MW", [])
+        dep = m10.set_electron_deposition_table(time_s, center, radius, power)
+        return {
+            "yaml": os.path.abspath(path),
+            "electron_deposition_time_s": [float(x) for x in time_s],
+            "n_segments": int(dep.n_segments),
+        }
     center = cfg.get("electron_deposition_center", default=0.0)
     radius = cfg.get("electron_deposition_radius", default=0.33333)
     power = cfg.get("electron_deposition_power_MW", default=None)

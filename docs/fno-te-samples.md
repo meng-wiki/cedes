@@ -65,6 +65,33 @@ CEDES_DEPOSITION_YAML
 
 为该组 yaml 的路径。不设则仍是 `configs/iter_15MA_40ka_kmc.yaml`。
 
+## 时间序列表（electron_deposition）
+
+除了上面三个「全程常数」标量键，还可以用一个 `electron_deposition` 表把
+`center` / `radius` / `power_MW` 做成随时间**阶跃保持**（previous/floor）的
+时间序列。四列等长，`time_s` 单位是秒、严格递增：
+
+```yaml
+electron_deposition:
+  time_s: [75.0, 75.4, 75.8]      # 秒，严格递增
+  center: [0.0, 0.4, 0.4]         # 带中心，[0, 1]
+  radius: [0.33333, 0.2, 0.2]     # 带半宽，>= 0
+  power_MW: [null, 8.0, 8.0]      # null=该段用 emo.dat 电子表；数字=该段常数 MW
+```
+
+阶跃保持语义（`t` 是模拟时间，秒）：
+
+- `t < 75.0`：第 0 段（`center=0.0, radius=0.33333, power=null`）；
+- `75.0 <= t < 75.4`：第 0 段；
+- `75.4 <= t < 75.8`：第 1 段（`center=0.4, radius=0.2, power=8.0`）；
+- `t >= 75.8`：最后一段（第 2 段）。
+
+存在 `electron_deposition` 表时，`tools/run_15s_ecrh.py` 优先读它，忽略三个
+标量键。表里 `power_MW` 填 `null`（不要加引号）表示该段仍用 emo.dat 电子表，
+和标量键的 `null` 语义一致，不引入 NaN。`run_fno_te.py` 的
+`--center/--radius/--power` 命令行覆盖始终是「全程常数」，会剥掉 yaml 里已有
+的时间序列表。
+
 ## 机器上的解释器和路径
 
 在 nkuai 这台机器上：
